@@ -46,6 +46,7 @@ bool StateSolver::setup(const Problem& p, const double* slo, const double* shi) 
     LQOCP_PROF_SCOPE(S_SETUP);
     nsa_ = 0;
     hs_ = 1.0;
+    hS_ = 0xFFFFu;
     if (!base_.setup(p)) { sfail_ = base_.setup_failure(); return false; }
     if (base_.general_) { sfail_ = "tier 2 needs Q = 0 (energy cost)"; return false; }
     sfail_ = nullptr;
@@ -199,7 +200,7 @@ bool proj(int m, const double (*a)[MAXM], const double* b, int ne, int nc, const
 
 // Pointwise KKT on thrust set S (bits 0..7) with chains pinned (bits 8+j: v_j = 0):
 // v = Pv w + q, Vv = v's coefficients, phi/has the row functions of Solver::row_polys,
-// sig[j] the pin multiplier of chain j in w units (R v = w - sig_j e_j - ...). false: singular.
+// sig[j] the pin multiplier of chain j in w units (R v = w - sig_j e_j - ...). Pv = nullptr: not wanted. false: singular.
 bool StateSolver::kkt(uint16_t S, const double Wc[MAXM][4], double Pv[MAXM][MAXM], double Vv[MAXM][4],
                       double phi[2 * MAXM][4], bool has[2 * MAXM], double sig[MAXM][4]) const {
     LQOCP_PROF_SCOPE(S_KKT);
@@ -243,7 +244,7 @@ bool StateSolver::kkt(uint16_t S, const double Wc[MAXM][4], double Pv[MAXM][MAXM
         }
         rsolve(na, Rt, c, X[p]);
     }
-    for (int i = 0; i < m; ++i)
+    for (int i = 0; i < m && Pv; ++i)
         for (int j = 0; j < m; ++j) {
             double s = (i == j) ? 1.0 : 0.0;
             for (int a = 0; a < na; ++a) s -= Q[a][i] * Q[a][j];
@@ -255,7 +256,7 @@ bool StateSolver::kkt(uint16_t S, const double Wc[MAXM][4], double Pv[MAXM][MAXM
             for (int k = 0; k < m; ++k) s += B.Lci_[k][i] * Vt[k][p];
             Vv[i][p] = s;
         }
-        for (int j = 0; j < m; ++j) {
+        for (int j = 0; j < m && Pv; ++j) {
             double s = 0.0;
             for (int k = 0; k < m; ++k)
                 for (int l = 0; l < m; ++l) s += B.Lci_[k][i] * Pt[k][l] * B.Lci_[l][j];
@@ -353,7 +354,7 @@ bool StateSolver::walk(const double* c, const double* y, Ev& e) const {
         for (int k = i; k > 0 && bp[k - 1] > bp[k]; --k) { double x = bp[k]; bp[k] = bp[k - 1]; bp[k - 1] = x; }
     int ns = 0;
     uint16_t S = 0;
-    double Wc[MAXM][4], Pv[MAXM][MAXM], Vv[MAXM][4], phi[2 * MAXM][4], sig[MAXM][4];
+    double Wc[MAXM][4], Vv[MAXM][4], phi[2 * MAXM][4], sig[MAXM][4];
     bool has[2 * MAXM];
     for (int k = 0; k + 1 < nb; ++k) {
         const double ta = bp[k], tb = bp[k + 1];
@@ -372,7 +373,7 @@ bool StateSolver::walk(const double* c, const double* y, Ev& e) const {
         uint16_t zev = 0;                                // rows of the last event: zero at t by construction
         for (;;) {
             const double L = tb - t;
-            if (!kkt(S, Wc, Pv, Vv, phi, has, sig)) return false;
+            if (!kkt(S, Wc, nullptr, Vv, phi, has, sig)) return false;
             double rootk[2 * MAXM], s1 = HUGE_VAL;
             bool simplek[2 * MAXM], evk[2 * MAXM];
             uint16_t imm = 0;                            // rows already beyond tolerance at t: not zero there
@@ -404,7 +405,7 @@ bool StateSolver::walk(const double* c, const double* y, Ev& e) const {
                         return true;
                     },
                     s1, 1e-12 * T, imm,
-                    [&](uint16_t cand) { return B.valid_set(cand) && kkt(cand, Wc, Pv, Vv, phi, has, sig); },
+                    [&](uint16_t cand) { return B.valid_set(cand) && kkt(cand, Wc, nullptr, Vv, phi, has, sig); },
                     [&](uint16_t, uint16_t zv, uint16_t* out) { return pset(Wc, pin, t, tb - t, zv, out); },
                     &zev, S, e.S, e.tau, t, ns, MAXARC_E, nullptr, stall))
                 return false;
@@ -416,15 +417,15 @@ bool StateSolver::walk(const double* c, const double* y, Ev& e) const {
 
 void StateSolver::vpoly(const uint16_t* S, const double* tau, int n, int a, const double* c, const double* y,
                         const StateArc* sa, int nsa, double V[MAXM][4]) const {
-    double t0, t1, Wc[MAXM][4], Pv[MAXM][MAXM], phi[2 * MAXM][4], sig[MAXM][4];
+    double t0, t1, Wc[MAXM][4], phi[2 * MAXM][4], sig[MAXM][4];
     bool has[2 * MAXM];
     base_.span(tau, n, a, &t0, &t1);
     wpoly(c, y, sa, nsa, 0.5 * (t0 + t1), Wc, S[a] >> 8);
-    if (!kkt(S[a], Wc, Pv, V, phi, has, sig))
+    if (!kkt(S[a], Wc, nullptr, V, phi, has, sig))
         for (int j = 0; j < MAXM; ++j) for (int p = 0; p < 4; ++p) V[j][p] = 0.0;
 }
 
-// F = -grad D (terminal residual, then D_top(t1) - b per arc); H = -Hess D in H_ when wantH
+// F = -grad D (terminal residual, then D_top(t1) - b per arc); H = -Hess D in H_ when wantH (with Qf: after hfin)
 bool StateSolver::evaluate(const double* y, Ev& e, bool wantH) {
     LQOCP_PROF_SCOPE(S_EVAL);
     double c[MAXN];
@@ -442,7 +443,13 @@ __attribute__((noinline)) bool StateSolver::integrate(const double* c, const dou
     double ab[NY], ci[NY], v[MAXM], w[MAXM];
     int li[NY];
     for (int i = 0; i < ny; ++i) { e.F[i] = 0.0; ab[i] = 0.0; }
-    if (wantH) for (int i = 0; i < NY * NY; ++i) H_[i] = 0.0;
+    // one arc, no boundary arc: H depends only on S[0] and T (and setup), the MPC median step's case: kept in Hc_
+    const bool one = wantH && nsa_ == 0 && e.narcs == 1, hit = one && hS_ == e.S[0] && hT_ == T;
+    hst_ = false;
+    if (wantH) { for (int i = 0; i < NY * NY; ++i) H_[i] = 0.0; hny_ = 0; }
+    if (one && !hit) { hst_ = true; hSn_ = e.S[0]; }   // hfin keeps the finished H in Hc_
+    if (hit) for (int i = 0; i < n; ++i) for (int k = 0; k < n; ++k) H_[i * NY + k] = Hc_[i * MAXN + k];
+    wantH = wantH && !hit;
     for (int l = 0; l < B.m_; ++l)
         for (int r = 0; r < p.orders[l]; ++r) li[B.off_[l] + r] = l;
     for (int q = 0; q < nsa_; ++q) li[n + q] = sa_[q].chain;
@@ -454,7 +461,7 @@ __attribute__((noinline)) bool StateSolver::integrate(const double* c, const dou
         if (!(t1 > t0)) continue;
         const double tm = 0.5 * (t0 + t1);
         wpoly(c, y, sa_, nsa_, tm, Wc, e.S[a] >> 8);
-        if (!kkt(e.S[a], Wc, Pv, Vv, phi, has, sig)) return false;
+        if (!kkt(e.S[a], Wc, wantH ? Pv : nullptr, Vv, phi, has, sig)) return false;
         const double hw = 0.5 * (t1 - t0);
         for (int g = 0; g < 4; ++g) {
             const double t = t0 + hw * (GL_X[g] + 1.0), wg = GL_W[g] * hw;
@@ -515,27 +522,40 @@ __attribute__((noinline)) bool StateSolver::integrate(const double* c, const dou
             D += y[i] * (B.g_[i] - 0.5 * y[i]);
         }
         sc = fmax(sc, sq);
-        if (wantH) {
-            // in place (Cf upper triangular: entry i reads entries >= i): H = C H, then H = H C^T + diag(I, 0)
-            for (int i = 0; i < n; ++i)
-                for (int k = 0; k < ny; ++k) {
-                    double s = 0.0;
-                    for (int j = i; j < n; ++j) s += B.Cf_[i * MAXN + j] * H_[j * NY + k];
-                    H_[i * NY + k] = s;
-                }
-            for (int i = 0; i < ny; ++i)
-                for (int k = 0; k < n; ++k) {
-                    double s = 0.0;
-                    for (int j = k; j < n; ++j) s += H_[i * NY + j] * B.Cf_[k * MAXN + j];
-                    H_[i * NY + k] = s + ((i == k) ? 1.0 : 0.0);
-                }
-        }
+        if (wantH) hny_ = ny;                            // the congruence: hfin, where H_ is used
     } else {
         for (int i = 0; i < n; ++i) D += y[i] * (p.xf[i] - B.free_[i]);
     }
     e.scale = sc;
     e.D = D;
     return true;
+}
+
+// Qf: integrate's H_ to -Hess D in mu, C H C^T + diag(I, 0), in place (Cf upper triangular: entry i reads entries >= i):
+// H = C H, then H = H C^T + diag(I, 0). Deferred from integrate: the H of a converged or rejected iterate is mostly unused.
+// Then (hst_) the finished H goes to Hc_ (integrate's one-arc case).
+void StateSolver::hfin() {
+    const Solver& B = base_;
+    const int n = B.n_, ny = hny_;
+    if (hst_) hS_ = 0xFFFFu;                         // Hc_ is being replaced
+    hny_ = 0;
+    for (int i = 0; i < n && ny; ++i)
+        for (int k = 0; k < ny; ++k) {
+            double s = 0.0;
+            for (int j = i; j < n; ++j) s += B.Cf_[i * MAXN + j] * H_[j * NY + k];
+            H_[i * NY + k] = s;
+        }
+    for (int i = 0; i < ny; ++i)
+        for (int k = 0; k < n; ++k) {
+            double s = 0.0;
+            for (int j = k; j < n; ++j) s += H_[i * NY + j] * B.Cf_[k * MAXN + j];
+            H_[i * NY + k] = s + ((i == k) ? 1.0 : 0.0);
+        }
+    if (!hst_) return;
+    hst_ = false;
+    for (int i = 0; i < n; ++i) for (int k = 0; k < n; ++k) Hc_[i * MAXN + k] = H_[i * NY + k];
+    hS_ = hSn_;
+    hT_ = B.p_->T;
 }
 
 // Newton on the concave dual for fixed junction times (as tier 1, plus the arcs' Delta)
@@ -556,6 +576,7 @@ bool StateSolver::inner(double* y, int max_its) {
         if (it >= max_its || its_ >= cap_) { if (cur) ev_[0] = ev_[1]; strcpy(why_, "iteration cap"); return false; }
         ++its_;
         double d[NY], yn[NY], hmax = 0.0;
+        hfin();
         for (int i = 0; i < NY * NY; ++i) hmax = fmax(hmax, fabs(H_[i]));
         bool solved = false;
         double rho = 0.0;
@@ -615,7 +636,7 @@ bool StateSolver::gres(const double* y, double* g, int* ng, double* vs, double* 
     auto arc = [&](int a) {                              // Vv, Pv of arc a (as vpoly)
         base_.span(e.tau, e.narcs, a, &t0, &t1);
         wpoly(c, y, sa_, nsa_, 0.5 * (t0 + t1), Wc, e.S[a] >> 8);
-        return kkt(e.S[a], Wc, Pv, Vv, phi, has, sig);
+        return kkt(e.S[a], Wc, J ? Pv : nullptr, Vv, phi, has, sig);
     };
     int k = 0;
     *vs = 1.0;
@@ -666,6 +687,7 @@ bool StateSolver::gres(const double* y, double* g, int* ng, double* vs, double* 
         }
     }
     if (J && k) {
+        hfin();
         if (B.qf_)                                       // y = mu: F_i = mu_i + (Cf F_raw)_i, nu = Cf^T mu
             for (int i = 0; i < n; ++i)                  // row i only reads rows >= i: in place, ascending
                 for (int a = 0; a < k; ++a) {
@@ -729,7 +751,9 @@ bool StateSolver::tangent(const double* y, double* dth, double* dy) {
     // dy (first) = zs = H^-1 F_s; F_s: only the rows D_top(t1) - b(s) depend on s. gres factors H_ in place,
     // so H_ is built twice
     for (int i = 0; i < ny; ++i) dy[i] = (i >= n && !sa_[i - n].fix1) ? -dbds(sa_[i - n]) : 0.0;
-    if (!evaluate(y, ev_[0], true) || !lu_solve(H_, ny, NY, dy, 1, 1)) return false;
+    if (!evaluate(y, ev_[0], true)) return false;
+    hfin();
+    if (!lu_solve(H_, ny, NY, dy, 1, 1)) return false;
     if (!evaluate(y, ev_[0], true) || !gres(y, g, &ng, &vs, H_, dy, dgs)) return false;
     if (ng && !lsq(H_, dgs, ng, ng, H_ + 4 * MAXSA * MAXSA, dth)) return false;
     for (int i = 0; i < ny; ++i) {
@@ -862,24 +886,109 @@ double StateSolver::scan(const double* c, const double* y, int j, int side, doub
     return worst;
 }
 
+// Upper bound of a polynomial a (len <= 8) on [0, L], L > 0 (*lb: lower bound), padded so that the computed Horner value
+// pval(a, len, s) at any s in [0, L] is within [*lb, ub]: Horner's error (Higham 5.3) and this sum's are each below
+// 8 EPS sum |a_i| L^i for len <= 8, the pad is 32 EPS (twice that).
+static double pbound(const double* a, int len, double L, double* lb) {
+    double ub = a[0], lo = a[0], A = fabs(a[0]), lp = 1.0;
+    for (int i = 1; i < len; ++i) { lp *= L; ub += fmax(0.0, a[i]) * lp; lo += fmin(0.0, a[i]) * lp; A += fabs(a[i]) * lp; }
+    *lb = lo - 32 * EPS * A;
+    return ub + 32 * EPS * A;
+}
+
+// scan(-1) of every bound at once (pk[2 j + (side > 0)], where: tk) with one kkt per arc: the same values where s (D_top_j - b)
+// > 0, else a value <= 0 (an arc whose padded bound pbound shows f <= 0 is not searched). hi: also the exact
+// extrema of the states of relative degree > 1 (only verified): hiord_, hiidx_; likewise skipped where pbound shows them
+// inside their box.
+void StateSolver::peaks(const double* c, const double* y, double* pk, double* tk, bool hi) const {
+    LQOCP_PROF_SCOPE(S_SCAN);
+    const Solver& B = base_;
+    const Ev& e = ev_[0];
+    double top[2 * MAXM], x[MAXN], V[MAXM][4], av[4];
+    for (int i = 0; i < 2 * B.m_; ++i) { pk[i] = -HUGE_VAL; top[i] = B.x0_[B.off_[i / 2] + B.p_->orders[i / 2] - 1]; }
+    for (int i = 0; i < B.n_; ++i) x[i] = B.x0_[i];
+    for (int a = 0; a < e.narcs; ++a) {
+        double t0, t1;
+        base_.span(e.tau, e.narcs, a, &t0, &t1);
+        const double L = t1 - t0;
+        if (!(L > 0) && !hi) continue;
+        vpoly(e.S, e.tau, e.narcs, a, c, y, sa_, nsa_, V);
+        for (int j = 0; j < B.m_; ++j) {
+            shift(V[j], 4, t0, av);
+            for (int side = -1; side <= 1 && L > 0; side += 2) {   // scan's extremum
+                const int i = 2 * j + (side > 0);
+                const double b = bnd(j, side);
+                if (!isfinite(b)) continue;
+                double fp[5], red[4], pts[6], lb;
+                fp[0] = side * (top[i] - b);
+                for (int p = 0; p < 4; ++p) fp[p + 1] = side * av[p] / (p + 1);
+                const double topn = side * pval(fp, 5, L) + b;
+                if ((e.S[a] & (1u << (8 + j))) || pbound(fp, 5, L, &lb) <= 0.0) { top[i] = topn; continue; }
+                int np = 0, k;
+                pts[np++] = 0.0;
+                const double tol = 1e-12 * (pscale(av, 4, L) + 1.0);
+                const int rl = strip(av, 4, L, tol, red, &k);
+                if (rl > 0) {
+                    Cross cr;
+                    crossings(red, rl, k, L, tol, cr);
+                    for (int r = 0; r < cr.n; ++r) if (cr.root[r] > 0 && cr.root[r] < L) pts[np++] = cr.root[r];
+                }
+                pts[np++] = L;
+                for (int r = 0; r < np; ++r) {
+                    const double f = pval(fp, 5, pts[r]);
+                    if (f > pk[i]) { pk[i] = f; tk[i] = t0 + pts[r]; }
+                }
+                top[i] = topn;
+            }
+            if (!hi) continue;
+            // states of relative degree > 1 are not enforced, only verified (exact extrema per arc)
+            const int k = B.p_->orders[j], o = B.off_[j];
+            const double h = L;
+            double sn[MAXK];
+            for (int rr = 0; rr < k; ++rr) {
+                double P[8] = {0, 0, 0, 0, 0, 0, 0, 0};     // s_rr(t0 + h) as a polynomial in h
+                const int mm = k - 1 - rr;
+                for (int l = rr; l < k; ++l) P[l - rr] += x[o + l] / fact(l - rr);
+                for (int i = 0; i < 4; ++i) P[mm + i + 1] += av[i] * fact(i) / fact(mm + i + 1);
+                sn[rr] = pval(P, 8, h);
+                if (rr == k - 1 || !(h > 0) || (!isfinite(xlo_[o + rr]) && !isfinite(xhi_[o + rr]))) continue;
+                const double bm = fmax(isfinite(xlo_[o + rr]) ? fabs(xlo_[o + rr]) : 0.0, isfinite(xhi_[o + rr]) ? fabs(xhi_[o + rr]) : 0.0);
+                double lo;
+                const double up = pbound(P, 8, h, &lo);
+                if (fmax(up - xhi_[o + rr], xlo_[o + rr] - lo) / (1.0 + bm) <= TOL_X) continue;   // inside: vv <= TOL_X
+                double d[8], rt[8];
+                for (int i = 1; i < 8; ++i) d[i - 1] = i * P[i];
+                const int nr = proots(d, 7, h, rt);
+                double mx = fmax(P[0], sn[rr]), mn = fmin(P[0], sn[rr]);
+                for (int i = 0; i < nr; ++i) { const double f = pval(P, 8, rt[i]); mx = fmax(mx, f); mn = fmin(mn, f); }
+                const double vv = fmax(mx - xhi_[o + rr], xlo_[o + rr] - mn) / (1.0 + bm);
+                if (vv > TOL_X && vv > hiord_) { hiord_ = vv; hiidx_ = o + rr; }
+            }
+            for (int rr = 0; rr < k; ++rr) x[o + rr] = sn[rr];
+        }
+    }
+}
+
 double StateSolver::check(const double* y, int* wc, int* ws, double* ta, double* tb, double* twout,
                           double* psign, double* ppmp, int* sq, double* st) const {
     LQOCP_PROF_SCOPE(S_CHECK);
     const Solver& B = base_;
     const Ev& e = ev_[0];
     const double T = B.p_->T;
-    double c[MAXN], worst = 0.0, tw = 0.0, xx, xa, xb;
+    double c[MAXN], worst = 0.0, tw = 0.0, xx;
     cvec(y, c);
     *wc = -1;
     hiord_ = 0.0;
     hiidx_ = -1;
     release_ = -1;
+    double pk[2 * MAXM], tk[2 * MAXM];
+    peaks(c, y, pk, tk, true);
     for (int j = 0; j < B.m_; ++j)
         for (int side = -1; side <= 1; side += 2) {
             const double b = bnd(j, side);
             if (!isfinite(b)) continue;
-            const double v = scan(c, y, j, side, -1.0, &xx, &xa, &xb) / (1.0 + fabs(b));
-            if (v > worst) { worst = v; *wc = j; *ws = side; tw = xx; }
+            const double v = pk[2 * j + (side > 0)] / (1.0 + fabs(b));
+            if (v > worst) { worst = v; *wc = j; *ws = side; tw = tk[2 * j + (side > 0)]; }
         }
     if (*wc >= 0) scan(c, y, *wc, *ws, tw, &xx, ta, tb);
     *twout = tw;
@@ -893,13 +1002,13 @@ double StateSolver::check(const double* y, int* wc, int* ws, double* ta, double*
     uint16_t tchs[MAXARC_E];                             // per dependent piece: its touching rows
     int reld = -1;
     for (int a = 0; a < e.narcs; ++a) {
-        double t0, t1, Wc[MAXM][4], Pv[MAXM][MAXM], Vv[MAXM][4], phi[2 * MAXM][4], sig[MAXM][4], bb[4], d[3], cr[2];
+        double t0, t1, Wc[MAXM][4], Vv[MAXM][4], phi[2 * MAXM][4], sig[MAXM][4], bb[4], d[3], cr[2];
         bool has[2 * MAXM];
         base_.span(e.tau, e.narcs, a, &t0, &t1);
         const double L = t1 - t0, tm = 0.5 * (t0 + t1);
         if (!(L > 0)) continue;
         wpoly(c, y, sa_, nsa_, tm, Wc, e.S[a] >> 8);   // thrust rows: without the pinned w (exact, less rounding)
-        if (!kkt(e.S[a], Wc, Pv, Vv, phi, has, sig)) { pp = HUGE_VAL; continue; }
+        if (!kkt(e.S[a], Wc, nullptr, Vv, phi, has, sig)) { pp = HUGE_VAL; continue; }
         double ppa = 0.0;                                // the multipliers of S (gaps of the other rows go to pp)
         uint16_t tch = 0;                                // rows outside S at their bound on the whole piece
         for (int key = 0; key < 2 * B.m_; ++key) {
@@ -914,11 +1023,11 @@ double StateSolver::check(const double* y, int* wc, int* ws, double* ta, double*
             if (!(e.S[a] >> key & 1u) && pscale(bb, 4, L) <= 1e-9 * B.R_) tch |= (uint16_t)(1u << key);
         }
         // rank check: S plus the touching rows independent = unique multipliers (the common case: no LP)
-        const bool dp = (e.S[a] >> 8) && tch && !kkt((uint16_t)(e.S[a] | tch), Wc, Pv, Vv, phi, has, sig);
+        const bool dp = (e.S[a] >> 8) && tch && !kkt((uint16_t)(e.S[a] | tch), Wc, nullptr, Vv, phi, has, sig);
         if (!dp) pp = fmax(pp, ppa);
         if (e.S[a] >> 8) {                               // pin multipliers need the whole w
             wpoly(c, y, sa_, nsa_, tm, Wc);
-            kkt(e.S[a], Wc, Pv, Vv, phi, has, sig);
+            kkt(e.S[a], Wc, nullptr, Vv, phi, has, sig);
         }
         double pz = 0.0;                                 // dp: this piece's sign test and release
         Worst wpz = {0.0, 0.0, -1};
@@ -973,37 +1082,6 @@ double StateSolver::check(const double* y, int* wc, int* ws, double* ta, double*
     *ppmp = pp / B.R_;
     *sq = wps.q;
     *st = wps.t;
-    // states of relative degree > 1 are not enforced, only verified (exact extrema per arc)
-    double x[MAXN], V[MAXM][4], av[4];
-    for (int i = 0; i < B.n_; ++i) x[i] = B.x0_[i];
-    for (int a = 0; a < e.narcs; ++a) {
-        double t0, t1;
-        base_.span(e.tau, e.narcs, a, &t0, &t1);
-        const double h = t1 - t0;
-        vpoly(e.S, e.tau, e.narcs, a, c, y, sa_, nsa_, V);
-        for (int j = 0; j < B.m_; ++j) {
-            const int k = B.p_->orders[j], o = B.off_[j];
-            shift(V[j], 4, t0, av);
-            double sn[MAXK];
-            for (int rr = 0; rr < k; ++rr) {
-                double P[8] = {0, 0, 0, 0, 0, 0, 0, 0};     // s_rr(t0 + h) as a polynomial in h
-                const int mm = k - 1 - rr;
-                for (int l = rr; l < k; ++l) P[l - rr] += x[o + l] / fact(l - rr);
-                for (int i = 0; i < 4; ++i) P[mm + i + 1] += av[i] * fact(i) / fact(mm + i + 1);
-                sn[rr] = pval(P, 8, h);
-                if (rr == k - 1 || !(h > 0) || (!isfinite(xlo_[o + rr]) && !isfinite(xhi_[o + rr]))) continue;
-                double d[8], rt[8];
-                for (int i = 1; i < 8; ++i) d[i - 1] = i * P[i];
-                const int nr = proots(d, 7, h, rt);
-                double mx = fmax(P[0], sn[rr]), mn = fmin(P[0], sn[rr]);
-                for (int i = 0; i < nr; ++i) { const double f = pval(P, 8, rt[i]); mx = fmax(mx, f); mn = fmin(mn, f); }
-                const double bm = fmax(isfinite(xlo_[o + rr]) ? fabs(xlo_[o + rr]) : 0.0, isfinite(xhi_[o + rr]) ? fabs(xhi_[o + rr]) : 0.0);
-                const double vv = fmax(mx - xhi_[o + rr], xlo_[o + rr] - mn) / (1.0 + bm);
-                if (vv > TOL_X && vv > hiord_) { hiord_ = vv; hiidx_ = o + rr; }
-            }
-            for (int rr = 0; rr < k; ++rr) x[o + rr] = sn[rr];
-        }
-    }
     return worst;
 }
 
@@ -1042,7 +1120,7 @@ __attribute__((noinline)) bool StateSolver::lpsign(const double* c, const double
     double (*const G)[MAXM] = reinterpret_cast<double (*)[MAXM]>(H_);
     double* const h = H_ + NC * MAXM;
     double* const tl = h + NC;
-    double g[MAXM], Wc[MAXM][4], Pv[MAXM][MAXM], Vv[MAXM][4], phi[2 * MAXM][4], sig[MAXM][4], bb[4];
+    double g[MAXM], Wc[MAXM][4], Vv[MAXM][4], phi[2 * MAXM][4], sig[MAXM][4], bb[4];
     bool has[2 * MAXM];
     int8_t vix[MAXARC_E][MAXM], vie[MAXARC_E][MAXM]; // unknowns sigma_j(t0+), sigma_j(t1-) of piece a (or -1)
     int nc = 0, nv = 0;
@@ -1095,7 +1173,7 @@ __attribute__((noinline)) bool StateSolver::lpsign(const double* c, const double
         const double L = t1 - t0;
         const uint16_t K = (uint16_t)((e.S[a] | tch[a]) & 0xFFu);
         wpoly(c, y, sa_, nsa_, 0.5 * (t0 + t1), Wc);
-        if (!kkt(K, Wc, Pv, Vv, phi, has, sig)) return false;
+        if (!kkt(K, Wc, nullptr, Vv, phi, has, sig)) return false;
         for (int k = 0; k < 2 * m; ++k)
             if (K >> k & 1u) { for (int i = 0; i < m; ++i) ar[nk][i] = B.rows_[k][i]; W[nk] = nk; key[nk++] = k; }
         for (int j = 0; j < m; ++j) {
@@ -1164,7 +1242,7 @@ __attribute__((noinline)) bool StateSolver::lpsign(const double* c, const double
             double ks = 0.0, ke = 0.0;                   // this piece's start / end: ks / ke (+ unknowns v / vie)
             if (v < 0) {                                 // unique piece: its sigma (whole w)
                 wpoly(c, y, sa_, nsa_, 0.5 * (t0 + t1), Wc);
-                if (!kkt(e.S[a], Wc, Pv, Vv, phi, has, sig)) return false;
+                if (!kkt(e.S[a], Wc, nullptr, Vv, phi, has, sig)) return false;
                 shift(sig[j], 4, t0, bb);
                 ks = bb[0]; ke = pval(bb, 4, L);
             }
@@ -1485,15 +1563,16 @@ bool StateSolver::solve_warm(StateResult& r, int max_its, double dt) {
 
 // Excess of the tier-1 plan (dual y, no arcs) over each target bound: lo_ / hi_ become the bounds at s = 0
 __attribute__((noinline)) void StateSolver::start(const double* y) {
-    double c[MAXN], tw, ta, tb;
+    double c[MAXN], pk[2 * MAXM], tk[2 * MAXM];
     nsa_ = 0;
     const bool ok = evaluate(y, ev_[0], false);
     cvec(y, c);
+    if (ok) peaks(c, y, pk, tk, false);
     for (int j = 0; j < base_.m_; ++j)
         for (int side = -1; side <= 1; side += 2) {
             double& b0 = side > 0 ? hi_[j] : lo_[j];
             b0 = tgt(j, side);
-            if (ok && isfinite(b0)) b0 += side * fmax(0.0, scan(c, y, j, side, -1.0, &tw, &ta, &tb));
+            if (ok && isfinite(b0)) b0 += side * fmax(0.0, pk[2 * j + (side > 0)]);
         }
 }
 

@@ -90,6 +90,11 @@ private:
     int nsa_;                        // working arcs (copied to / from StateResult)
     StateArc sa_[MAXSA];
     int ny_;
+    int hny_ = 0;                    // > 0: H_ (ny = hny_) still needs hfin's Qf congruence
+    bool hst_ = false;               // hfin: keep the finished H_ in Hc_ (one arc, no boundary arc), key hSn_
+    uint16_t hS_ = 0xFFFFu, hSn_ = 0; // Hc_'s key: the arc's set (0xFFFF: none) and T
+    double hT_ = 0.0;
+    double Hc_[MAXN * MAXN];
     int its_, cap_;                  // Newton iterations of this solve call / its total budget
     Ev ev_[2];
     // Newton matrix (-Hess D) and Z = H^-1 dF/dth (junction Jacobian; in inner: a packed copy of H) live
@@ -115,6 +120,7 @@ private:
     void cvec(const double* y, double* c) const;
     bool evaluate(const double* y, Ev& e, bool wantH);
     bool integrate(const double* c, const double* y, Ev& e, bool wantH);
+    void hfin();
     bool inner(double* y, int max_its);
     double wbasis(int i, double t, double tm) const;
     bool gres(const double* y, double* g, int* ng, double* vs, double* J = nullptr, const double* zs = nullptr,
@@ -133,6 +139,7 @@ private:
     void drop(int q, double* y, unsigned* gone);
     bool junctions(double* y, int max_its, int* outer);
     double scan(const double* c, const double* y, int j, int side, double tw, double* twout, double* ta, double* tb) const;
+    void peaks(const double* c, const double* y, double* pk, double* tk, bool hi) const;
     double check(const double* y, int* wc, int* ws, double* ta, double* tb, double* tw, double* psign, double* ppmp,
                  int* sq, double* st) const;
     bool lpsign(const double* c, const double* y, uint32_t dall, uint32_t dbad, const uint16_t* tch) const;
