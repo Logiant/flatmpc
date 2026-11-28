@@ -1715,22 +1715,24 @@ void reflect(double* const* R, int nr, int p, int col, int c1, const double* eta
     }
 }
 
-// rows[0..nr) <- rows M (M row-major n x n), in place. Four rows per pass over M: each element of M
-// is read once per four rows (M may live in flash, slow on a Teensy 4.1; read row by row).
+// rows[0..nr) <- rows M (M row-major n x n, n even), in place. Blocks of 4 rows x 2 columns accumulate in registers
+// (a missing row of the last block reads zeros); each entry is the same sum over i in the same order as a plain loop.
 void relmul(double (*rows)[NCOL], int nr, const double* M, int n) {
+    static const double zero[N2] = {};
     for (int r0 = 0; r0 < nr; r0 += 4) {
         double t[4][N2];
         const int k = (nr - r0 < 4) ? nr - r0 : 4;
-        for (int q = 0; q < 4; ++q)
-            for (int j = 0; j < n; ++j) t[q][j] = 0.0;
-        for (int i = 0; i < n; ++i) {
-            const double* Mi = M + i * n;
-            const double a0 = rows[r0][i], a1 = (k > 1) ? rows[r0 + 1][i] : 0.0,
-                         a2 = (k > 2) ? rows[r0 + 2][i] : 0.0, a3 = (k > 3) ? rows[r0 + 3][i] : 0.0;
-            for (int j = 0; j < n; ++j) {
-                const double m = Mi[j];
-                t[0][j] += a0 * m; t[1][j] += a1 * m; t[2][j] += a2 * m; t[3][j] += a3 * m;
+        const double *R0 = rows[r0], *R1 = (k > 1) ? rows[r0 + 1] : zero, *R2 = (k > 2) ? rows[r0 + 2] : zero,
+                     *R3 = (k > 3) ? rows[r0 + 3] : zero;
+        for (int j = 0; j < n; j += 2) {
+            double c00 = 0.0, c01 = 0.0, c10 = 0.0, c11 = 0.0, c20 = 0.0, c21 = 0.0, c30 = 0.0, c31 = 0.0;
+            for (int i = 0; i < n; ++i) {
+                const double m0 = M[i * n + j], m1 = M[i * n + j + 1], a0 = R0[i], a1 = R1[i], a2 = R2[i], a3 = R3[i];
+                c00 += a0 * m0; c01 += a0 * m1; c10 += a1 * m0; c11 += a1 * m1;
+                c20 += a2 * m0; c21 += a2 * m1; c30 += a3 * m0; c31 += a3 * m1;
             }
+            t[0][j] = c00; t[0][j + 1] = c01; t[1][j] = c10; t[1][j + 1] = c11;
+            t[2][j] = c20; t[2][j + 1] = c21; t[3][j] = c30; t[3][j + 1] = c31;
         }
         for (int q = 0; q < k; ++q)
             for (int j = 0; j < n; ++j) rows[r0 + q][j] = t[q][j];
@@ -1763,7 +1765,8 @@ void matvec(const double* M, int n, int ld, const double* v, double* t) {
 
 bool GSolver::setup(const Problem& p, BasisFn fn, void* ctx) {
     LQOCP_PROF_SCOPE(G_SETUP);
-    mt_.b = nullptr;
+    for (MTab& t : mt_) t.b = nullptr;
+    wok_ = warm_ = false;
     setup_failure = fn ? check_problem(p) : LQOCP_STR("no BasisFn");
     if (setup_failure) return false;
     p_ = &p;
@@ -1784,7 +1787,7 @@ bool GSolver::setup(const Problem& p, BasisFn fn, void* ctx) {
         for (int j = 0; j < m_; ++j) fin = fin && isfinite(p.R[r][j]) && isfinite(p.M[r][j]);
     if (!fin) return false;
     setup_failure = LQOCP_STR("Qf not PSD");
-    if (p.has_Qf && !psd_ok(p.Qf, n_)) return false;
+    if (p.has_Qf && !psd_factor(p.Qf, n_, Cf_)) return false;   // (gterm's Cf)
     setup_failure = LQOCP_STR("R not SPD");
     set_x0(p.x0);
     // Cholesky R = Lc Lc^T (symmetrised)
@@ -2296,28 +2299,31 @@ double GSolver::sbound(const RowFn& f, int nder, double t, bool full) const {
     return B;
 }
 
-// fills mt_ for the arc of F at sig (and its bound factors of kind 1 or 2 at half-width h; kind 2:
+// fills a slot of mt_ (-> mc_) for the arc of F at sig (and its bound factors of kind 1 or 2 at half-width h; kind 2:
 // node [lo, hi] with midpoint sig)
 void GSolver::mtab(const ArcFn& F, double sig, double h, int kind, double lo, double hi) const {
     LQOCP_PROF_SCOPE(G_MTAB);
     const SetBasis& b = *F.b;
     const int n2 = 2 * n_, ns = b.ns, s1 = ns + b.nc;
-    const bool at = (mt_.b == F.b && mt_.L == F.L && mt_.sig == sig);
-    if (at && (kind == 0 || (mt_.kind == kind && mt_.h == h))) return;
+    MTab* t = &mt_[kind];
+    for (int k = 1; kind == 0 && k < 3; ++k)          // kind 0 (e, cs only): any slot at this point
+        if (mt_[k].b == F.b && mt_[k].L == F.L && mt_[k].sig == sig) t = &mt_[k];
+    mc_ = t;
+    const bool at = (t->b == F.b && t->L == F.L && t->sig == sig);
+    if (at && (kind == 0 || (t->h == h && t->lo == lo && t->hi == hi))) return;
     for (int i = 0; i < n2; ++i) {
         if (i == ns && s1 > ns) { i = s1 - 1; continue; }
-        const double re = b.re[i], om = b.im[i], anc = (i < ns) ? 0.0 : F.L, t = sig - anc;
+        const double re = b.re[i], om = b.im[i], anc = (i < ns) ? 0.0 : F.L, tt = sig - anc;
         if (!at) {
-            mt_.e[i] = xexp(re * t);
-            if (om != 0.0) { mt_.e[i + 1] = mt_.e[i]; mt_.cs[i] = cos(om * t); mt_.cs[i + 1] = sin(om * t); }
+            t->e[i] = xexp(re * tt);
+            if (om != 0.0) { t->e[i + 1] = t->e[i]; t->cs[i] = cos(om * tt); t->cs[i + 1] = sin(om * tt); }
         }
-        if (kind == 1) mt_.bnd[i] = xexp(re * t + sqrt(re * re + om * om) * h);
-        if (kind == 2) mt_.bnd[i] = xexp(re * (((re > 0) ? hi : lo) - anc));
-        if (om != 0.0) { mt_.bnd[i + 1] = mt_.bnd[i]; ++i; }
+        if (kind == 1) t->bnd[i] = xexp(re * tt + sqrt(re * re + om * om) * h);
+        if (kind == 2) t->bnd[i] = xexp(re * (((re > 0) ? hi : lo) - anc));
+        if (om != 0.0) { t->bnd[i + 1] = t->bnd[i]; ++i; }
     }
-    mt_.b = F.b; mt_.L = F.L; mt_.sig = sig;
-    if (kind) { mt_.kind = kind; mt_.h = h; }
-    else if (!at) mt_.kind = 0;
+    t->b = F.b; t->L = F.L; t->sig = sig;
+    t->h = h; t->lo = lo; t->hi = hi;
 }
 
 // derivatives d[0..nd] of f at sig (closed form)
@@ -2330,13 +2336,13 @@ void GSolver::feval(const RowFn& f, double sig, int nd, double* d) const {
     mtab(*f.F, sig, 0.0, 0);
     for (int i = 0; i < n2;) {
         if (i == ns && s1 > ns) { i = s1; continue; }
-        const double re = b.re[i], e = mt_.e[i];
+        const double re = b.re[i], e = mc_->e[i];
         if (b.im[i] == 0.0) {
             double v = f.u(i) * e;
             for (int k = 0; k <= nd; ++k) { d[k] += v; v *= re; }
             ++i;
         } else {
-            const double om = b.im[i], c = mt_.cs[i], sn = mt_.cs[i + 1], P = f.u(i), Q = f.u(i + 1);
+            const double om = b.im[i], c = mc_->cs[i], sn = mc_->cs[i + 1], P = f.u(i), Q = f.u(i + 1);
             double x = e * (P * c + Q * sn), y = e * (P * sn - Q * c);
             for (int k = 0; k <= nd; ++k) {
                 d[k] += x;
@@ -2395,14 +2401,14 @@ double GSolver::node(const RowFn& f, double lo, double hi, double* d, double* M2
     mtab(*f.F, m, h, 2, lo, hi);
     for (int i = 0; i < n2;) {
         if (i == ns && s1 > ns) { i = s1; continue; }
-        const double re = b.re[i], om = b.im[i], e = mt_.e[i], ee = mt_.bnd[i];
+        const double re = b.re[i], om = b.im[i], e = mc_->e[i], ee = mc_->bnd[i];
         double x, x1, A;
         if (om == 0.0) {
             const double u = f.u(i);
             x = u * e; x1 = re * x; A = fabs(u);
             ++i;
         } else {
-            const double P = f.u(i), Q = f.u(i + 1), c = mt_.cs[i], sn = mt_.cs[i + 1];
+            const double P = f.u(i), Q = f.u(i + 1), c = mc_->cs[i], sn = mc_->cs[i + 1];
             x = e * (P * c + Q * sn);
             const double y = e * (P * sn - Q * c);
             x1 = re * x - om * y;
@@ -2604,7 +2610,7 @@ double GSolver::lead(const ArcFn& F, const double* G, double g0, double sig, dou
             if (i == ns && s1 > ns) { i = s1; continue; }
             const double om = b.im[i];
             const double A = (om == 0.0) ? fabs(f.u(i)) : sqrt(f.u(i) * f.u(i) + f.u(i + 1) * f.u(i + 1));
-            B += A * mt_.bnd[i];
+            B += A * mc_->bnd[i];
             i += (om == 0.0) ? 1 : 2;
         }
         for (int k = 0; k < F.np; ++k) { B += fabs(f.p(k)) * x; x *= fabs(sig) + h; }
@@ -3103,7 +3109,7 @@ void GSolver::inject(int k, int b0, int nb) {
 bool GSolver::advance(const uint16_t* seq, int N, const double* tau, int k, int b0, int nb) {
     inject(k, b0, nb);
     if (!hjump(seq, N, tau, k) || !arc(k, seq, N, tau, ac_)) return false;
-    if (hom_) unforce(ac_);
+    if (hom_ || hx_) unforce(ac_);
     return fstep(ac_, nb);
 }
 
@@ -3181,6 +3187,8 @@ bool GSolver::terminal(int nb, double* zT, const double* zp) {
     LQOCP_PROF_SCOPE(G_TERMINAL);
     const int n = n_;
     const bool qf = p_->has_Qf;
+    static const double zero[MAXN] = {};
+    const double* xf = hx_ ? zero : p_->xf;           // (bvp1's map columns: homogeneous)
     double cs[MAXN], cl[MAXN];
     for (int r = 0; r < n; ++r) {
         double* row = rel_[r];
@@ -3192,14 +3200,14 @@ bool GSolver::terminal(int nb, double* zT, const double* zp) {
                 for (int i = 0; i < n; ++i) {
                     const double q = 0.5 * (p_->Qf[i][j] + p_->Qf[j][i]);
                     s += cl[i] * q;
-                    u += q * (zp ? zp[i] - p_->xf[i] : p_->xf[i]);
+                    u += q * (zp ? zp[i] - xf[i] : xf[i]);
                 }
                 row[j] = s;
                 if (zp) d -= cl[j] * (u - zp[n + j]);  // delta_l = Qf delta_s + Qf (s_p - xf) - lambda_p
                 else d += cl[j] * u;
             } else {
                 row[j] = cl[j];
-                d -= cs[j] * (zp ? p_->xf[j] - zp[j] : p_->xf[j]);
+                d -= cs[j] * (zp ? xf[j] - zp[j] : xf[j]);
             }
         }
         row[N2] = d;
@@ -3210,13 +3218,13 @@ bool GSolver::terminal(int nb, double* zT, const double* zp) {
         for (int i = 0; i < n; ++i) {
             const double v = rel_[i][N2 + c];
             if (qf) z[i] = v;
-            else { z[i] = (c > 0) ? 0.0 : zp ? p_->xf[i] - zp[i] : p_->xf[i]; z[n + i] = v; }
+            else { z[i] = (c > 0) ? 0.0 : zp ? xf[i] - zp[i] : xf[i]; z[n + i] = v; }
         }
         if (qf)
             for (int i = 0; i < n; ++i) {
                 double s = 0.0;
                 for (int j = 0; j < n; ++j)
-                    s += 0.5 * (p_->Qf[i][j] + p_->Qf[j][i]) * (z[j] - ((c > 0) ? 0.0 : zp ? p_->xf[j] - zp[j] : p_->xf[j]));
+                    s += 0.5 * (p_->Qf[i][j] + p_->Qf[j][i]) * (z[j] - ((c > 0) ? 0.0 : zp ? xf[j] - zp[j] : xf[j]));
                 z[n + i] = (zp && c == 0) ? s - zp[n + i] : s;
             }
         for (int i = 0; i < 2 * n; ++i) {
@@ -3388,18 +3396,62 @@ bool GSolver::recover(const Arc& a, int nb, bool aff, double* xout, double* zb) 
 bool GSolver::bvp(const uint16_t* seq, int N, const double* tau) {
     LQOCP_PROF_SCOPE(G_BVP);
     if (N > NA) { capfail_ = true; return false; }
+    if (N == 1 && warm_) return bvp1(seq, tau);
     int stride;
     if (!forward(seq, N, tau, 0, 0, &stride) || !terminal(0, zT_)) return false;
     double zb[N2];
     for (int i = 0; i < 2 * n_; ++i) zb[i] = zT_[i];
     for (int k = N - 1; k >= 0; --k) {
         if (!load(seq, N, tau, k, stride, 0, 0) || !arc(k, seq, N, tau, ac_)) return false;
+        if (hx_) unforce(ac_);
         if (!recover(ac_, 0, true, R_out->x[k], zb)) return false;
         for (int i = 0; i < 2 * n_; ++i)
             if (!isfinite(R_out->x[k][i])) return false;
     }
     for (int i = 0; i < 2 * n_; ++i)
         if (!isfinite(zT_[i])) return false;
+    return true;
+}
+
+// One-arc BVP in warm steps. For a fixed set and bounds, the arc's coefficients and z(T) are affine in x0: x = c + M x0
+// with c the sweep's solution for x0 = 0 and M's columns its homogeneous solutions (x0 = e_i, no forcing, xf = 0). The
+// map is built once per (set, bounds, T) and reused while they stay the same: a one-arc MPC plan keeps its set and its
+// length T under the shift, so only x0 changes. The plan still passes the same walk / gterm / gverify gates.
+bool GSolver::bvp1(const uint16_t* seq, const double* tau) {
+    LQOCP_PROF_SCOPE(G_BVP1);
+    const int n = n_, n2 = 2 * n;
+    bool hit = wok_ && wS_ == seq[0] && wT_ == p_->T;
+    for (int k = 0; hit && k < 2 * m_; ++k) hit = wrhs_[k] == rhs_[k];
+    if (!hit) {
+        double xs[MAXN];
+        bool ok = true;
+        wok_ = warm_ = false;
+        for (int i = 0; i < n; ++i) xs[i] = x0_[i];
+        for (int c = 0; ok && c <= n; ++c) {
+            for (int i = 0; i < n; ++i) x0_[i] = (i == c - 1) ? 1.0 : 0.0;
+            hx_ = c > 0;
+            ok = bvp(seq, 1, tau);
+            for (int i = 0; ok && i < n2; ++i) {
+                if (c == 0) { wc_[0][i] = R_out->x[0][i]; wc_[1][i] = zT_[i]; }
+                else { wM_[0][i][c - 1] = R_out->x[0][i]; wM_[1][i][c - 1] = zT_[i]; }
+            }
+        }
+        hx_ = false;
+        warm_ = true;
+        for (int i = 0; i < n; ++i) x0_[i] = xs[i];
+        if (!ok) return false;
+        wok_ = true;
+        wS_ = seq[0];
+        wT_ = p_->T;
+        for (int k = 0; k < 2 * m_; ++k) wrhs_[k] = rhs_[k];
+    }
+    for (int i = 0; i < n2; ++i) {
+        double s = wc_[0][i], t = wc_[1][i];
+        for (int j = 0; j < n; ++j) { s += wM_[0][i][j] * x0_[j]; t += wM_[1][i][j] * x0_[j]; }
+        R_out->x[0][i] = s;
+        zT_[i] = t;
+        if (!isfinite(s) || !isfinite(t)) return false;
+    }
     return true;
 }
 
@@ -3830,6 +3882,7 @@ bool GSolver::solve(GResult& R) { return cold(R, MAX_GEN_ITS); }
 
 bool GSolver::cold(GResult& R, int max_its) {
     LQOCP_PROF_SCOPE(G_COLD);
+    warm_ = false;
     begin(R, max_its);
     R.narcs = 0;
     if (!x0ok_) { R.failure = LQOCP_STR("non-finite x0"); return false; }
@@ -3936,6 +3989,7 @@ bool GSolver::solve_warm(GResult& R, int max_its, double dt) {
     }
     LQOCP_PROF_END(G_SHIFT);
     begin(R, max_its);
+    warm_ = true;
     int its = 0, outer = 0, ndeg = 0;
     if (correct(&its, &outer, &ndeg, 12)) return finish(R, true, nullptr, its, 0, ndeg);
     if (infeas_) return finish(R, false, LQOCP_STR("infeasible endpoint (no feasible input)"), its, 0, ndeg);
@@ -3980,8 +4034,8 @@ double GSolver::gterm(double* jf) const {
         }
         return r;
     }
-    double Cf[MAXN * MAXN], mu[MAXN], am[MAXN];
-    if (!psd_factor(p_->Qf, n, Cf)) return HUGE_VAL;
+    const double* Cf = Cf_;
+    double mu[MAXN], am[MAXN];
     for (int i = 0; i < n; ++i) {                     // Cf^T mu = lambda (lower triangular), mu_i = 0 on a zero pivot
         double s = z[n + i], b = za[n + i];
         for (int k = 0; k < i; ++k) { s -= Cf[k * MAXN + i] * mu[k]; b += fabs(Cf[k * MAXN + i]) * am[k]; }

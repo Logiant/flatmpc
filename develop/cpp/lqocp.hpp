@@ -354,6 +354,7 @@ private:
     double sig_[MAXN];               // terminal check scale per state: max(|xf_i|, box reach); |free_i|, |s_i(T)| added there
     double LiT_[MAXM][MAXM];         // Lc^-T: B~ = B Lc^-T has row end_[j] = LiT_[j]
     double Lc_[MAXM][MAXM];
+    double Cf_[MAXN * MAXN];         // Qf = Cf^T Cf (psd_factor; gterm)
     bool capfail_;                   // an arc/row capacity (NA, NR) was exceeded
     int budget_;                     // Newton iterations left (iteration cap)
     bool cert_;                      // the BVP solution in place was certified by the walk
@@ -363,6 +364,12 @@ private:
     double wrat_;                    // largest ratio of such a level to the row's verification tolerance (no noise)
     bool mreg_;                      // M regular to rounding (clampu inverts it)
     bool hom_ = false;              // refine()'s sweep: plan defects injected, particular parts off
+    bool hx_ = false;               // bvp1()'s map columns: x0 = a unit vector, no forcing, xf = 0
+    bool warm_ = false;             // solve_warm's corrector: one-arc BVPs through bvp1()
+    // one-arc BVP map (bvp1): R_out->x[0] = wc_[0] + wM_[0] x0, zT_ = wc_[1] + wM_[1] x0 for set wS_ at bounds wrhs_
+    bool wok_ = false;
+    uint16_t wS_;
+    double wT_, wrhs_[2 * MAXM], wc_[2][N2], wM_[2][N2][MAXN];
     mutable uint16_t bkey_;          // basis key whose BasisFn lookup failed (0xFFFF: none)
     char why_[40];                   // failure text of bfail()
     GResult* R_out;
@@ -385,8 +392,12 @@ private:
     mutable Arc ac_;                 // scratch arc (sweep step, walk, zstart)
     // modal factors at one point of one arc, shared by all switching rows evaluated there (walk):
     // e = e^{Re lam (sig - anc)}, cs = (cos, sin)(Im lam (sig - anc)) of a pair, bnd = the bound
-    // factor of lead() (kind 1) or node() (kind 2) at half-width h
-    mutable struct { const SetBasis* b; double L, sig, h; int kind; double e[N2], cs[N2], bnd[N2]; } mt_;
+    // factor of lead() (kind 1) or node() (kind 2) at half-width h (and, kind 2: the node [lo, hi]). One slot per kind,
+    // kept across solves (a pure function of its key: a warm step's walk of an unchanged arc finds its points there);
+    // mc_ = the slot of the last mtab() call
+    struct MTab { const SetBasis* b; double L, sig, h, lo, hi; double e[N2], cs[N2], bnd[N2]; };
+    mutable MTab mt_[3];
+    mutable const MTab* mc_;
     void mtab(const ArcFn& F, double sig, double h, int kind, double lo = 0.0, double hi = 0.0) const;
     real J_[NR][NJ + 1];             // junction Jacobian | residual
 
@@ -450,6 +461,7 @@ private:
     bool refine(const uint16_t* seq, int N, const double* tau);
     __attribute__((noinline)) bool recover(const Arc& a, int nb, bool aff, double* xout, double* zb);
     bool bvp(const uint16_t* seq, int N, const double* tau);
+    bool bvp1(const uint16_t* seq, const double* tau);
     int jrows(const uint16_t* seq, int N);
     double resid(const uint16_t* seq, int N, const double* tau, double* r) const;
     bool sens(const uint16_t* seq, int N, const double* tau);

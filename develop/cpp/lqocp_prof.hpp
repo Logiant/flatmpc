@@ -10,8 +10,8 @@
 
 #define LQOCP_PROF_IDS(X)                                                                                              \
     X(G_SETUP) X(G_COLD) X(G_WARM) X(G_SHIFT) X(G_CORRECT) X(G_NEWTON) X(N_SENSQR) X(N_QR) X(N_CHORD) X(N_SOLVE)        \
-    X(N_COLLAPSE) X(N_LSEARCH) X(G_BVP) X(G_FORWARD) X(G_FSTEP) X(G_VSTEP) X(G_ORTHO) X(G_TERMINAL) X(G_LOAD)         \
-    X(G_RECOVER) X(G_ARC) X(G_CEXP) X(G_ZAT) X(G_SENS) X(G_JUMP) X(G_RESID) X(G_JROWS) X(G_EXPL) X(G_REFINE)            \
+    X(N_COLLAPSE) X(N_LSEARCH) X(G_BVP) X(G_BVP1) X(G_FORWARD) X(G_FSTEP) X(G_VSTEP) X(G_ORTHO) X(G_TERMINAL)          \
+    X(G_LOAD) X(G_RECOVER) X(G_ARC) X(G_CEXP) X(G_ZAT) X(G_SENS) X(G_JUMP) X(G_RESID) X(G_JROWS) X(G_EXPL) X(G_REFINE) \
     X(G_DIVERGED) X(G_INFEAS) X(G_PROPOSE) X(G_GWALK) X(G_CHAN) X(G_EVENTS) X(G_LEAD) X(G_GLEX) X(G_BB) X(G_PBB)        \
     X(G_NODE) X(G_FROOT) X(G_FEVAL) X(G_MTAB) X(G_FINISH) X(G_GTERM) X(G_JNOISE) X(G_GVERIFY) X(G_GCOST) X(G_GENDS)    \
     X(G_GMAXR) X(G_GSCALE) X(G_MEANU) X(G_CLAMPU) X(M_KEEP) X(M_MEANU)                                                 \
