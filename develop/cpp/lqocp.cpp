@@ -1715,8 +1715,31 @@ void reflect(double* const* R, int nr, int p, int col, int c1, const double* eta
     }
 }
 
-// rows[0..nr) <- rows M (M row-major n x n, n even), in place. Blocks of 4 rows x 2 columns accumulate in registers
-// (a missing row of the last block reads zeros); each entry is the same sum over i in the same order as a plain loop.
+// rows[0..nr) <- rows M (M row-major n x n, n even), in place; each entry is the same sum over i in the same order in
+// both forms. LQOCP_FLASH (M may live in flash, slow on a Teensy 4.1 when read out of order): four rows per pass over M,
+// read row by row. Else blocks of 4 rows x 2 columns accumulate in registers (a missing row of the last block reads
+// zeros): relmul 1.5x faster from RAM on a Teensy 4.1, but a 1.3x slower cold solve with the table in flash (measured).
+#ifdef LQOCP_FLASH
+void relmul(double (*rows)[NCOL], int nr, const double* M, int n) {
+    for (int r0 = 0; r0 < nr; r0 += 4) {
+        double t[4][N2];
+        const int k = (nr - r0 < 4) ? nr - r0 : 4;
+        for (int q = 0; q < 4; ++q)
+            for (int j = 0; j < n; ++j) t[q][j] = 0.0;
+        for (int i = 0; i < n; ++i) {
+            const double* Mi = M + i * n;
+            const double a0 = rows[r0][i], a1 = (k > 1) ? rows[r0 + 1][i] : 0.0,
+                         a2 = (k > 2) ? rows[r0 + 2][i] : 0.0, a3 = (k > 3) ? rows[r0 + 3][i] : 0.0;
+            for (int j = 0; j < n; ++j) {
+                const double m = Mi[j];
+                t[0][j] += a0 * m; t[1][j] += a1 * m; t[2][j] += a2 * m; t[3][j] += a3 * m;
+            }
+        }
+        for (int q = 0; q < k; ++q)
+            for (int j = 0; j < n; ++j) rows[r0 + q][j] = t[q][j];
+    }
+}
+#else
 void relmul(double (*rows)[NCOL], int nr, const double* M, int n) {
     static const double zero[N2] = {};
     for (int r0 = 0; r0 < nr; r0 += 4) {
@@ -1738,6 +1761,7 @@ void relmul(double (*rows)[NCOL], int nr, const double* M, int n) {
             for (int j = 0; j < n; ++j) rows[r0 + q][j] = t[q][j];
     }
 }
+#endif
 
 // t = M v (M row-major n x n, row stride ld), two rows at a time
 void matvec(const double* M, int n, int ld, const double* v, double* t) {
