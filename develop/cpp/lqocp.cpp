@@ -3329,9 +3329,19 @@ bool GSolver::forward(const uint16_t* seq, int N, const double* tau, int b0, int
     LQOCP_PROF_SCOPE(G_FORWARD);
     const int st = (N + NCK) / NCK;                    // ceil((N + 1) / NCK)
     const int w = N2 + 1 + nb;
-    init_rel();
-    for (int k = 0; k <= N; ++k) {
-        if (k > 0 && k % st == 0)
+    // A later block of sens() (b0 > 0) resumes at the last checkpoint up to its first junction b0 + 1: before it, the
+    // block's columns are zero (exactly: zero columns stay zero through every row operation) and the rest of the
+    // relation is the previous block's, at the same junction times.
+    const int k0 = b0 > 0 ? (b0 + 1) / st * st : 0;
+    if (k0 == 0) init_rel();
+    for (int c = 0; c < k0 / st; ++c)
+        for (int r = 0; r < n_; ++r)
+            for (int j = N2 + 1; j < w; ++j) ck_[c][r][j] = 0.0;
+    if (k0 > 0)
+        for (int r = 0; r < n_; ++r)
+            for (int c = 0; c < w; ++c) rel_[r][c] = ck_[k0 / st - 1][r][c];
+    for (int k = k0; k <= N; ++k) {
+        if (k > k0 && k % st == 0)
             for (int r = 0; r < n_; ++r)
                 for (int c = 0; c < w; ++c) ck_[k / st - 1][r][c] = rel_[r][c];
         if (k < N && !advance(seq, N, tau, k, b0, nb)) return false;
