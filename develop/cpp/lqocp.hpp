@@ -263,6 +263,7 @@ struct SetBasis {
     const double* im;                // +b, -b on the two columns of a complex pair, else 0
     const double* Tc;                // nc x nc
     const double* cs;                // column norms of W (GResult.x stores x * cs)
+    uint32_t hash;                   // GSolver::phash() of the problem it was built for (setup data H_S depends on)
 };
 typedef const SetBasis* (*BasisFn)(void* ctx, uint16_t S);
 
@@ -309,6 +310,7 @@ public:
     int nsets() const { return nsets_; }
     uint16_t set(int i) const;
     bool hmat(uint16_t S, double* H) const;   // homogeneous H_S (2n x 2n, row-major)
+    uint32_t phash() const { return ph_; }    // hash of what H_S depends on (orders, Q, R, M); a basis must carry it
     double horizon() const { return p_->T; }
 
 private:
@@ -354,6 +356,7 @@ private:
     double rows_[2 * MAXM][MAXM], rhs_[2 * MAXM], rhs0_[2 * MAXM], rownorm2_[2 * MAXM];
     bool finite_[2 * MAXM];
     int nsets_;
+    uint32_t ph_;
     double R_;
     double sig_[MAXN];               // terminal check scale per state: max(|xf_i|, box reach); |free_i|, |s_i(T)| added there
     double LiT_[MAXM][MAXM];         // Lc^-T: B~ = B Lc^-T has row end_[j] = LiT_[j]
@@ -399,9 +402,13 @@ private:
     // factor of lead() (kind 1) or node() (kind 2) at half-width h (and, kind 2: the node [lo, hi]). One slot per kind,
     // kept across solves (a pure function of its key: a warm step's walk of an unchanged arc finds its points there);
     // mc_ = the slot of the last mtab() call
-    struct MTab { const SetBasis* b; double L, sig, h, lo, hi; double e[N2], cs[N2], bnd[N2]; };
+    struct MTab { const SetBasis* b; uint16_t S; double L, sig, h, lo, hi; double e[N2], cs[N2], bnd[N2]; };
     mutable MTab mt_[3];
     mutable const MTab* mc_;
+    // xgap()'s one-arc bound for the set eb_ (key eS_, length eL_): per stored coefficient its factor, and the yp term
+    const SetBasis* eb_ = nullptr;
+    uint16_t eS_;
+    double eL_, kap_[N2], ey_;
     void mtab(const ArcFn& F, double sig, double h, int kind, double lo = 0.0, double hi = 0.0) const;
     real J_[NR][NJ + 1];             // junction Jacobian | residual
 
@@ -430,6 +437,8 @@ private:
               bool* simple) const;
     double hloc(const SetBasis& b) const;
     void wint(const ArcFn& F, double sa, double sb, double* I) const;
+    void wmom(const ArcFn& F, double I[MAXM][MAXK]) const;
+    double xgap(const GResult& R);
     void rtaylor(const ArcFn& F, const double* G, double g0, double sig, double* cs) const;
     void gscale(double kap);
     void clampu(double* u) const;

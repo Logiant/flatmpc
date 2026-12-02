@@ -1600,7 +1600,7 @@ inline int mblk(const double* re, const double* im, int i, double L, double E[4]
 // block (g_j' = g_{j-1}, g_0' = lam g_0). |z| <= 4: phi_K by 40 terms of its series, then the stable
 // downward recurrence phi_{j-1} = z phi_j + 1/(j-1)!; |z| > 4: upward, phi_j = (phi_{j-1} - 1/(j-1)!)/z
 // from e^z. Relative error <= 1e-13 for K <= 10 (checked against 40-digit values): a fixed
-// evaluation of entire functions, like xexp.
+// evaluation of entire functions, like xexp. (K <= 3 MAXK + 1: wmom's moments of a slow block)
 void gfun(double lr, double li, double t, int K, double (*g)[2]) {
     const double zr = lr * t, zi = li * t, z2 = zr * zr + zi * zi;
     if (z2 > 16.0) {
@@ -1616,15 +1616,16 @@ void gfun(double lr, double li, double t, int K, double (*g)[2]) {
     } else {
         double fk = 1.0;                               // 1/K!
         for (int j = 2; j <= K; ++j) fk /= j;
-        static const double inv[2 * MAXK + 43] = {      // 1/n (no divisions: slow on a Cortex-M7)
+        static const double inv[3 * MAXK + 42] = {      // 1/n (no divisions: slow on a Cortex-M7)
             0, 1.0, 1.0 / 2, 1.0 / 3, 1.0 / 4, 1.0 / 5, 1.0 / 6, 1.0 / 7, 1.0 / 8, 1.0 / 9, 1.0 / 10,
             1.0 / 11, 1.0 / 12, 1.0 / 13, 1.0 / 14, 1.0 / 15, 1.0 / 16, 1.0 / 17, 1.0 / 18, 1.0 / 19,
             1.0 / 20, 1.0 / 21, 1.0 / 22, 1.0 / 23, 1.0 / 24, 1.0 / 25, 1.0 / 26, 1.0 / 27, 1.0 / 28,
             1.0 / 29, 1.0 / 30, 1.0 / 31, 1.0 / 32, 1.0 / 33, 1.0 / 34, 1.0 / 35, 1.0 / 36, 1.0 / 37,
             1.0 / 38, 1.0 / 39, 1.0 / 40, 1.0 / 41, 1.0 / 42, 1.0 / 43, 1.0 / 44, 1.0 / 45, 1.0 / 46,
-            1.0 / 47, 1.0 / 48, 1.0 / 49, 1.0 / 50};
+            1.0 / 47, 1.0 / 48, 1.0 / 49, 1.0 / 50, 1.0 / 51, 1.0 / 52, 1.0 / 53};
+        static_assert(3 * MAXK + 42 == 54, "inv: 1/0 .. 1/53");
         double sr = 0.0, si = 0.0, tr = fk, ti = 0.0;
-        for (int i = 1; i <= 40; ++i) {                // (i + K <= 50: K <= ni + 2 <= 2 MAXK + 2)
+        for (int i = 1; i <= 40; ++i) {                // (i + K <= 53: K <= 3 MAXK + 1)
             sr += tr; si += ti;
             const double nr = (tr * zr - ti * zi) * inv[i + K], ni = (tr * zi + ti * zr) * inv[i + K];
             tr = nr; ti = ni;
@@ -1790,6 +1791,7 @@ void matvec(const double* M, int n, int ld, const double* v, double* t) {
 bool GSolver::setup(const Problem& p, BasisFn fn, void* ctx) {
     LQOCP_PROF_SCOPE(G_SETUP);
     for (MTab& t : mt_) t.b = nullptr;
+    eb_ = nullptr;
     wok_ = warm_ = false;
     setup_failure = fn ? check_problem(p) : LQOCP_STR("no BasisFn");
     if (setup_failure) return false;
@@ -1862,6 +1864,15 @@ bool GSolver::setup(const Problem& p, BasisFn fn, void* ctx) {
     mreg_ = mreg_ && mn * mi * m_ * DBL_EPSILON < 1.0;
     nsets_ = 0;
     for_sets([&](uint16_t) { ++nsets_; return false; });
+    uint32_t h = 2166136261u;                          // FNV-1a over the bytes of what H_S depends on
+    auto mix = [&h](const void* v, size_t nb) {
+        for (size_t i = 0; i < nb; ++i) h = (h ^ static_cast<const unsigned char*>(v)[i]) * 16777619u;
+    };
+    mix(&p.m, sizeof p.m);
+    mix(p.orders, m_ * sizeof p.orders[0]);
+    for (int i = 0; i < n_; ++i) mix(p.Q[i], n_ * sizeof p.Q[i][0]);
+    for (int r = 0; r < m_; ++r) { mix(p.R[r], m_ * sizeof p.R[r][0]); mix(p.M[r], m_ * sizeof p.M[r][0]); }
+    ph_ = h;
     return true;
 }
 
@@ -1980,6 +1991,7 @@ bool GSolver::arc(int k, const uint16_t* seq, int N, const double* tau, Arc& a) 
     a.x = nullptr;
     if (!a.b || a.b->nc - a.b->nz > NSD) { bkey_ = basis_key(seq[k]); return false; }   // (NSD: a table
                                                                                         // built larger)
+    if (a.b->hash != ph_) { bkey_ = 0x8000u; return false; }   // a table of another problem (keys < 0x8000)
     if (!affine(seq[k], a.P, a.q)) return false;
     const SetBasis& b = *a.b;
     const int n2 = 2 * n_, s1 = b.ns + b.nc;
@@ -2331,9 +2343,9 @@ void GSolver::mtab(const ArcFn& F, double sig, double h, int kind, double lo, do
     const int n2 = 2 * n_, ns = b.ns, s1 = ns + b.nc;
     MTab* t = &mt_[kind];
     for (int k = 1; kind == 0 && k < 3; ++k)          // kind 0 (e, cs only): any slot at this point
-        if (mt_[k].b == F.b && mt_[k].L == F.L && mt_[k].sig == sig) t = &mt_[k];
+        if (mt_[k].b == F.b && mt_[k].S == b.S && mt_[k].L == F.L && mt_[k].sig == sig) t = &mt_[k];
     mc_ = t;
-    const bool at = (t->b == F.b && t->L == F.L && t->sig == sig);
+    const bool at = (t->b == F.b && t->S == b.S && t->L == F.L && t->sig == sig);   // (S: attach() reuses addresses)
     if (at && (kind == 0 || (t->h == h && t->lo == lo && t->hi == hi))) return;
     for (int i = 0; i < n2; ++i) {
         if (i == ns && s1 > ns) { i = s1 - 1; continue; }
@@ -2346,7 +2358,7 @@ void GSolver::mtab(const ArcFn& F, double sig, double h, int kind, double lo, do
         if (kind == 2) t->bnd[i] = xexp(re * (((re > 0) ? hi : lo) - anc));
         if (om != 0.0) { t->bnd[i + 1] = t->bnd[i]; ++i; }
     }
-    t->b = F.b; t->L = F.L; t->sig = sig;
+    t->b = F.b; t->S = b.S; t->L = F.L; t->sig = sig;
     t->h = h; t->lo = lo; t->hi = hi;
 }
 
@@ -2878,6 +2890,145 @@ void GSolver::wint(const ArcFn& F, double sa, double sb, double* I) const {
         }
         i += pair ? 2 : 1;
     }
+}
+
+// I_j,k = int_0^L (L - s)^k / k! wt_j(s) ds, k < MAXK, on the arc of F (closed form, the moments e^{A(L-s)} B needs):
+// a mode anchored at 0 gives L^(k+1) phi_(k+1)(lam L) = g_(k+1)(L); one anchored at L (r = L - s) gives
+// int_0^L r^k/k! e^{-lam r} dr = sum_i (-1)^i L^(k-i)/(k-i)! g_(i+1)(L) of -lam; the centre polynomial's s^p gives
+// p! L^(k+p+1)/(k+p+1)!, a slow block's g_p (the p-fold integral of its exponential) gives g_(p+k+1)(L)
+void GSolver::wmom(const ArcFn& F, double I[MAXM][MAXK]) const {
+    const SetBasis& b = *F.b;
+    const int n2 = 2 * n_, ns = b.ns, s1 = ns + b.nc;
+    const double L = F.L;
+    double Lp[NPOLY + MAXK], g[3 * MAXK + 2][2];      // Lp[i] = L^i / i!
+    Lp[0] = 1.0;
+    for (int i = 1; i < NPOLY + MAXK; ++i) Lp[i] = Lp[i - 1] * L / i;
+    for (int j = 0; j < m_; ++j)
+        for (int k = 0; k < MAXK; ++k) {
+            double s = F.c[j] * Lp[k + 1];
+            for (int q = 0; q < F.np; ++q) s += F.poly[j][q] * fact(q) * Lp[k + q + 1];
+            I[j][k] = s;
+        }
+    for (int q = 0; q < F.nsb; ++q) {
+        const double lr = b.re[ns + F.sc[q]], li = b.im[ns + F.sc[q]];
+        gfun(lr, li, L, F.sk + MAXK - 1, g);
+        for (int j = 0; j < m_; ++j) {
+            const double* s0 = F.sl[j][F.sc[q] - F.nz];
+            const double* s1 = F.sl[j][F.sc[q] - F.nz + ((li != 0.0) ? 1 : 0)];
+            for (int k = 0; k < MAXK; ++k)
+                for (int p = 0; p < F.sk; ++p)
+                    I[j][k] += s0[p] * g[p + k + 1][0] - ((li != 0.0) ? s1[p] * g[p + k + 1][1] : 0.0);
+        }
+    }
+    for (int i = 0; i < n2;) {
+        if (i == ns && s1 > ns) { i = s1; continue; }
+        const bool pair = b.im[i] != 0.0, st = i < ns;
+        gfun(st ? b.re[i] : -b.re[i], st ? b.im[i] : -b.im[i], L, MAXK, g);
+        for (int k = 0; k < MAXK; ++k) {
+            double gr = g[k + 1][0], gi = g[k + 1][1];
+            if (!st) {
+                gr = gi = 0.0;
+                for (int l = 0; l <= k; ++l) {
+                    const double f = (l % 2 ? -1.0 : 1.0) * Lp[k - l];
+                    gr += f * g[l + 1][0];
+                    gi += f * g[l + 1][1];
+                }
+            }
+            for (int j = 0; j < m_; ++j) I[j][k] += F.amp[j][i] * gr + (pair ? F.amp[j][i + 1] * gi : 0.0);
+        }
+        i += pair ? 2 : 1;
+    }
+}
+
+// The input applied is eval_u's, made from the plan's lambda; eval_x's state must be the one that input drives. Per arc,
+// in closed form (wmom): the gap x(t1) - [e^{AL} x(t0) + int e^{A(t1-s)} B u ds], plus the state jump into the arc (from
+// x0 at the first), carried to T with e^{As} >= 0 (entrywise, on the chains; so the sum at T bounds every arc end).
+// Not implied by the other checks: a stiff set's basis rounding (|H W - W Lam| ~ EPS |H| |W|) integrated over a long arc
+// moves the state rows against the input by far more than the BVP leaves (a cold accept off by 1.3e-6, J by 2e-6, with
+// x(T) on xf to 3e-15). Returns max_i e_i / X, X = max |x_i| over x0, xf and the arc ends (the plan's state scale).
+// A one-arc plan on a modal set (no centre: the MPC median step) is first bounded without evaluating it: the gap is
+// int e^{A(L-s)} (E y(s))_x ds, E = H_S W - W Lam (its state rows, per column eps_c = max_i |E_ic|, once per set),
+// so |gap_i| <= sum_l (e^{AL})_il sum_c eps_c int_0^L |y_c|, int_0^L |y_c| <= (|a_c| + |a_pair|) min(L, 1/|Re lam|) + |yp_c| L
+// (|y_c(s)| <= |coefficients| e^{-|Re lam| |s - anchor|}). L = T and yp are fixed for the set, so per coefficient
+// kap_c = (eps_c + eps_pair) min(T, 1/|Re lam|) / cs_c and the yp term are kept with the set (eb_); the
+// closed form runs only when that bound (against max |x0|, |xf| <= X) is not already within the tolerance.
+// shortcut: the check's own rounding (~EPS times its terms) is not charged; it is far below BOXTOL X unless the arc's
+// terms cancel by 1e8, upgrade: carry the terms' magnitudes as gterm does (za).
+double GSolver::xgap(const GResult& R) {
+    LQOCP_PROF_SCOPE(G_XGAP);
+    const int n = n_, n2 = 2 * n;
+    double e[MAXN], en[MAXN], z0[N2 + 1], z1[N2 + 1], I[MAXM][MAXK], Lp[MAXK + 1], X = 0.0;
+    for (int i = 0; i < n; ++i) { e[i] = 0.0; z1[i] = x0_[i]; X = fmax(X, fmax(fabs(x0_[i]), fabs(p_->xf[i]))); }
+    if (R.narcs == 1) {
+        Arc& a = ac_;
+        if (!arc(0, R.S, 1, R.t1, a)) return HUGE_VAL;
+        const SetBasis& b = *a.b;
+        if (b.nc == 0) {
+            if (eb_ != a.b || eS_ != b.S || eL_ != a.L) {   // (a pointer + set key, as mt_)
+                double w[N2 + 1], o[N2 + 1], q0[MAXM] = {0.0, 0.0, 0.0, 0.0}, eps[N2];
+                ey_ = 0.0;
+                for (int c = 0; c < n2; ++c) {
+                    const int pc = (b.im[c] > 0.0) ? c + 1 : (b.im[c] < 0.0) ? c - 1 : c;   // pair partner
+                    for (int i = 0; i < n2; ++i) w[i] = b.W[i * n2 + c];
+                    w[n2] = 0.0;
+                    hmul(a.P, q0, w, o);
+                    double m = 0.0;                    // (W Lam)_ic = re W_ic - im_c W_i,pc
+                    for (int i = 0; i < n; ++i) m = fmax(m, fabs(o[i] - (b.re[c] * w[i] - b.im[c] * b.W[i * n2 + pc])));
+                    eps[c] = m;
+                    ey_ += m * fabs(a.yp[c]) * a.L;
+                }
+                for (int c = 0; c < n2; ++c) {
+                    const int pc = (b.im[c] > 0.0) ? c + 1 : (b.im[c] < 0.0) ? c - 1 : c;
+                    kap_[c] = (eps[c] + (pc == c ? 0.0 : eps[pc])) * fmin(a.L, 1.0 / fabs(b.re[c])) / b.cs[c];
+                }
+                eb_ = a.b;
+                eS_ = b.S;
+                eL_ = a.L;
+            }
+            double sm = ey_, ph = 0.0;
+            for (int c = 0; c < n2; ++c) sm += kap_[c] * fabs(R.x[0][c]);
+            for (int j = 0; j < m_; ++j) {             // max_i sum_l (e^{AL})_il: a chain's first row
+                double f = 0.0, t = 1.0;
+                for (int d = 0; d <= end_[j] - off_[j]; ++d) { f += t; t *= a.L / (d + 1); }
+                ph = fmax(ph, f);
+            }
+            if (ph * sm <= BOXTOL * X) return ph * sm / X;
+        }
+    }
+    ArcFn F;
+    for (int k = 0; k < R.narcs; ++k) {
+        Arc& a = ac_;
+        if (!arc(k, R.S, R.narcs, R.t1, a)) return HUGE_VAL;
+        a.x = R.x[k];
+        if (!chan(a, F)) return HUGE_VAL;
+        for (int i = 0; i < n; ++i) z0[i] = z1[i];    // (the previous arc's end)
+        zat(a, 0.0, z1);
+        for (int i = 0; i < n; ++i) { e[i] += fabs(z1[i] - z0[i]); z0[i] = z1[i]; }
+        zat(a, a.L, z1);
+        wmom(F, I);
+        Lp[0] = 1.0;
+        for (int i = 1; i <= MAXK; ++i) Lp[i] = Lp[i - 1] * a.L / i;
+        for (int j = 0; j < m_; ++j)
+            for (int i = off_[j]; i <= end_[j]; ++i) {
+                const int d = end_[j] - i;             // int (L-s)^d/d! u_j, u = LiT vt, vt = P wt + q
+                double x = 0.0, ei = 0.0;
+                for (int c = 0; c < m_; ++c) {
+                    double v = a.q[c] * Lp[d + 1];
+                    for (int l = 0; l < m_; ++l) v += a.P[c][l] * I[l][d];
+                    x += LiT_[j][c] * v;
+                }
+                for (int l = i; l <= end_[j]; ++l) { x += Lp[l - i] * z0[l]; ei += Lp[l - i] * e[l]; }
+                en[i] = ei + fabs(z1[i] - x);
+                X = fmax(X, fabs(z1[i]));
+            }
+        for (int i = 0; i < n; ++i) e[i] = en[i];
+    }
+    double r = 0.0;
+    for (int i = 0; i < n; ++i) {
+        const double q = (e[i] > 0.0) ? e[i] / X : 0.0;
+        if (!(q <= r)) r = q;                          // NaN propagates
+    }
+    return r;
 }
 
 // lambda(0)'x0 - lambda(T)'s(T)
@@ -3891,6 +4042,7 @@ void GSolver::begin(GResult& R, int max_its) {
 // "basis/dichotomy failed for key k" when a basis was missing (BasisFn returned null), else null
 const char* GSolver::bfail() {
     if (bkey_ == 0xFFFFu) return nullptr;
+    if (bkey_ == 0x8000u) return LQOCP_STR("basis table does not match the problem");
     static const char pre[] = "basis/dichotomy failed for key ";
     int i = 0, k = bkey_;
     for (; pre[i]; ++i) why_[i] = pre[i];
@@ -4263,6 +4415,9 @@ bool GSolver::finish(GResult& R, bool conv, const char* why, int its, int nsteps
         rat = gverify(R.S, R.narcs, R.t1, jnoise(R.S, R.narcs, R.t1), &R.pmp_violation);
     if (conv && !(rat <= 1.0)) { conv = false; why = LQOCP_STR("optimality check failed"); }   // NaN fails
     if (conv && !(R.residual <= rtol)) { conv = false; why = LQOCP_STR("terminal condition check failed"); }
+    // the state the applied input drives is the plan's to the box spec (BOXTOL: a decade below the 1e-6 acceptance of
+    // the exact re-simulation; GTOL is not reachable here: an honest stiff plan's gap is EPS |H| times its terms)
+    if (conv && !(xgap(R) <= BOXTOL)) { conv = false; why = LQOCP_STR("plan state does not follow its input"); }
     R.cost = loose ? HUGE_VAL : gcost(R.S, R.narcs, R.t1, gends(R.S, R.narcs, R.t1)) + jf;
     if (conv && !isfinite(R.cost)) { conv = false; why = LQOCP_STR("non-finite cost"); }
     R.converged = conv;

@@ -566,6 +566,7 @@ bool BasisBuilder::build(uint16_t S, int slot) {
     b.im = im;
     b.Tc = Tc;
     b.cs = cs;
+    b.hash = g_->phash();
     return true;
 }
 
