@@ -95,7 +95,11 @@ int main(int argc, char** argv) {
         const lqocp::SetBasis& b = g_basis.at(s);
         char nm[32];
         std::snprintf(nm, sizeof nm, "TB_W%d", s); arr(f, nm, b.W, n2 * n2);
-        std::snprintf(nm, sizeof nm, "TB_Wi%d", s); arr(f, nm, b.Wi, n2 * n2);
+        int ng = 0;
+        std::fprintf(f, "static const int8_t TB_pj%d[%d] LQOCP_FLASH = {", s, n2);
+        for (int i = 0; i < n2; ++i) { std::fprintf(f, "%s%d", i ? "," : "", b.pj[i]); ng += !b.pj[i]; }
+        std::fprintf(f, "};\n");
+        std::snprintf(nm, sizeof nm, "TB_Gi%d", s); arr(f, nm, b.Gi, ng * ng);
         std::snprintf(nm, sizeof nm, "TB_re%d", s); arr(f, nm, b.re, n2);
         std::snprintf(nm, sizeof nm, "TB_im%d", s); arr(f, nm, b.im, n2);
         std::snprintf(nm, sizeof nm, "TB_Tc%d", s); arr(f, nm, b.Tc, b.nc * b.nc);
@@ -105,8 +109,8 @@ int main(int argc, char** argv) {
     std::fprintf(f, "static const lqocp::SetBasis TINY_BASES[%d] LQOCP_FLASH = {\n", nb);
     for (int s = 0; s < nb; ++s) {
         const lqocp::SetBasis& b = g_basis.at(s);
-        std::fprintf(f, "  {%u, %u, %u, %u, %u, %.17g, TB_W%d, TB_Wi%d, TB_re%d, TB_im%d, TB_Tc%d, TB_cs%d, %luu},\n",
-                     b.S, b.ns, b.nc, b.nz, b.ni, b.tcn, s, s, s, s, s, s, (unsigned long)b.hash);
+        std::fprintf(f, "  {%u, %u, %u, %u, %u, %.17g, TB_W%d, TB_pj%d, TB_Gi%d, TB_re%d, TB_im%d, TB_Tc%d, TB_cs%d, %luu},\n",
+                     b.S, b.ns, b.nc, b.nz, b.ni, b.tcn, s, s, s, s, s, s, s, (unsigned long)b.hash);
     }
     std::fprintf(f, "};\n");
     std::fclose(f);

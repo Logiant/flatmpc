@@ -252,13 +252,18 @@ static_assert(NB >= 1 && NCK >= 1, "LQOCP_NB and LQOCP_NCK must be >= 1");
 // in N plus the phi-functions of the slow eigenvalues. H_S depends only on WHICH rows are
 // active, not on the side, so one basis serves S and its mirror: key basis_key(S). Arrays may
 // live in flash.
+// W^-1 is not stored: W^-1 = Om^-1 W^T J with Om = W^T J W (H_S is Hamiltonian, J = [[0, I], [-I, 0]]
+// on z = (s, lambda)). W is built so that Om pairs each column with one partner, Om(x, y) = 1: Om^-1
+// is then a signed partner map, eta_i = pj-sign * (W^T J z)_partner, except on the group (pj[i] = 0:
+// the centre when it holds slow modes, columns whose mirror is a slow mode), where Gi = (Om_gg)^-1.
 inline uint16_t basis_key(uint16_t S) { return (uint16_t)((S | (S >> 1)) & 0x5555u); }
 struct SetBasis {
     uint16_t S;                      // basis_key of the sets it serves
     uint8_t ns, nc, nz, ni;          // nu = 2n - ns - nc; nz: size of N; ni: index of N (<= 2 MAXK)
     double tcn;                      // ||Tc||_inf
     const double* W;                 // 2n x 2n, row-major
-    const double* Wi;                // W^-1
+    const int8_t* pj;                // J-partner of each column: +-(p + 1) (eta_i = +-(W^T J z)_p), 0: group
+    const double* Gi;                // ng x ng (ng: columns with pj = 0, in order): inverse of Om on the group
     const double* re;                // 2n modal real parts (stable / unstable columns)
     const double* im;                // +b, -b on the two columns of a complex pair, else 0
     const double* Tc;                // nc x nc
@@ -509,8 +514,9 @@ private:
     int n_ = 0, nbad_ = 0;
     uint16_t bad_[MAXSETS];
     SetBasis sb_[MAXSETS];
-    double W_[MAXSETS][N2 * N2], Wi_[MAXSETS][N2 * N2], re_[MAXSETS][N2], im_[MAXSETS][N2],
+    double W_[MAXSETS][N2 * N2], Gi_[MAXSETS][N2 * N2], re_[MAXSETS][N2], im_[MAXSETS][N2],
         Tc_[MAXSETS][N2 * N2], cs_[MAXSETS][N2];
+    int8_t pj_[MAXSETS][N2];
     bool build(uint16_t S, int slot);
 };
 

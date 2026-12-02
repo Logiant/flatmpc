@@ -5,6 +5,7 @@
 #include "lqocp.hpp"
 #include "lqocp_pd.hpp"
 
+#include <algorithm>
 #include <complex>
 #include <math.h>
 
@@ -283,6 +284,231 @@ bool modal(const double* A, int k, double* V, double* re, double* im) {
     return res <= 1e-9 * fmax(an, 1e-300);
 }
 
+// Om = W^T J W (n x n), J = [[0, I], [-I, 0]]
+void omega(const double* W, int n, double* Om) {
+    const int h = n / 2;
+    for (int i = 0; i < n; ++i)
+        for (int j = 0; j < n; ++j) {
+            double t = 0.0;
+            for (int l = 0; l < h; ++l) t += W[l * n + i] * W[(l + h) * n + j] - W[(l + h) * n + i] * W[l * n + j];
+            Om[i * n + j] = t;
+        }
+}
+
+// Om(i, j) of columns i, j
+double oij(const double* W, int n, int i, int j) {
+    const int h = n / 2;
+    double t = 0.0;
+    for (int l = 0; l < h; ++l) t += W[l * n + i] * W[(l + h) * n + j] - W[(l + h) * n + i] * W[l * n + j];
+    return t;
+}
+
+// W^-1 without storing it (SetBasis): H_S is Hamiltonian (J H symmetric), so Om = W^T J W satisfies
+// Om T + T^T Om = 0 for an exact basis: a decoupled block couples only to the block at its mirror eigenvalue
+// -lambda, the zero block E0 only to itself. W (and T's N) is made exactly so:
+//  1. each stable decoupled block takes the block (unstable decoupled, or slow in the centre) whose eigenvalue
+//     is nearest to its mirror, nearest first;
+//  2. E0 (centre without slow modes): G block upper triangular in the staircase blocks (N' = G^-1 N G stays
+//     strictly block upper triangular) with G^T Om_NN G a partner map. The pivots per block pair follow from the
+//     Weyr numbers w_b (|block b|; chains of length L: w_{L-1} - w_L), with F_a = ker N^a, F_b^perp = range N^b:
+//     rank Om(F_a, F_b) = dim F_a - sum_chains min(a, max(L - b, 0)). No rank decision; the largest entry pivots;
+//  3. the rest of Om (off the pattern: round-off and near-degenerate modes) is removed by W <- W (I + C),
+//     C = -1/2 P^-1 E (P the pattern part, E the rest), to first order per step, until E stops halving;
+//  4. each pair is normalised to Om(x, y) = 1 (the y column scaled; a complex block by its 2 x 2 Om block).
+// Columns left without a partner form the group, with Gi = Om_gg^-1. The result is kept if the modal residual
+// |Hb Wb - Wb T| is at most the input's res0 plus its own evaluation round-off; else W and T stay as built and
+// the group is every column (Gi = Om^-1). pj[i] = +-(partner + 1) with eta_i = +-(W^T J z)_partner, 0: group.
+bool jstruct(double* W, double* V, int n, int ns, int nc, int nz, int ni, const int* blk, const double* re,
+             const double* im, const double* Hb, const double* dsc, double res0, int8_t* pj, double* Gi) {
+    static double W0[N2 * N2], V0[N2 * N2], Om[N2 * N2], P[N2 * N2], C[N2 * N2], M[N2 * N2], G[N2 * N2];
+    const int s1 = ns + nc;
+    for (int i = 0; i < n * n; ++i) { W0[i] = W[i]; V0[i] = V[i]; }
+    int part[N2];
+    for (int i = 0; i < n; ++i) part[i] = -1;
+    // 1. mirror pairs of the decoupled blocks
+    int bst[N2], nbk = 0;
+    bool used[N2];
+    for (int c = 0; c < n;) {
+        if (c >= ns && c < ns + nz) { c = ns + nz; continue; }
+        bst[nbk] = c;
+        used[nbk++] = false;
+        c += (im[c] != 0.0) ? 2 : 1;
+    }
+    for (;;) {
+        int ba = -1, bb = -1;
+        double bd = HUGE_VAL;
+        for (int a = 0; a < nbk; ++a) {
+            const int ca = bst[a];
+            if (used[a] || ca >= ns) continue;
+            for (int b = 0; b < nbk; ++b) {
+                const int cb = bst[b];
+                if (used[b] || cb < ns || (im[ca] != 0.0) != (im[cb] != 0.0)) continue;
+                const double d = fabs(re[ca] + re[cb]) + fabs(fabs(im[ca]) - fabs(im[cb]));
+                if (d < bd) { bd = d; ba = a; bb = b; }
+            }
+        }
+        if (ba < 0) break;
+        used[ba] = used[bb] = true;
+        if (bst[bb] < s1) continue;                    // mirrored by a slow mode: group
+        for (int q = 0; q < ((im[bst[ba]] != 0.0) ? 2 : 1); ++q) {
+            part[bst[ba] + q] = bst[bb] + q;
+            part[bst[bb] + q] = bst[ba] + q;
+        }
+    }
+    // 2. E0
+    if (nz > 0 && nc == nz) {
+        int w[N2 + 1], bof[N2];
+        bool ok = true;
+        for (int b = 0; b < ni; ++b) {
+            w[b] = blk[b + 1] - blk[b];
+            for (int i = blk[b]; i < blk[b + 1]; ++i) bof[i] = b;
+            if (b > 0 && w[b] > w[b - 1]) ok = false;
+        }
+        w[ni] = 0;
+        auto R = [&](int a, int b) {
+            int r = blk[a];
+            for (int L = 1; L <= ni; ++L) r -= (w[L - 1] - w[L]) * std::min(a, std::max(L - b, 0));
+            return r;
+        };
+        for (int i = 0; i < nz * nz; ++i) G[i] = 0.0;
+        for (int i = 0; i < nz; ++i) G[i * nz + i] = 1.0;
+        bool rem[N2];
+        for (int i = 0; i < nz; ++i) rem[i] = true;
+        double ox[N2], oy[N2];
+        for (int a = 0; ok && a < ni; ++a)
+            for (int b = a; ok && b < ni; ++b) {
+                int cnt = R(a + 1, b + 1) - R(a, b + 1) - R(a + 1, b) + R(a, b);
+                if (cnt < 0 || (a == b && cnt % 2)) { ok = false; break; }
+                if (a == b) cnt /= 2;
+                while (ok && cnt--) {
+                    int x = -1, y = -1;
+                    double best = 0.0;
+                    for (int i = blk[a]; i < blk[a + 1]; ++i)
+                        for (int j = blk[b]; j < blk[b + 1]; ++j) {
+                            if (!rem[i] || !rem[j] || i == j) continue;
+                            const double o = fabs(oij(W, n, ns + i, ns + j));
+                            if (o > best) { best = o; x = i; y = j; }
+                        }
+                    if (x < 0) { ok = false; break; }
+                    const double d = oij(W, n, ns + x, ns + y);
+                    for (int z = 0; z < nz; ++z)
+                        if (rem[z] && z != x && z != y) { ox[z] = oij(W, n, ns + z, ns + x); oy[z] = oij(W, n, ns + z, ns + y); }
+                    for (int z = 0; z < nz; ++z) {             // Om(z, x) = Om(z, y) = 0 (y only into blocks >= b)
+                        if (!rem[z] || z == x || z == y) continue;
+                        const double cx = oy[z] / d, cy = (bof[z] >= b) ? -ox[z] / d : 0.0;
+                        for (int l = 0; l < n; ++l) W[l * n + ns + z] -= cx * W[l * n + ns + x] + cy * W[l * n + ns + y];
+                        for (int l = 0; l < nz; ++l) G[l * nz + z] -= cx * G[l * nz + x] + cy * G[l * nz + y];
+                    }
+                    for (int l = 0; l < n; ++l) W[l * n + ns + y] /= d;   // Om(x, y) = 1
+                    for (int l = 0; l < nz; ++l) G[l * nz + y] /= d;
+                    rem[x] = rem[y] = false;
+                    part[ns + x] = ns + y;
+                    part[ns + y] = ns + x;
+                }
+            }
+        for (int i = 0; ok && i < nz; ++i) ok = !rem[i];
+        if (ok) {                                      // N' = G^-1 N G, its zero blocks exact
+            for (int i = 0; i < nz; ++i)
+                for (int j = 0; j < nz; ++j) {
+                    double t = 0.0;
+                    for (int l = 0; l < nz; ++l) t += V[(ns + i) * n + ns + l] * G[l * nz + j];
+                    C[i * nz + j] = t;
+                }
+            for (int i = 0; i < nz * nz; ++i) M[i] = G[i];
+            ok = pd::lu_solve(M, nz, nz, C, nz, nz);
+            for (int i = 0; ok && i < nz; ++i)
+                for (int j = 0; j < nz; ++j) V[(ns + i) * n + ns + j] = (bof[i] >= bof[j]) ? 0.0 : C[i * nz + j];
+        }
+        if (!ok) {                                     // E0 stays in the group
+            for (int i = 0; i < n * n; ++i) { W[i] = W0[i]; V[i] = V0[i]; }
+            for (int i = ns; i < s1; ++i) part[i] = -1;
+        }
+    }
+    bool keep = true;
+    // 3. J-orthogonalise to the pattern
+    auto pattern = [&](int i, int j) {                 // partner block (complex: both columns), or group x group
+        if (part[i] < 0) return part[j] < 0;
+        const int y = part[i], k = (im[i] != 0.0) ? 2 : 1;
+        const int y0 = (k == 2 && im[y] < 0.0) ? y - 1 : y;   // im: +b on a pair's first column, -b on its second
+        return j >= y0 && j < y0 + k;
+    };
+    double prev = HUGE_VAL;
+    for (int it = 0; keep && it < 60; ++it) {
+        omega(W, n, Om);
+        double cs[N2], e = 0.0;
+        for (int j = 0; j < n; ++j) {
+            double q = 0.0;
+            for (int i = 0; i < n; ++i) q += W[i * n + j] * W[i * n + j];
+            cs[j] = sqrt(q);
+        }
+        for (int i = 0; i < n; ++i)
+            for (int j = 0; j < n; ++j) {
+                const bool on = pattern(i, j);
+                P[i * n + j] = on ? Om[i * n + j] : 0.0;
+                C[i * n + j] = on ? 0.0 : -0.5 * Om[i * n + j];
+                if (!on) e = fmax(e, fabs(Om[i * n + j]) / (cs[i] * cs[j]));
+            }
+        if (e == 0.0 || e > 0.5 * prev) break;         // round-off floor
+        prev = e;
+        if (!pd::lu_solve(P, n, n, C, n, n)) { keep = false; break; }
+        mmul(W, C, M, n);
+        for (int i = 0; i < n * n; ++i) W[i] += M[i];
+    }
+    // 4. normalise the pairs: Om(x, y) = 1
+    for (int x = 0; keep && x < n; ++x) {
+        const int y = part[x];
+        if (y < x) continue;
+        if (x < ns && im[x] != 0.0) {                  // complex block (x, x+1) | (y, y+1): U <- U Om(X, U)^-1
+            const double m00 = oij(W, n, x, y), m01 = oij(W, n, x, y + 1), m10 = oij(W, n, x + 1, y),
+                         m11 = oij(W, n, x + 1, y + 1), det = m00 * m11 - m01 * m10;
+            for (int l = 0; l < n; ++l) {
+                const double u0 = W[l * n + y], u1 = W[l * n + y + 1];
+                W[l * n + y] = (u0 * m11 - u1 * m10) / det;
+                W[l * n + y + 1] = (u1 * m00 - u0 * m01) / det;
+            }
+            ++x;
+            continue;
+        }
+        const double d = oij(W, n, x, y);              // column y / d: T <- D^-1 T D
+        for (int l = 0; l < n; ++l) { W[l * n + y] /= d; V[l * n + y] /= d; V[y * n + l] *= d; }
+    }
+    // the group and its inverse
+    int gi[N2], ng = 0;
+    for (int i = 0; i < n; ++i) if (keep && part[i] < 0) gi[ng++] = i;
+    if (keep) {
+        omega(W, n, Om);
+        for (int r = 0; r < ng; ++r)
+            for (int c = 0; c < ng; ++c) { P[r * ng + c] = Om[gi[r] * n + gi[c]]; Gi[r * ng + c] = (r == c) ? 1.0 : 0.0; }
+        keep = ng == 0 || pd::lu_solve(P, ng, ng, Gi, ng, ng);
+    }
+    if (keep) {                                        // modal residual: at most res0 + its round-off
+        for (int i = 0; i < n; ++i)
+            for (int j = 0; j < n; ++j) C[i * n + j] = W[i * n + j] / dsc[i];
+        double res = 0.0, fl = 0.0;
+        for (int i = 0; i < n; ++i)
+            for (int j = 0; j < n; ++j) {
+                double r = 0.0, a = 0.0;
+                for (int l = 0; l < n; ++l) {
+                    r += Hb[i * n + l] * C[l * n + j] - C[i * n + l] * V[l * n + j];
+                    a += fabs(Hb[i * n + l] * C[l * n + j]) + fabs(C[i * n + l] * V[l * n + j]);
+                }
+                res = fmax(res, fabs(r));
+                fl = fmax(fl, a);
+            }
+        keep = res <= res0 + n * pd::EPS * fl;         // gamma_2n (EPS = 2u): the 2n-term sums of the residual
+    }
+    if (!keep) {
+        for (int i = 0; i < n * n; ++i) { W[i] = W0[i]; V[i] = V0[i]; }
+        for (int i = 0; i < n; ++i) part[i] = -1;
+        omega(W, n, P);
+        for (int i = 0; i < n * n; ++i) Gi[i] = 0.0;
+        for (int i = 0; i < n; ++i) Gi[i * n + i] = 1.0;
+        if (!pd::lu_solve(P, n, n, Gi, n, n)) return false;
+    }
+    for (int i = 0; i < n; ++i) pj[i] = (int8_t)((part[i] < 0) ? 0 : (part[i] > i) ? -(part[i] + 1) : part[i] + 1);
+    return true;
+}
+
 }  // namespace
 
 const SetBasis* BasisBuilder::get(uint16_t S) {
@@ -524,26 +750,24 @@ bool BasisBuilder::build(uint16_t S, int slot) {
         c += 2;
     }
     double* W = W_[slot];
-    double* Wi = Wi_[slot];
     mmul(Q, Wk, Wb, n);                                // W = D Q Wa
+    double res = 0.0;
     {   // check Hb (Q Wa) = (Q Wa) T
         mmul(H, Wb, M5, n);
         mmul(Wb, V, M4, n);
-        double res = 0.0, wn = 0.0;
+        double wn = 0.0;
         for (int i = 0; i < n * n; ++i) { res = fmax(res, fabs(M5[i] - M4[i])); wn = fmax(wn, fabs(Wb[i])); }
         if (res > 1e-9 * hn * wn) return false;
     }
     for (int i = 0; i < n; ++i)
         for (int j = 0; j < n; ++j) W[i * n + j] = dsc[i] * Wb[i * n + j];
+    if (!jstruct(W, V, n, nsd, nc, p, ni, blk, re, im, H, dsc, res, pj_[slot], Gi_[slot])) return false;
     double* cs = cs_[slot];                            // column norms: stored x is scaled by them
     for (int j = 0; j < n; ++j) {
         double q = 0.0;
         for (int i = 0; i < n; ++i) q += W[i * n + j] * W[i * n + j];
         cs[j] = sqrt(q);
     }
-    for (int i = 0; i < n * n; ++i) { M4[i] = W[i]; Wi[i] = 0.0; }
-    for (int i = 0; i < n; ++i) Wi[i * n + i] = 1.0;
-    if (!pd::lu_solve(M4, n, n, Wi, n, n)) return false;
     double tcn = 0.0;
     for (int i = 0; i < nc; ++i) {
         double s = 0.0;
@@ -561,7 +785,8 @@ bool BasisBuilder::build(uint16_t S, int slot) {
     b.ni = (uint8_t)ni;
     b.tcn = tcn;
     b.W = W;
-    b.Wi = Wi;
+    b.pj = pj_[slot];
+    b.Gi = Gi_[slot];
     b.re = re;
     b.im = im;
     b.Tc = Tc;

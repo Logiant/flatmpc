@@ -1764,6 +1764,71 @@ void relmul(double (*rows)[NCOL], int nr, const double* M, int n) {
 }
 #endif
 
+// W^-1 without a stored inverse (SetBasis): W^-1 = Om^-1 W^T J, Om^-1 the signed partner of each paired column
+// (pj) and Gi on the group. w = W^T J z, reading the rows of W in order:
+void wtj(const double* W, int n, const double* z, double* w) {
+    const int h = n / 2;
+    for (int c = 0; c < n; ++c) w[c] = 0.0;
+    for (int k = 0; k < h; ++k) {
+        const double *r0 = W + k * n, *r1 = W + (k + h) * n;
+        const double a = z[k + h], b = z[k];
+        for (int c = 0; c < n; ++c) w[c] += r0[c] * a - r1[c] * b;
+    }
+}
+
+// eta = Om^-1 w (always inlined: no new symbol, so tiers 1 and 2, which link this file, build byte-identical)
+inline __attribute__((always_inline)) void ominv(const SetBasis& sb, int n, const double* w, double* eta) {
+    double wg[N2];
+    int gi[N2], ng = 0;
+    for (int i = 0; i < n; ++i) {
+        const int p = sb.pj[i];
+        if (p > 0) eta[i] = w[p - 1];
+        else if (p < 0) eta[i] = -w[-p - 1];
+        else { gi[ng] = i; wg[ng++] = w[i]; }
+    }
+    for (int r = 0; r < ng; ++r) {
+        double s = 0.0;
+        for (int c = 0; c < ng; ++c) s += sb.Gi[r * ng + c] * wg[c];
+        eta[gi[r]] = s;
+    }
+}
+
+// rows[0..nr) <- rows W^-1 = (rows Om^-1) W^T J, in place: four rows per pass over W, its rows read in order (as
+// relmul's flash form); one form for every build
+void relmul_inv(double (*rows)[NCOL], int nr, const SetBasis& sb, int n) {
+    const int h = n / 2;
+    int gi[N2], ng = 0;
+    for (int i = 0; i < n; ++i)
+        if (!sb.pj[i]) gi[ng++] = i;
+    for (int r0 = 0; r0 < nr; r0 += 4) {
+        const int k = (nr - r0 < 4) ? nr - r0 : 4;
+        double t[4][N2];
+        for (int q = 0; q < 4; ++q) {
+            const double* r = rows[r0 + ((q < k) ? q : 0)];
+            for (int i = 0; i < n; ++i) {
+                const int p = sb.pj[i];
+                if (p > 0) t[q][p - 1] = r[i];
+                else if (p < 0) t[q][-p - 1] = -r[i];
+            }
+            for (int c = 0; c < ng; ++c) {
+                double s = 0.0;
+                for (int g = 0; g < ng; ++g) s += r[gi[g]] * sb.Gi[g * ng + c];
+                t[q][gi[c]] = s;
+            }
+        }
+        for (int l = 0; l < n; ++l) {
+            const double* Wr = sb.W + ((l < h) ? l + h : l - h) * n;
+            double s0 = 0.0, s1 = 0.0, s2 = 0.0, s3 = 0.0;
+            for (int c = 0; c < n; ++c) {
+                const double m = Wr[c];
+                s0 += t[0][c] * m; s1 += t[1][c] * m; s2 += t[2][c] * m; s3 += t[3][c] * m;
+            }
+            const double sg = (l < h) ? -1.0 : 1.0, o[4] = {s0, s1, s2, s3};
+            for (int q = 0; q < k; ++q) rows[r0 + q][l] = sg * o[q];   // row l done: rows[.][l] no longer read
+        }
+    }
+}
+
 // t = M v (M row-major n x n, row stride ld), two rows at a time
 void matvec(const double* M, int n, int ld, const double* v, double* t) {
     int i = 0;
@@ -2001,12 +2066,12 @@ bool GSolver::arc(int k, const uint16_t* seq, int N, const double* tau, Arc& a) 
         for (int k2 = 0; k2 < m_; ++k2) s += LiT_[j][k2] * a.q[k2];
         f[j] = s;                                      // (Bt q) at row end_[j]
     }
-    double phi[N2];
-    for (int i = 0; i < n2; ++i) {
-        double s = 0.0;
-        for (int j = 0; j < m_; ++j) s += b.Wi[i * n2 + end_[j]] * f[j];
-        phi[i] = s;
+    double w[N2] = {}, phi[N2];                        // phi = W^-1 z, z = f at the rows end_: w = W^T J z
+    for (int j = 0; j < m_; ++j) {
+        const double* r = b.W + (end_[j] + n_) * n2;
+        for (int c = 0; c < n2; ++c) w[c] -= r[c] * f[j];
     }
+    ominv(b, n2, w, phi);
     for (int i = 0; i < n2;) {
         if (i >= b.ns && i < s1) { a.yp[i] = phi[i]; ++i; continue; }   // centre: forcing
         const double al = b.re[i], be = b.im[i];
@@ -3190,7 +3255,7 @@ bool GSolver::fstep(const Arc& a, int nb) {
         }
         i += sz;
     }
-    relmul(rel_, n, b.Wi, n2);                         // back to z: eta = Wi z
+    relmul_inv(rel_, n, b, n2);                        // back to z: eta = W^-1 z
     return ortho(c1);
 }
 
@@ -3471,11 +3536,12 @@ bool GSolver::recover(const Arc& a, int nb, bool aff, double* xout, double* zb) 
     const int ncols = aff ? 1 : nb, c0 = aff ? N2 : N2 + 1;
     if (ns > n) return false;
     double E[4], t[N2];
-    // per column: eta = Wi z(t1) -> (eta_s | c | u0), u0 = y_u(t0)
+    // per column: eta = W^-1 z(t1) -> (eta_s | c | u0), u0 = y_u(t0)
     for (int c = 0; c < ncols; ++c) {
         double y[N2], e[N2 + 1];
         for (int i = 0; i < n2; ++i) y[i] = aff ? zb[i] : (double)Z_[i][c];
-        matvec(b.Wi, n2, n2, y, e);
+        wtj(b.W, n2, y, t);
+        ominv(b, n2, t, e);
         if (nc) {
             double v[N2 + 1];
             for (int i = 0; i < nc; ++i) v[i] = e[ns + i];
