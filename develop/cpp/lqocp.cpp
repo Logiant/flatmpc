@@ -4170,14 +4170,16 @@ bool GSolver::cold(GResult& R, int max_its) {
             gscale(kap);
             if (!bvp(aseq_, 1, atau_)) { R.failure = LQOCP_STR("linear BVP failed"); return false; }
             hn_ = 0;
+            bool capped = false;
             uint16_t sseq[NA];
             double stau[NA];
             for (;;) {
                 if (kap == 1.0) { conv = true; break; }
                 if (infeas_ || diverged(true)) { why = infeas_ ? LQOCP_STR("infeasible endpoint (no feasible input)") : LQOCP_STR("costate diverged (ill-conditioned: |x0| too large?)"); break; }
                 if (budget_ <= 0) { why = LQOCP_STR("iteration cap reached"); break; }
-                if (dl < DL_MIN) { why = p_->has_Qf ? LQOCP_STR("homotopy stalled at bound scale > 1 (ill-conditioned: |x0| too large?)")
-                                                  : LQOCP_STR("homotopy stalled at bound scale > 1 (bounds infeasible?)"); break; }
+                if (dl < DL_MIN) { why = capped ? LQOCP_STR("arc capacity NA exceeded")
+                                         : p_->has_Qf ? LQOCP_STR("homotopy stalled at bound scale > 1 (ill-conditioned: |x0| too large?)")
+                                                      : LQOCP_STR("homotopy stalled at bound scale > 1 (bounds infeasible?)"); break; }
                 const int sn = an_;
                 for (int i = 0; i < sn; ++i) sseq[i] = aseq_[i];
                 for (int i = 0; i + 1 < sn; ++i) stau[i] = atau_[i];
@@ -4206,7 +4208,10 @@ bool GSolver::cold(GResult& R, int max_its) {
                     kap = kt;
                     dl *= 1.5;
                 } else {
-                    if (capfail_) { why = LQOCP_STR("arc capacity NA exceeded"); break; }
+                    // a walk past NA arcs from a corrector's iterate rejects this step, like any failed corrector: the
+                    // plan at a shorter step may fit (measured: TINY loop x0 #2 on the board sizes). Reported if the steps stall.
+                    capped = capped || capfail_;
+                    capfail_ = false;
                     dl *= 0.5;
                     gscale(kap);
                     an_ = sn;
