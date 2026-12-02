@@ -451,7 +451,7 @@ private:
                                          bool* simplek, int* keyk, double* s1, const double* lexed, uint16_t ev,
                                          uint16_t* imm);
     bool gwalk(const uint16_t* seq, int N, const double* tau, int* ndeg);
-    double jnoise(const uint16_t* seq, int N, const double* tau) const;
+    double jbound(const uint16_t* seq, int N, const double* tau) const;
     double gverify(const uint16_t* seq, int N, const double* tau, double D, double* worst);
     __attribute__((noinline)) double gends(const uint16_t* seq, int N, const double* tau) const;
     double gcost(const uint16_t* seq, int N, const double* tau, double ends);

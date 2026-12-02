@@ -2768,43 +2768,50 @@ bool GSolver::gwalk(const uint16_t* seq, int N, const double* tau, int* ndeg) {
     return true;
 }
 
-// How well the plan's switching rows are determined, in row units: the larger of (a) the BVP noise D = max over the
-// junctions of |G (wt(lambda_L) - wt(lambda_R))| for the rows of both neighbouring sets (lambda is continuous: the two
-// arcs differ only by the BVP solution's error) and (b) the junction residuals the tau stop left (newton_tau's resid:
-// a row's value at its own junction, zero at the exact junction time; a stall leaves it at the noise, t3_port3.md).
-double GSolver::jnoise(const uint16_t* seq, int N, const double* tau) const {
-    LQOCP_PROF_SCOPE(G_JNOISE);
-    double D = 0.0, zl[N2 + 1], zr[N2 + 1], wl[MAXM], wr[MAXM], G[2 * MAXM][MAXM], g0[2 * MAXM];
-    Arc al, ar;
-    for (int k = 1; k < N; ++k) {
-        if (!arc(k - 1, seq, N, tau, al) || !arc(k, seq, N, tau, ar)) return HUGE_VAL;
-        al.x = R_out->x[k - 1];
-        ar.x = R_out->x[k];
-        zat(al, al.L, zl);
-        zat(ar, 0.0, zr);
-        wt_of(zl + n_, wl);
-        wt_of(zr + n_, wr);
-        const uint16_t X = (uint16_t)(seq[k - 1] ^ seq[k]);
-        for (int sd = 0; sd < 2; ++sd) {
-            int keys[2 * MAXM];
-            const int nk = gphi(seq[k - sd], keys, G, g0);
-            for (int r = 0; r < nk; ++r) {
-                double v = 0.0, j = g0[r];
-                for (int c = 0; c < m_; ++c) { v += G[r][c] * (wl[c] - wr[c]); j += G[r][c] * wr[c]; }
-                if (v != v || j != j) return NAN;
-                D = fmax(D, fabs(v));
-                if ((X >> keys[r] & 1u) && !(seq[k - sd] >> keys[r] & 1u)) D = fmax(D, fabs(j));   // (b), as resid
+// How well the plan's switching rows are determined, in row units: the sum of (a) the BVP's rounding bound
+// gamma_{N 2n} S (gamma_k = k EPS) with S the largest term magnitude of a switching row at an arc end, |g0| + |G| |LiT| za
+// (za: the terms of lambda, zat; z at an arc end comes through at most N recoveries, each an inner product of 2n terms)
+// and (b) the junction residuals the tau stop left (newton_tau's resid: a row's value at its own junction, zero at the
+// exact junction time; Newton's exit bounds it by GTOL R, or BOXTOL R at a stall). (a) depends on the plan's magnitudes,
+// not on its noise: a plan converged better gets the same test.
+// shortcut: (a) does not charge the BVP's conditioning (kappa(W) of the arcs would put it above BOXTOL R on most stiff
+// accepts); a plan noisier than (a) fails. Upgrade when a dichotomy-constant bound is cheap to compute.
+double GSolver::jbound(const uint16_t* seq, int N, const double* tau) const {
+    LQOCP_PROF_SCOPE(G_JBOUND);
+    double S = 0.0, r = 0.0, z[N2 + 1], za[N2 + 1], wt[MAXM], l[MAXM], G[2 * MAXM][MAXM], g0[2 * MAXM];
+    Arc a;
+    for (int k = 0; k < N; ++k) {
+        if (!arc(k, seq, N, tau, a)) return HUGE_VAL;
+        a.x = R_out->x[k];
+        for (int e = 0; e < 2; ++e) {
+            zat(a, e ? a.L : 0.0, z, za);
+            wt_of(z + n_, wt);
+            for (int c = 0; c < m_; ++c) {             // |wt|'s terms: sum_j |LiT_jc| za(lambda at chain end j)
+                l[c] = 0.0;
+                for (int j = 0; j < m_; ++j) l[c] += fabs(LiT_[j][c]) * za[n_ + end_[j]];
+            }
+            const uint16_t X = (uint16_t)(e || !k ? 0 : seq[k - 1] ^ seq[k]);   // (b): junction k, right arc's side
+            for (int sd = 0; sd < (X ? 2 : 1); ++sd) {
+                int keys[2 * MAXM];
+                const int nk = gphi(seq[k - sd], keys, G, g0);
+                for (int q = 0; q < nk; ++q) {
+                    double t = fabs(g0[q]), j = g0[q];
+                    for (int c = 0; c < m_; ++c) { t += fabs(G[q][c]) * l[c]; j += G[q][c] * wt[c]; }
+                    if (t != t || j != j) return NAN;
+                    if (!sd) S = fmax(S, t);
+                    if ((X >> keys[q] & 1u) && !(seq[k - sd] >> keys[q] & 1u)) r = fmax(r, fabs(j));
+                }
             }
         }
     }
-    return D;
+    return N * 2 * n_ * DBL_EPSILON * S + r;      // (two error sources: a row at its junction is r plus its rounding)
 }
 
 // max over the trajectory of the switching rows of each arc's own set (<= 0 at a PMP point). Returns the largest ratio
 // of a row's max to its tolerance vt = 1e-12 (amplitude + R) + D (tier 1's vtol(amp), the walk's event tolerance,
-// plus D = jnoise: a row is not determined better than the two sides of a junction agree, nor than the tau stop left
-// it at its junction); a box row (inactive: a gap in input units) is also held to BOXTOL R - D, so its true value is
-// within the box acceptance. bb's max is within its level of the true one, a tenth of vt. *worst = the largest row max
+// plus D = jbound: a row is not determined better than the BVP's rounding, nor than the tau stop left it at its
+// junction); a box row (inactive: a gap in input units) is also held to BOXTOL R - D, so its true value is within the
+// box acceptance. bb's max is within its level of the true one, a tenth of vt. *worst = the largest row max
 double GSolver::gverify(const uint16_t* seq, int N, const double* tau, double D, double* worst) {
     LQOCP_PROF_SCOPE(G_GVERIFY);
     double q = 0.0;
@@ -4032,7 +4039,7 @@ bool GSolver::newton_tau(uint16_t* seq, int* Np, double* tau, int* its) {
         if (!acc) {
             bvp(seq, N, tau);                         // restore the state of tau
             *Np = N;
-            // Stall: the residual is at the BVP's noise (t3_port3.md: stalls at r ~ the rows' junction mismatch jnoise).
+            // Stall: the residual is at the BVP's noise (t3_port3.md: stalls at r ~ the rows' junction mismatch).
             // A junction residual is the plan's switching-row value at the junction, so the plan can pass gverify only if
             // it is within the loosest row tolerance (BOXTOL R): the walk and gverify decide, Newton cannot do better.
             return rmax <= BOXTOL * R_;
@@ -4500,7 +4507,7 @@ bool GSolver::finish(GResult& R, bool conv, const char* why, int its, int nsteps
     double rat = wrat_;
     R.pmp_violation = wthr_;
     if (!(cert && !ref && wrat_ <= 1.0 && wthr_ <= BOXTOL * R_))
-        rat = gverify(R.S, R.narcs, R.t1, jnoise(R.S, R.narcs, R.t1), &R.pmp_violation);
+        rat = gverify(R.S, R.narcs, R.t1, jbound(R.S, R.narcs, R.t1), &R.pmp_violation);
     if (conv && !(rat <= 1.0)) { conv = false; why = LQOCP_STR("optimality check failed"); }   // NaN fails
     if (conv && !(R.residual <= rtol)) { conv = false; why = LQOCP_STR("terminal condition check failed"); }
     // the state the applied input drives is the plan's to the box spec (BOXTOL: a decade below the 1e-6 acceptance of
