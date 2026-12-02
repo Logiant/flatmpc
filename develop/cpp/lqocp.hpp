@@ -479,7 +479,9 @@ private:
     double resid(const uint16_t* seq, int N, const double* tau, double* r) const;
     bool sens(const uint16_t* seq, int N, const double* tau);
     __attribute__((noinline)) double explicit_term(const uint16_t* seq, int N, const double* tau, int q) const;
+    uint16_t swapset(const uint16_t* seq, int N, int j) const;
     void collapse(uint16_t* seq, int* N, double* tau, int j) const;
+    bool cross(const uint16_t* seq, int N, const double* tn, uint16_t* sq, double* t) const;
     bool newton_tau(uint16_t* seq, int* N, double* tau, int* its);
     bool propose(const uint16_t* seq, int N, const double* tau, int* ndeg);
     bool correct(int* its, int* outer, int* ndeg, int rounds);

@@ -3753,6 +3753,19 @@ bool GSolver::sens(const uint16_t* seq, int N, const double* tau) {
     return true;
 }
 
+// Set of the middle arc j once its two switches (different rows) swap order, 0xFFFF if they cannot: the neighbours
+// differ in exactly those two rows and the swapped set is valid.
+uint16_t GSolver::swapset(const uint16_t* seq, int N, int j) const {
+    if (j <= 0 || j >= N - 1) return 0xFFFFu;
+    const uint16_t A = seq[j - 1], D = (uint16_t)(A ^ seq[j + 1]), first = (uint16_t)(A ^ seq[j]);
+    const bool one = first && !(first & (first - 1));
+    int nd = 0;
+    for (uint16_t x = D; x; x &= (uint16_t)(x - 1)) ++nd;
+    if (!(nd == 2 && one && (first & D) == first)) return 0xFFFFu;
+    const uint16_t Mn = (uint16_t)(A ^ (D & ~first));
+    return valid_set(Mn) ? Mn : 0xFFFFu;
+}
+
 // Exact event: arc j shrinks to zero length along a Newton step. Equal neighbours -> merge
 // them; neighbours that differ in two rows -> the two switches swap order; else drop the arc.
 void GSolver::collapse(uint16_t* seq, int* N, double* tau, int j) const {
@@ -3765,31 +3778,50 @@ void GSolver::collapse(uint16_t* seq, int* N, double* tau, int j) const {
         *N = n - 1;
         return;
     }
-    const uint16_t A = seq[j - 1], Mid = seq[j], B = seq[j + 1], D = (uint16_t)(A ^ B);
     const double mid = 0.5 * (tau[j - 1] + tau[j]);
-    if (D == 0) {
+    if (seq[j - 1] == seq[j + 1]) {
         for (int k = j; k + 2 < n; ++k) seq[k] = seq[k + 2];
         for (int k = j - 1; k + 2 < n - 1; ++k) tau[k] = tau[k + 2];
         *N = n - 2;
         return;
     }
-    const uint16_t first = (uint16_t)(A ^ Mid);
-    const bool one = first && !(first & (first - 1));
-    int nd = 0;
-    for (uint16_t x = D; x; x &= (uint16_t)(x - 1)) ++nd;
-    if (nd == 2 && one && (first & D) == first) {
-        const uint16_t Mn = (uint16_t)(A ^ (D & ~first));
-        if (valid_set(Mn)) {
-            seq[j] = Mn;
-            tau[j - 1] = mid;
-            tau[j] = mid + 1e-9 * p_->T;
-            return;
-        }
+    const uint16_t Mn = swapset(seq, n, j);
+    if (Mn != 0xFFFFu) {
+        seq[j] = Mn;
+        tau[j - 1] = mid;
+        tau[j] = mid + 1e-9 * p_->T;
+        return;
     }
     for (int k = j; k + 1 < n; ++k) seq[k] = seq[k + 1];
     tau[j - 1] = mid;
     for (int k = j; k + 2 < n; ++k) tau[k] = tau[k + 1];
     *N = n - 1;
+}
+
+// Structure (sq, t) at the junction times tn when switches of different rows have crossed: each middle arc of negative
+// length is a pair of switches in the wrong order, swapped (swapset) until the times are sorted. false: a crossing that
+// is not a swap, or an arc not longer than collapse's gap (both are events)
+bool GSolver::cross(const uint16_t* seq, int N, const double* tn, uint16_t* sq, double* t) const {
+    for (int j = 0; j < N; ++j) sq[j] = seq[j];
+    for (int j = 0; j + 1 < N; ++j) t[j] = tn[j];
+    for (int it = 0; it < N * N; ++it) {                // (bubble sort: at most N^2 swaps)
+        int j = 1;
+        while (j < N - 1 && t[j] >= t[j - 1]) ++j;
+        if (j >= N - 1) break;
+        const uint16_t Mn = swapset(sq, N, j);
+        if (Mn == 0xFFFFu) return false;
+        sq[j] = Mn;
+        const double x = t[j - 1];
+        t[j - 1] = t[j];
+        t[j] = x;
+    }
+    const double gap = 1e-12 * p_->T;
+    double pv = 0.0;
+    for (int j = 0; j + 1 < N; ++j) {
+        if (!(t[j] - pv > gap)) return false;
+        pv = t[j];
+    }
+    return p_->T - pv > gap;
 }
 
 // explicit part of d r_q / d tau_k: the evaluation point moves, z(tau_k^-)' = zdot, whose lambda
@@ -3901,6 +3933,45 @@ bool GSolver::newton_tau(uint16_t* seq, int* Np, double* tau, int* its) {
             const double L = ((j == nj) ? p_->T : tau[j]) - ((j == 0) ? 0.0 : tau[j - 1]);
             const double dL = ((j == nj) ? 0.0 : d[j]) - ((j == 0) ? 0.0 : d[j - 1]);
             if (dL < 0 && L + dL <= gap && L / -dL < amax) { amax = L / -dL; jc = j; }
+        }
+        // Cold solve: when the first event is two switches of different rows crossing, the step keeps going. The swap
+        // only re-sorts the same unknowns (cross()), so the step is judged by the merit line search like any other
+        // instead of stopping at the crossing without a merit test (measured: such events, swapped back and forth, took
+        // most of the corrector's fresh Jacobians). Events are left for deaths (no swap partner) and the warm path.
+        if (jc >= 0 && !warm_ && swapset(seq, N, jc) != 0xFFFFu) {
+            LQOCP_PROF_SCOPE(N_LSEARCH);
+            double ad = HUGE_VAL;                       // first event that is not a swap: the step stops short of it
+            for (int j = 0; j <= nj; ++j) {
+                const double L = ((j == nj) ? p_->T : tau[j]) - ((j == 0) ? 0.0 : tau[j - 1]);
+                const double dL = ((j == nj) ? 0.0 : d[j]) - ((j == 0) ? 0.0 : d[j - 1]);
+                if (dL < 0 && L + dL <= gap && L / -dL < ad && swapset(seq, N, j) == 0xFFFFu) ad = L / -dL;
+            }
+            double nr0 = 0.0;
+            for (int q = 0; q < nr; ++q) nr0 += r[q] * r[q];
+            nr0 = sqrt(nr0);
+            uint16_t sq[NA];
+            double t2[NA];
+            bool acc = false;
+            for (double alpha = 1.0; alpha > 1e-3 && !acc; alpha *= 0.5) {
+                if (alpha >= ad) continue;
+                for (int j = 0; j < nj; ++j) tn[j] = tau[j] + alpha * d[j];
+                if (!cross(seq, N, tn, sq, t2) || jrows(sq, N) != nr || !bvp(sq, N, t2)) continue;
+                const double mx = resid(sq, N, t2, rn);
+                double nn = 0.0;
+                for (int q = 0; q < nr; ++q) nn += rn[q] * rn[q];
+                if (sqrt(nn) <= (1 - 1e-4 * alpha) * nr0 || mx <= tol) { acc = true; rmax = mx; }
+            }
+            if (acc) {
+                bool same = true;
+                for (int j = 0; j < N; ++j) { same = same && sq[j] == seq[j]; seq[j] = sq[j]; }
+                for (int j = 0; j < nj; ++j) tau[j] = t2[j];
+                for (int q = 0; q < nr; ++q) r[q] = rn[q];
+                if (!same) { ++events_; fact = false; }
+                if (diverged(false)) { *Np = N; return false; }
+                continue;
+            }
+            jrows(seq, N);                              // no acceptable step: the event at amax, as before
+            if (!bvp(seq, N, tau)) { *Np = N; return false; }
         }
         if (jc >= 0) {
             LQOCP_PROF_SCOPE(N_COLLAPSE);
