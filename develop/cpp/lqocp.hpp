@@ -100,6 +100,8 @@ struct Result {
 class Solver {
 public:
     // p must stay alive (it is referenced, not copied; it may live in flash). Problem.x0 is copied.
+    // p is frozen after setup: only x0 may change between solves (set_x0). Editing p, or attaching other bases,
+    // needs a new setup (factors and warm caches are taken from p at setup).
     bool setup(const Problem& p);
     const char* setup_failure() const { return sfail_; }   // why setup returned false
     // Returns r.converged. A general cost returns false (use GSolver).
@@ -282,6 +284,8 @@ struct GResult {
 class GSolver {
 public:
     // p must stay alive (it is referenced, not copied). R = Lc Lc^T must be SPD.
+    // p is frozen after setup: only x0 may change between solves (set_x0). Editing p, or attaching other bases,
+    // needs a new setup (factors and warm caches are taken from p at setup).
     // On false, setup_failure says why (the checks of tier 1: dimensions, finiteness, lo <= hi, R, Q, Qf symmetric;
     // Q, Qf PSD, R SPD).
     bool setup(const Problem& p, BasisFn fn, void* ctx);
