@@ -4042,7 +4042,9 @@ bool GSolver::newton_tau(uint16_t* seq, int* Np, double* tau, int* its) {
         if (diverged(false)) { *Np = N; return false; }
     }
     *Np = N;
-    return rmax <= tol;
+    // Cold solve: the iteration limit with the residual within BOXTOL R is a stall at the BVP's noise as above (measured:
+    // the board's nominal TINY cold solve hit the limit at 1.5 GTOL R and rejected that homotopy step)
+    return rmax <= tol || (!warm_ && rmax <= BOXTOL * R_);
 }
 
 // Exact event walk along the current BVP solution -> wseq_/wtau_ (round-off chatter removed)
