@@ -1557,7 +1557,7 @@ const double CHORD = 0.1;           // Newton: reuse the factored J while the re
 const double GTOL = 1e-12;           // junction residual tolerance (relative to R)
 const double STOL = 1e-9;            // walked vs Newton junction times (relative to T)
 // shortcut: WRESET is tuned (not derivable from the tolerances: a policy on stale plans). Measured, closed loops caps
-// 100 / 5 (nominal + 20 x0, t3_port3.md): never reset 1963 / 941, always reset 1956 / 1602, 0.3 R 1966 / 1603 (nominal cap 5
+// 100 / 5 (nominal + 20 x0): never reset 1963 / 941, always reset 1956 / 1602, 0.3 R 1966 / 1603 (nominal cap 5
 // 85), one box scale R 1966 / 1610 (nominal cap 5 85 -> 80, J_cl +2 %). Upgrade: a warm-start success model.
 const double WRESET = 0.3;          // warm start: a capped plan violating PMP by > WRESET*R restarts cold
 
@@ -4105,7 +4105,7 @@ bool GSolver::newton_tau(uint16_t* seq, int* Np, double* tau, int* its) {
         if (!acc) {
             bvp(seq, N, tau);                         // restore the state of tau
             *Np = N;
-            // Stall: the residual is at the BVP's noise (t3_port3.md: stalls at r ~ the rows' junction mismatch).
+            // Stall: the residual is at the BVP's noise (measured: stalls at r ~ the rows' junction mismatch).
             // A junction residual is the plan's switching-row value at the junction, so the plan can pass gverify only if
             // it is within the loosest row tolerance (BOXTOL R): the walk and gverify decide, Newton cannot do better.
             return rmax <= BOXTOL * R_;
@@ -4484,7 +4484,7 @@ bool GSolver::infeasible() const {
 // (sets infeas_: a proof, valid at any iterate). Qf, at a PMP point (pmp: the homotopy's accepted points) of any bound
 // scale >= 1: lambda(T) = Qf e and |Qf e|^2 <= tr(Qf) e'Qf e <= 2 tr(Qf) J* <= 2 tr(Qf) J0 (J0 = cost of u = 0, feasible
 // when 0 is in the box, so in every scaled box): a costate beyond that is not a PMP point, the BVP has diverged. Not a
-// test for Newton iterates (measured: they pass the bound by up to 190x on their way to an optimum; t3_port3.md).
+// test for Newton iterates (measured: they pass the bound by up to 190x on their way to an optimum).
 // shortcut: no test without a certificate (fixed endpoint, M singular) or with 0 outside the box (Qf, jbnd_ < 0): the
 // homotopy's step floor or the iteration cap ends a diverging run there; a feasible point's cost would be the upgrade.
 bool GSolver::diverged(bool pmp) {
@@ -4569,7 +4569,7 @@ bool GSolver::finish(GResult& R, bool conv, const char* why, int its, int nsteps
         R.residual = gterm(&jf);
     }
     // the walk's certificate suffices when each row's level was its verification tolerance without noise (levels up to
-    // BOXTOL R are not a verification: G1 ww' s = 2 was accepted with J off by 1.8e-6, t3_port3.md)
+    // BOXTOL R are not a verification: G1 ww' s = 2 was accepted with J off by 1.8e-6)
     double rat = wrat_;
     R.pmp_violation = wthr_;
     if (!(cert && !ref && wrat_ <= 1.0 && wthr_ <= BOXTOL * R_))
