@@ -19,6 +19,61 @@ sequence of closed-form arcs joined at junctions. The solver finds the junctions
 | 2 | Tier 1 + first-order state box (rates, z speed) | `lqocp::StateSolver` | Works when it converges (bound homotopy + junction Newton); MPC needs a warm cap of about 100 iterations |
 | 3 | General LQ cost (Q ≠ 0) | `lqocp::GSolver` | Works; every result passes a verification gate or is reported as a failure. Cold solve slower than TinyMPC, warm MPC step faster; fails for very small Q |
 
+Tier selection (`lqocp_cli`): a state box selects tier 2, else Q ≠ 0 selects tier 3, else tier 1. The diagrams below
+show the pipeline; the second one is the tier-3 solver in detail.
+
+```mermaid
+flowchart TD
+    P["Problem: chains, x0, T,<br/>thrust box, cost"] --> SB{"State box?"}
+    SB -- "yes (Q = 0)" --> T2["Tier 2: StateSolver"]
+    SB -- no --> QZ{"Q = 0?"}
+    QZ -- yes --> T1["Tier 1: Solver"]
+    QZ -- no --> T3["Tier 3: GSolver<br/>(detail below)"]
+    T1 --> T1C["Cold: dual Newton on the<br/>costate polynomial, exact events"]
+    T1 --> T1W["Warm: Newton on switch times,<br/>else dual Newton"]
+    T2 --> T2C["Bound homotopy +<br/>junction Newton"]
+    T1C --> V{"Verified?"}
+    T1W --> V
+    T2C --> V
+    T3 --> V
+    V -- yes --> OK["converged: MpcPlan keeps it as the plan"]
+    V -- no --> NO["failure text; MpcPlan applies<br/>the last verified plan"]
+```
+
+```mermaid
+flowchart TD
+    C0["cold solve"] --> B0["BVP with no active rows"]
+    B0 --> IN{"Inside the box?"}
+    IN -- yes --> G
+    IN -- no --> H["Homotopy: box scaled by kappa > 1,<br/>step kappa toward 1"]
+    H --> N["Newton on junction times"]
+    N --> LS["Merit line search;<br/>crossing switches re-sorted"]
+    LS --> WK{"Event walk agrees<br/>with Newton?"}
+    N -- "stalls at the BVP's noise" --> WK
+    WK -- "no, retry" --> N
+    WK -- yes --> K1{"kappa = 1?"}
+    K1 -- no --> H
+    K1 -- yes --> G
+    N -- "fails" --> RJ["Reject: halve the step"]
+    WK -- "more than NA arcs<br/>(capacity reject)" --> RJ
+    RJ --> ST{"Step below DL_MIN?"}
+    ST -- no --> H
+    ST -- yes --> SX["Stall exit: failure names<br/>the last rejection"]
+    N -. "each arc" .-> BL["Basis lookup by<br/>active-row pattern"]
+    BL --> JS{"J-structured?"}
+    JS -- yes --> PM["W^-1 = Om^-1 W^T J:<br/>partner map + small Gi"]
+    JS -- no --> DF["Dense fallback:<br/>Gi = Om^-1"]
+    BL -. "table" .-> TB["flash: tiny_fast, tiny_lowram<br/>RAM: tiny_double, tiny_speed<br/>host: BasisBuilder"]
+    W0["warm step"] --> SH["Shift junction times by dt"]
+    W0 -- "stale unconverged plan" --> C0
+    SH --> WC["Newton + walk at the true box<br/>(no homotopy)"]
+    WC -- ok --> G
+    WC -- "fails, iterations left" --> C0
+    G{"Verify gate: residual,<br/>optimality within jbound,<br/>plan state, finite cost"}
+    G -- pass --> ACC["accept"]
+    G -- fail --> REJ["reject"]
+```
+
 ## Tier 1 on a Teensy 4.1 (matched problem, 100-step MPC closed loop)
 Both solvers solve the same problem: TinyMPC's hover model with Q = 0, TinyMPC's own terminal weight, |u| ≤ 0.5 and
 no state bounds.
