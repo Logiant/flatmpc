@@ -11,28 +11,32 @@ ststm32 + STM32Cube (startup and CMSIS only, no HAL calls), newlib-nano.
 - stack: static worst case from `-fcallgraph-info=su` (`../tinympc_size/stack_depth.py`). "main"
   covers setup + both solves; "solve" is `Solver::solve_warm` / `tiny_solve`. Prebuilt libc and
   libgcc functions count as 0 B.
-- TinyMPC heap is not measured here: it is data-size driven (Eigen dynamic matrices) and taken from
-  `../tinympc_size/RESULTS.md` (host tally, same dimensions): double ~27.9 KB live after setup,
-  ~39.9 KB peak during setup, +1.4 KB transient per solve; float ~14.9 KB, ~20.9 KB, +0.7 KB.
+- TinyMPC heap is not measured on these cores: it is data-size driven (Eigen dynamic matrices), so the table uses
+  the sbrk high-water of the same problem on the Teensy 4.1 (newlib chunks included). The host tally of
+  `../tinympc_size/RESULTS.md` (requested bytes: ~39.9 KB / ~20.9 KB peak during setup) is consistent with it.
   Ours uses no heap.
 - g4 is built hard-float (`-mfpu=fpv4-sp-d16 -mfloat-abi=hard`, `hardfloat.py`; PlatformIO's
   default for this board is soft-float). Ours float still links soft-double helpers: the Problem
   and the public API (x0, mean_u) are double, converted in setup/set_x0/mean_u; the Newton loop is float.
 
-| core | program | flash -Os | flash -O2 | static RAM | stack main / solve (-Os) | heap |
-|---|---|---:|---:|---:|---:|---|
-| M0+ (nucleo_g071rb) | base | 548 | 552 | 40 | 0 | 0 |
-| M0+ | ours double | 39,694 | 46,695 | 8,928 | 2,624 / 2,248 | 0 |
-| M0+ | ours float | 40,530 | 47,311 | 4,896 | 1,704 / 1,528 | 0 |
-| M0+ | TinyMPC double | 74,892 | 105,464 | 672 | 4,856 / 1,560 | 27.9 KB live, 39.9 KB peak* |
-| M0+ | TinyMPC float | 66,348 | 96,832 | 672 | 4,240 / 1,432 | 14.9 KB live, 20.9 KB peak* |
-| M4F (nucleo_g431kb) | base | 840 | 840 | 40 | 0 | 0 |
-| M4F | ours double | 33,130 | 39,859 | 8,928 | 2,632 / 2,220 | 0 |
-| M4F | ours float | 27,726 | 32,675 | 4,896 | 1,636 / 1,476 | 0 |
-| M4F | TinyMPC double | 66,732 | 95,092 | 672 | 4,800 / 1,496 | 27.9 KB live, 39.9 KB peak* |
-| M4F | TinyMPC float | 55,524 | 84,036 | 672 | 4,144 / 1,304 | 14.9 KB live, 20.9 KB peak* |
+| core | program | flash -Os | flash -O2 | RAM static | RAM dynamic (stack + heap) | RAM total |
+|---|---|---:|---:|---:|---:|---:|
+| M0+ (nucleo_g071rb) | base | 548 | 552 | (40) | 0 | |
+| M0+ | ours double | 39,694 | 46,695 | 8,888 | 2,624 + 0 | 11,512 |
+| M0+ | ours float | 40,530 | 47,311 | 4,856 | 1,704 + 0 | 6,560 |
+| M0+ | TinyMPC double | 74,892 | 105,464 | 632 | 4,856 + 44,928* | 50,416 |
+| M0+ | TinyMPC float | 66,348 | 96,832 | 632 | 4,240 + 24,448* | 29,320 |
+| M4F (nucleo_g431kb) | base | 840 | 840 | (40) | 0 | |
+| M4F | ours double | 33,130 | 39,859 | 8,888 | 2,632 + 0 | 11,520 |
+| M4F | ours float | 27,726 | 32,675 | 4,856 | 1,636 + 0 | 6,492 |
+| M4F | TinyMPC double | 66,732 | 95,092 | 632 | 4,800 + 44,928* | 50,360 |
+| M4F | TinyMPC float | 55,524 | 84,036 | 632 | 4,144 + 24,448* | 29,224 |
 
-\* from `../tinympc_size/RESULTS.md`, not measured on these cores.
+RAM (-Os builds): static = data + bss minus base's 40 B; dynamic = static worst-case stack of `main` (setup + both
+solves, `-fcallgraph-info`) + heap; total = static + dynamic.
+
+\* TinyMPC heap: sbrk high-water of the same problem measured on the Teensy 4.1 (`../tinympc_bench` envs `double_q0_nox`,
+`float_q0_nox`), not measured on these cores.
 
 Ours static RAM is `Solver` + `Result` plus newlib state. -O2 stacks differ from -Os by up to 20 %
 (`python3 sizes.py` prints all). The builds set `-DLQOCP_NO_STATE` (tier 1 only: no tier-2 scratch in `Solver`),

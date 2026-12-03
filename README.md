@@ -78,15 +78,16 @@ flowchart TD
 Both solvers solve the same problem: TinyMPC's hover model with Q = 0, TinyMPC's own terminal weight, |u| ≤ 0.5 and
 no state bounds.
 
-| | Cold solve | Median step | Mean step | Peak RAM | Code |
-|---|---|---|---|---|---|
-| Ours, double | 30 ms | 0.24 ms | 1.2 ms | ~12.1 kB | ~24 kB |
-| TinyMPC 0.0.8, double (max_iter 1000) | 351 ms | 1.95 ms | 37 ms | ~56.8 kB | ~89 kB |
-| Ours, float | 24 ms | 0.15 ms | 0.71 ms | ~7.1 kB | ~23 kB |
-| TinyMPC 0.0.8, float | 188 ms | 1.10 ms | 21 ms | ~34.2 kB | ~88 kB |
+| | Cold solve | Median step | Mean step | RAM static | RAM dynamic | RAM total | Code |
+|---|---|---|---|---|---|---|---|
+| Ours, double | 30 ms | 0.24 ms | 1.2 ms | 9.1 kB | 3.3 kB | 12.4 kB | ~24 kB |
+| TinyMPC 0.0.8, double (max_iter 1000) | 351 ms | 1.95 ms | 37 ms | 6.8 kB | 50.0 kB | 56.8 kB | ~89 kB |
+| Ours, float | 24 ms | 0.15 ms | 0.71 ms | 4.8 kB | 2.3 kB | 7.1 kB | ~23 kB |
+| TinyMPC 0.0.8, float | 188 ms | 1.10 ms | 21 ms | 5.8 kB | 28.4 kB | 34.2 kB | ~88 kB |
 
-Peak RAM = static + measured stack (+ heap for TinyMPC; the bench's printf heap is left out). The float rows were
-measured with a slightly earlier solver revision than the double rows.
+RAM, measured on the board (all RAM tables here, kB = 1000 B): static = RAM1 + RAM2 variables minus those of the empty
+bench (`lqocp_bench` env `baseline`); dynamic = painted peak stack of the whole run + solver heap (sbrk high-water; ours
+allocates none, so the bench's 3,968 B printf heap is left out; TinyMPC reaches its full heap in its first setup + solve).
 
 Our closed loop converges at all 100 steps. TinyMPC converges at 84 and lets the applied input exceed the box slightly.
 Fairness: with Q = 0, TinyMPC's discrete problem is exactly ours restricted to zero-order-hold inputs, and its cold
@@ -95,20 +96,21 @@ solution matches the exact discrete optimum. Both closed loops use the same exac
 ## Tier 2 on a Teensy 4.1
 TINY with Q = 0 plus |x_phys| ≤ 5: cold solve 121 ms (TinyMPC 0.0.8: 189 ms, with the box at its knots only; ours
 holds it at every instant), warm median 0.36 ms (TinyMPC 2.53 ms). MPC needs a warm cap of about 100 iterations.
+RAM static + dynamic = total (method as tier 1): ours 14,624 + 6,936 = 21,560 B, TinyMPC 6,816 + 49,992 = 56,808 B.
 
 ## Tier 3 on a Teensy 4.1 (TINY: TinyMPC's hover problem with its Q, 100-step MPC closed loop)
 Ours solves the continuous problem; TinyMPC (`tinympc_bench` env `double_nox`) solves its 10-knot discretization of it.
 
-| | Cold solve | Warm median | RAM |
-|---|---|---|---|
-| Ours `tiny_speed` (all relations, one sensitivity sweep, table in RAM) | 1.68 s | 0.35 ms | ~217 kB |
-| Ours `tiny_double` (all relations, table in RAM) | 1.91 s | 0.35 ms | ~196 kB |
-| Ours `tiny_fast` (4 stored relations, table in flash) | 3.65 s | 0.35 ms | ~39 kB |
-| Ours `tiny_lowram` (no stored relation, table in flash) | 8.71 s | 0.35 ms | ~31 kB |
-| TinyMPC 0.0.8, double (max_iter 10000 cold, 100 warm) | 0.93 s | 0.42 ms | ~59 kB |
+| | Cold solve | Warm median | RAM static | RAM dynamic | RAM total |
+|---|---|---|---|---|---|
+| Ours `tiny_speed` (all relations, one sensitivity sweep, table in RAM) | 1.68 s | 0.35 ms | 209.6 kB | 7.2 kB | 216.8 kB |
+| Ours `tiny_double` (all relations, table in RAM) | 1.91 s | 0.35 ms | 189.2 kB | 7.0 kB | 196.2 kB |
+| Ours `tiny_fast` (4 stored relations, table in flash) | 3.65 s | 0.35 ms | 32.2 kB | 7.0 kB | 39.2 kB |
+| Ours `tiny_lowram` (no stored relation, table in flash) | 8.71 s | 0.35 ms | 23.8 kB | 7.0 kB | 30.8 kB |
+| TinyMPC 0.0.8, double (max_iter 10000 cold, 100 warm) | 0.93 s | 0.42 ms | 8.9 kB | 50.2 kB | 59.1 kB |
 
-Ours: 96 Newton iterations, J = 122.332754153165 in every env; RAM = RAM1 variables of the whole image (stack peak
-about 7 kB more). TinyMPC: static + stack + heap. Our closed loop converges at all 100 steps (85 at a warm cap of 5).
+RAM: method as tier 1 (static includes each bench's own data: ours the problem, TinyMPC the exact ZOH plant and trace).
+Ours: 96 Newton iterations, J = 122.332754153165 in every env. Our closed loop converges at all 100 steps (85 at a warm cap of 5).
 TinyMPC's own flag says 94/100, but only 12 of its plans are within 1e-6 of its own QP optimum, and on the continuous
 problem its cost error never drops below 2.2e-3 (relative). In host validation with an independent optimality
 certificate, every plan our tier 3 accepted was within 1e-6 (relative) of the optimum: 23 of a 52-case suite, 217 of 720

@@ -38,6 +38,8 @@ built with `EIGEN_MALLOC_ALREADY_ALIGNED=0`, `EIGEN_MAX_ALIGN_BYTES=16`, which m
 (align 16, malloc not already aligned, so Eigen requests n+16). Eigen buffer sizes depend only on scalar size, so these
 match ARM; the newlib chunk column assumes 4 B header + 8 B rounding. Most of the workspace heap is buffers for the cone and
 linear constraints, which this problem does not use. The solve allocates about 18 temporaries per ADMM iteration.
+On the board (`../tinympc_bench`, Q = 0 problem), the sbrk high-water is 44,928 B (double) / 24,448 B (float), reached
+during the first setup + solve.
 
 ## Stack (static worst case from -fcallgraph-info=su, `stack_depth.py`)
 
