@@ -4284,8 +4284,8 @@ bool GSolver::cold(GResult& R, int max_its) {
                     dl *= 1.5;
                 } else {
                     // a walk past NA arcs from a corrector's iterate rejects this step, like any failed corrector: the
-                    // plan at a shorter step may fit (measured: TINY loop x0 #2 on the board sizes). Reported if the steps stall.
-                    capped = capped || capfail_;
+                    // plan at a shorter step may fit (measured: TINY loop x0 #2 on the board sizes). Reported if the steps stall on it.
+                    capped = capfail_;                  // the last rejection names the stall
                     capfail_ = false;
                     dl *= 0.5;
                     gscale(kap);
