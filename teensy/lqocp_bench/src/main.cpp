@@ -175,6 +175,7 @@ static void closed_loop(int cap) {
 #endif
 
 // measured peak stack (DTCM painted from above the 32-byte MPU guard at _ebss to the stack top) and heap (bytes malloc got from sbrk)
+#ifdef __arm__
 #include <malloc.h>
 extern "C" char _ebss, _estack;
 static void stack_paint() {
@@ -187,6 +188,10 @@ static void mem_report() {
     Serial.printf("mem stack_peak=%u heap_arena=%u heap_inuse=%u\n", (unsigned)(&_estack - (const char*)p),
                   (unsigned)mallinfo().arena, (unsigned)mallinfo().uordblks);
 }
+#else                                // x86 run (host/): no Teensy linker symbols, no memory report
+static void stack_paint() {}
+static void mem_report() {}
+#endif
 
 static void report(const char* name, double J, int its, uint32_t us, int conv, int nsw) {
     Serial.printf("%s J=%.12f its=%d t=%lu us conv=%d switches=%d\n", name, J, its, (unsigned long)us, conv, nsw);
