@@ -1089,10 +1089,8 @@ def _pdas(ctx, arcs, subs, zT, resid, maxit):
         new_arcs = [(e0, e1, S) for e0, e1, S in zip([0.0] + tau, tau + [T], seq)]
         if [a[2] for a in new_arcs] == [a[2] for a in arcs]:
             dt_max = max([abs(x[0] - y[0]) for x, y in zip(new_arcs, arcs)], default=0.0)
-            # a junction entered with a small slope is ill-conditioned: accept 1e-9 T when the
-            # exact check also passes
-            # (quadratic convergence stalls at round-off: accept dt <= 1e-6 T once it stops
-            # decreasing)
+            # converged: the junction times move by <= 1e-12 T; or, once quadratic convergence
+            # stalls at round-off (dt no longer halves), by <= 1e-6 T (verify() still gates the result)
             if dt_max <= 1e-12 * T or (dt_max <= 1e-6 * T and dt_max >= 0.5 * prev):
                 return True, arcs, subs, zT, resid, its, ndeg, dt_max, None
             prev = dt_max
@@ -1589,7 +1587,7 @@ from scipy.linalg import lu_factor as sl_lu_factor, lu_solve as sl_lu_solve  # n
 
 _MAX_ITS_STABLE = 1000      # total Newton iterations (all homotopy steps)
 _KAP_PLAIN = 3.0            # violation ratio up to which kappa0 -> 1 is tried in one step
-_DL_GROW, _DL_MIN = 1.5, 1e-3     # feasible runs use steps >= 0.03 in log(kappa)
+_DL_GROW, _DL_MIN = 1.5, 1e-3     # step growth after an accept; a step below _DL_MIN in log(kappa) is a stall
 
 
 def _propose(ctx, sol):

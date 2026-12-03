@@ -53,7 +53,7 @@ constexpr int GN = 24;               // Taylor order of the sign tests at an eve
 constexpr int MAX_TAU_NEWTON = 8;    // Newton iterations on the junction times per corrector
 constexpr double KAP_PLAIN = 3.0;    // violation ratio up to which kappa0 -> 1 is tried in one step
 constexpr int MAX_GEN_ITS = 1000;    // total Newton iterations, general cost (all homotopy steps)
-constexpr double DL_MIN = 1e-3;      // homotopy stall (feasible runs use steps >= 0.03 in log kappa)
+constexpr double DL_MIN = 1e-3;      // homotopy stall: a step in log kappa below this ends the cold solve
 constexpr int NPOLY = 2 * MAXK + 1;  // terms of an arc's centre polynomial: nilpotency index + 1
 #ifndef LQOCP_NSD
 #define LQOCP_NSD 8

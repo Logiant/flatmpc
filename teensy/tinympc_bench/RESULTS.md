@@ -10,7 +10,9 @@ Other envs (`platformio.ini`): `double_q0`, `double_q0_nox`, `float_q0_nox` (Q =
 `double_nox`, `float_nox` (tier 3 matched: no state box, the exact ZOH plant of `teensy/lqocp_bench`, per-step trace);
 their results are in the top-level README. TinyMPC's sources are read from `compare/third_party/TinyMPC-0.0.8` (not in
 the repository; see `compare/README.md`).
-Cold solves repeated 3x, spread < 0.01 %.
+Cold solves repeated 3x, spread < 0.01 %. The table is the `double`/`float` envs, measured before the matched envs were added
+(2026-11-27) and not rerun; TinyMPC's code is unchanged since, but its times move by about ±4 % with the binary's layout
+(`double_nox` at bcd3b42: 929.5 ms cold, 161.6 µs per iteration, the same 5754 iterations).
 
 | | double | float |
 |---|---:|---:|
@@ -30,6 +32,6 @@ fixed per-solve overhead spread over few iterations; a 1-iteration step costs ~9
 
 PC cross-check (host driver, x86 double, same problem in deviation coordinates):
 cold 5754 iterations (Teensy double: identical), cap 100 closed loop 1137 total, cap 5 closed loop 305 total
-(Teensy: 1143 / 308, small drift from different floating-point rounding on ARM). Note: the upstream 882 (closed loop)
-and ~5.4k (cold, 5402) figures in `ablation.out` are absolute coordinates and, for 882, WITHOUT the rho fix;
+(Teensy: 1143 / 308, small drift from different floating-point rounding on ARM). Note: the upstream example's 882 (closed loop)
+and ~5.4k (cold, 5402) iteration figures are in absolute coordinates and, for 882, WITHOUT the rho fix;
 the rho fix in absolute coordinates gives 1167 (closed loop), and deviation coordinates give 881 without the fix.

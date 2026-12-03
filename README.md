@@ -80,14 +80,15 @@ no state bounds.
 
 | | Cold solve | Median step | Mean step | RAM static | RAM dynamic | RAM total | Code |
 |---|---|---|---|---|---|---|---|
-| Ours, double | 30 ms | 0.24 ms | 1.2 ms | 9.1 kB | 3.3 kB | 12.4 kB | ~24 kB |
-| TinyMPC 0.0.8, double (max_iter 1000) | 351 ms | 1.95 ms | 37 ms | 6.8 kB | 50.0 kB | 56.8 kB | ~89 kB |
-| Ours, float | 24 ms | 0.15 ms | 0.71 ms | 4.8 kB | 2.3 kB | 7.1 kB | ~23 kB |
-| TinyMPC 0.0.8, float | 188 ms | 1.10 ms | 21 ms | 5.8 kB | 28.4 kB | 34.2 kB | ~88 kB |
+| Ours, double | 30.6 ms | 0.2455 ms | 1.19 ms | 9.1 kB | 3.3 kB | 12.4 kB | 24.6 kB |
+| TinyMPC 0.0.8, double (max_iter 1000) | 351 ms | 1.95 ms | 37 ms | 6.8 kB | 50.0 kB | 56.8 kB | 88.6 kB |
+| Ours, float | 24.5 ms | 0.147 ms | 0.71 ms | 4.8 kB | 2.3 kB | 7.1 kB | 25.0 kB |
+| TinyMPC 0.0.8, float | 188 ms | 1.10 ms | 21 ms | 5.8 kB | 28.4 kB | 34.2 kB | 87.8 kB |
 
 RAM, measured on the board (all RAM tables here, kB = 1000 B): static = RAM1 + RAM2 variables minus those of the empty
 bench (`lqocp_bench` env `baseline`); dynamic = painted peak stack of the whole run + solver heap (sbrk high-water; ours
 allocates none, so the bench's 3,968 B printf heap is left out; TinyMPC reaches its full heap in its first setup + solve).
+Code = FLASH code minus that of the empty bench.
 
 Our closed loop converges at all 100 steps. TinyMPC converges at 84 and lets the applied input exceed the box slightly.
 Fairness: with Q = 0, TinyMPC's discrete problem is exactly ours restricted to zero-order-hold inputs, and its cold

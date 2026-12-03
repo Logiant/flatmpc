@@ -4195,7 +4195,8 @@ void GSolver::begin(GResult& R, int max_its) {
     bkey_ = 0xFFFFu;
 }
 
-// "basis/dichotomy failed for key k" when a basis was missing (BasisFn returned null), else null
+// "basis/dichotomy failed for key k" when a basis was missing (BasisFn returned null), "basis table does not match the
+// problem" on a hash mismatch, else null
 const char* GSolver::bfail() {
     if (bkey_ == 0xFFFFu) return nullptr;
     if (bkey_ == 0x8000u) return LQOCP_STR("basis table does not match the problem");

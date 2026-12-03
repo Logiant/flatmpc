@@ -47,7 +47,7 @@ static void cold(int max_iter) {
         tiny_solve(s);
         uint32_t c = ARM_DWT_CYCCNT - c0;
         int it = s->solution->iter;
-#ifdef TRACE   // plan (unprojected work->u, 9 columns) and the cached Pinf, for the host judge (t3_tinympc_matched/judge.py)
+#ifdef TRACE   // plan (unprojected work->u, 9 columns) and the cached Pinf, for a host judge (exact re-simulation of the plan)
         if (rep == 0) {
             Serial.printf("TC");
             for (int k = 0; k < NH - 1; k++) for (int i = 0; i < NU; i++) Serial.printf(" %.17g", (double)s->work->u(i, k));
@@ -93,7 +93,7 @@ static void closed_loop(int max_iter) {
         Serial.printf("\n");
 #endif
         tinyVector u0 = s->work->u.col(0);
-#ifdef SAT_U   // host variant (t3_tinympc_matched): apply col 0 clipped to the box, as ours (MpcPlan::mean_u saturates)
+#ifdef SAT_U   // host variant: apply col 0 clipped to the box, as ours (MpcPlan::mean_u saturates)
         u0 = u0.cwiseMax(tinytype(-0.5)).cwiseMin(tinytype(0.5));
 #endif
         double ur = 4.0 * (double)u0.squaredNorm(), sq = 0, sqt = 0;

@@ -1,4 +1,4 @@
-# energy_float: single-precision literals in the solver TU only (the bench data stays double).
+# *_ours_f envs: single-precision literals in the solver TU only (the bench data stays double).
 Import("env")
 
 
