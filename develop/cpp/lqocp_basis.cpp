@@ -315,7 +315,8 @@ double oij(const double* W, int n, int i, int j) {
 //  3. the rest of Om (off the pattern: round-off and near-degenerate modes) is removed by W <- W (I + C),
 //     C = -1/2 P^-1 E (P the pattern part, E the rest), to first order per step, until E stops halving;
 //  4. each pair is normalised to Om(x, y) = 1 (the y column scaled; a complex block by its 2 x 2 Om block).
-// Columns left without a partner form the group, with Gi = Om_gg^-1. The result is kept if the modal residual
+// Columns left without a partner form the group, with Gi = Om_gg^-1. The result is kept if Om off the pattern is
+// at its evaluation round-off (step 3 can stall at O(1) for near-repeated eigenvalues) and the modal residual
 // |Hb Wb - Wb T| is at most the input's res0 plus its own evaluation round-off; else W and T stay as built and
 // the group is every column (Gi = Om^-1). pj[i] = +-(partner + 1) with eta_i = +-(W^T J z)_partner, 0: group.
 bool jstruct(double* W, double* V, int n, int ns, int nc, int nz, int ni, const int* blk, const double* re,
@@ -477,6 +478,19 @@ bool jstruct(double* W, double* V, int n, int ns, int nc, int nz, int ni, const 
     for (int i = 0; i < n; ++i) if (keep && part[i] < 0) gi[ng++] = i;
     if (keep) {
         omega(W, n, Om);
+        // off-pattern Om must be its own evaluation round-off: |fl(Om_ij) - Om_ij| <= gamma_n |w_i| |w_j|
+        // (n-term sums, Cauchy-Schwarz; EPS = 2u). Anything larger is a real coupling the pattern inverse ignores.
+        double cs[N2];
+        for (int j = 0; j < n; ++j) {
+            double q = 0.0;
+            for (int i = 0; i < n; ++i) q += W[i * n + j] * W[i * n + j];
+            cs[j] = sqrt(q);
+        }
+        for (int i = 0; keep && i < n; ++i)
+            for (int j = 0; keep && j < n; ++j)
+                keep = pattern(i, j) || fabs(Om[i * n + j]) <= 0.5 * n * pd::EPS * cs[i] * cs[j];
+    }
+    if (keep) {
         for (int r = 0; r < ng; ++r)
             for (int c = 0; c < ng; ++c) { P[r * ng + c] = Om[gi[r] * n + gi[c]]; Gi[r * ng + c] = (r == c) ? 1.0 : 0.0; }
         keep = ng == 0 || pd::lu_solve(P, ng, ng, Gi, ng, ng);
