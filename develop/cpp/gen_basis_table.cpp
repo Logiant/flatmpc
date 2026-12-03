@@ -1,7 +1,7 @@
 // Offline generator of the embedded bench data:
 //   gen_basis_table <out.h>
-// writes the problems A, B, TINY and the stable-basis table of TINY as flash constants
-// (LQOCP_FLASH, e.g. PROGMEM on a Teensy): one basis per set of active rows (basis_key), which
+// writes the problems A, B, TINY and the stable-basis table of TINY as constants marked LQOCP_FLASH
+// (PROGMEM: flash on a Teensy; empty: RAM): one basis per set of active rows (basis_key), which
 // covers every active set, so any x0 (MPC) is served.
 #include <cmath>
 #include <cstdio>

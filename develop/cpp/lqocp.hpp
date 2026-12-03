@@ -7,8 +7,9 @@
 //   general : J = 1/2 int (s'Qs + v'Rv) + 1/2 (s(T)-xf)'Qf(s(T)-xf)  (or fixed endpoint)
 // Method: energy -> Newton on the 12 polynomial coefficients, exact cubic events, line search
 //   on the concave dual; general -> stable-basis motion primitives, Newton on the junction times
-//   with exact derivatives and exact collapse events, event-driven bound-scale homotopy;
-//   closed-form walk/cost and the MPC warm start GSolver::solve_warm.
+//   with exact derivatives, exact collapse events and a merit line search (crossing switches
+//   re-sorted), event-driven bound-scale homotopy; closed-form walk/cost, a verification gate
+//   (GSolver::finish) on every result and the MPC warm start GSolver::solve_warm.
 //
 // Embedded-friendly core: fixed-size arrays only, no heap allocation, no exceptions, no STL.
 // Declare Solver/Result static/global on a microcontroller.
@@ -222,8 +223,8 @@ private:
 // junction times, bound-scale homotopy. Memory is sized by compile-time constants:
 //   LQOCP_NA  max arcs; LQOCP_NCK stored forward relations (fewer -> recomputed, O(N^2) time);
 //   LQOCP_NB  junction-sensitivity columns per sweep (fewer -> more sweeps).
-// The per-active-set bases come from a BasisFn: a flash table made offline (embedded) or
-// BasisBuilder (lqocp_basis.cpp, computes them on demand; host).
+// The per-active-set bases come from a BasisFn: a table made offline by gen_basis_table (embedded;
+// in flash with LQOCP_FLASH=PROGMEM, else in RAM) or BasisBuilder (lqocp_basis.cpp, on demand; host).
 // =====================================================================================
 #ifndef LQOCP_NA
 #define LQOCP_NA 48
@@ -256,6 +257,8 @@ static_assert(NB >= 1 && NCK >= 1, "LQOCP_NB and LQOCP_NCK must be >= 1");
 // on z = (s, lambda)). W is built so that Om pairs each column with one partner, Om(x, y) = 1: Om^-1
 // is then a signed partner map, eta_i = pj-sign * (W^T J z)_partner, except on the group (pj[i] = 0:
 // the centre when it holds slow modes, columns whose mirror is a slow mode), where Gi = (Om_gg)^-1.
+// A set whose Om the builder cannot make J-structured to round-off keeps its W with every column in the
+// group (dense fallback: Gi = Om^-1, 2n x 2n).
 inline uint16_t basis_key(uint16_t S) { return (uint16_t)((S | (S >> 1)) & 0x5555u); }
 struct SetBasis {
     uint16_t S;                      // basis_key of the sets it serves
