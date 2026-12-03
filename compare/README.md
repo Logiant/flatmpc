@@ -29,8 +29,10 @@ and `traj_<row>.csv`. The CSV columns are `t, x0..x11` (physical state) and `u0.
 
 ## 1. TinyMPC API and conventions (tinympc 0.0.8)
 
-The wheel's compiled extension is built from the TinyMPC sources inside the sdist. They are vendored, unmodified,
-in `third_party/TinyMPC-0.0.8/` (citations below are to those files). The copy the wheel ships at
+The wheel's compiled extension is built from the TinyMPC sources inside the sdist. They are expected, unmodified,
+in `third_party/TinyMPC-0.0.8/` (`include/`, `src/`; citations below are to those files). That folder is not in the
+repository (third-party code): unpack the tinympc 0.0.8 sdist's TinyMPC sources there. `cpp/tiny_bench` and the
+TinyMPC Teensy builds (`teensy/*/platformio.ini`) read it. The copy the wheel ships at
 `site-packages/tinympc/codegen/codegen_src/` is an **older** TinyMPC: it has no `fdyn` and no cones, and it is not the code that runs.
 
 | Question | Finding |

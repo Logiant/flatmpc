@@ -5,7 +5,11 @@ x0 = [0,1,-2,0.2,0,0,0.1,0,...] in deviation coordinates, tol 1e-3/1e-3, adaptiv
 Single-rho cache: after `tiny_setup`, the cache is rebuilt with `tiny_precompute_and_set_cache` from the ORIGINAL Q, R
 (rho added once, as Crazyflie firmware / PR #84). Library = the no-iostream 0.0.8 port (dynamic Eigen, heap temporaries).
 Teensy 4.1 @ 600 MHz, PlatformIO teensy, gcc -O2, -DNDEBUG -DTINY_NO_IO. Time = DWT cycle counter around `tiny_solve`
-only. `pio run -e double|float -t upload`, then read serial; raw logs in `out_double.txt`, `out_float.txt`.
+only. `pio run -e double|float -t upload`, then read serial (raw logs are not kept in the repository).
+Other envs (`platformio.ini`): `double_q0`, `double_q0_nox`, `float_q0_nox` (Q = 0: the tier-1/2 matched problem) and
+`double_nox`, `float_nox` (tier 3 matched: no state box, the exact ZOH plant of `teensy/lqocp_bench`, per-step trace);
+their results are in the top-level README. TinyMPC's sources are read from `compare/third_party/TinyMPC-0.0.8` (not in
+the repository; see `compare/README.md`).
 Cold solves repeated 3x, spread < 0.01 %.
 
 | | double | float |

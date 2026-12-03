@@ -9,7 +9,7 @@ Indirect optimal control for embedded MPC, based on
 
 For a differentially flat system (here a quadrotor, as integrator chains of orders 4, 4, 2, 2), the optimal trajectory is a
 sequence of closed-form arcs joined at junctions. The solver finds the junctions with Newton's method and exact
-polynomial roots. It does not discretize the problem in time. The goal is a solver that is smaller and faster than
+(grid-free) event detection. It does not discretize the problem in time. The goal is a solver that is smaller and faster than
 [TinyMPC](https://github.com/TinyMPC/TinyMPC) on microcontrollers. The first target is the Teensy 4.1 (Cortex-M7).
 
 ## Solver tiers
@@ -17,7 +17,7 @@ polynomial roots. It does not discretize the problem in time. The goal is a solv
 |---|---|---|---|
 | 1 | Energy cost + input box (Q = 0, terminal cost or fixed endpoint) | `lqocp::Solver` | Done. Dual Newton (cold) plus Newton on the switch times (warm MPC steps); double and float |
 | 2 | Tier 1 + first-order state box (rates, z speed) | `lqocp::StateSolver` | Works when it converges (bound homotopy + junction Newton); MPC needs a warm cap of about 100 iterations |
-| 3 | General LQ cost (Q ≠ 0) | `lqocp::GSolver` | Works; slower than TinyMPC; fails for very small Q; an ill-conditioned rank-deficient Qf can give a wrong cost |
+| 3 | General LQ cost (Q ≠ 0) | `lqocp::GSolver` | Works; every result passes a verification gate or is reported as a failure. Cold solve slower than TinyMPC, warm MPC step faster; fails for very small Q |
 
 ## Tier 1 on a Teensy 4.1 (matched problem, 100-step MPC closed loop)
 Both solvers solve the same problem: TinyMPC's hover model with Q = 0, TinyMPC's own terminal weight, |u| ≤ 0.5 and
@@ -37,6 +37,28 @@ Our closed loop converges at all 100 steps. TinyMPC converges at 84 and lets the
 Fairness: with Q = 0, TinyMPC's discrete problem is exactly ours restricted to zero-order-hold inputs, and its cold
 solution matches the exact discrete optimum. Both closed loops use the same exact plant, initial state and cost scoring.
 
+## Tier 2 on a Teensy 4.1
+TINY with Q = 0 plus |x_phys| ≤ 5: cold solve 121 ms (TinyMPC 0.0.8: 189 ms, with the box at its knots only; ours
+holds it at every instant), warm median 0.36 ms (TinyMPC 2.53 ms). MPC needs a warm cap of about 100 iterations.
+
+## Tier 3 on a Teensy 4.1 (TINY: TinyMPC's hover problem with its Q, 100-step MPC closed loop)
+Ours solves the continuous problem; TinyMPC (`tinympc_bench` env `double_nox`) solves its 10-knot discretization of it.
+
+| | Cold solve | Warm median | RAM |
+|---|---|---|---|
+| Ours `tiny_speed` (all relations, one sensitivity sweep, table in RAM) | 1.68 s | 0.35 ms | ~217 kB |
+| Ours `tiny_double` (all relations, table in RAM) | 1.91 s | 0.35 ms | ~196 kB |
+| Ours `tiny_fast` (4 stored relations, table in flash) | 3.65 s | 0.35 ms | ~39 kB |
+| Ours `tiny_lowram` (no stored relation, table in flash) | 8.71 s | 0.35 ms | ~31 kB |
+| TinyMPC 0.0.8, double (max_iter 10000 cold, 100 warm) | 0.93 s | 0.42 ms | ~59 kB |
+
+Ours: 96 Newton iterations, J = 122.332754153165 in every env; RAM = RAM1 variables of the whole image (stack peak
+about 7 kB more). TinyMPC: static + stack + heap. Our closed loop converges at all 100 steps (85 at a warm cap of 5).
+TinyMPC's own flag says 94/100, but only 12 of its plans are within 1e-6 of its own QP optimum, and on the continuous
+problem its cost error never drops below 2.2e-3 (relative). In host validation with an independent optimality
+certificate, every plan our tier 3 accepted was within 1e-6 (relative) of the optimum: 23 of a 52-case suite, 217 of 720
+random draws and 153 of 640 adversarial draws were accepted; the others were reported as failures.
+
 ## Layout
 | Folder | Contents |
 |---|---|
@@ -44,7 +66,7 @@ solution matches the exact discrete optimum. Both closed loops use the same exac
 | `develop/` | Solver: Python reference (`python/`) and embeddable C++ (`cpp/`, no heap, fixed-size arrays) |
 | `validate/` | Independent validation suite (`run_all.sh`) |
 | `compare/` | Host benchmark against TinyMPC and OSQP on the same problem |
-| `teensy/` | PlatformIO projects: `lqocp_bench` (ours; envs `energy`, `energy_float`, `tier2`, `tiny_*`), `tinympc_bench` (TinyMPC; matched envs `double_q0_nox`, `float_q0_nox`), `mpc_bench` (ideal-model closed loop and TinyMPC knot sweep), `size_xmcu` (size-only builds for Cortex-M0+/M4F), `tinympc_size` |
+| `teensy/` | PlatformIO projects: `lqocp_bench` (ours; envs `energy`, `energy_float`, `tier2`, `tiny_*`), `tinympc_bench` (TinyMPC; matched envs `double_q0_nox`, `float_q0_nox` for tier 1, `double_nox`, `float_nox` for tier 3), `mpc_bench` (ideal-model closed loop and TinyMPC knot sweep), `size_xmcu` (size-only builds for Cortex-M0+/M4F), `tinympc_size` |
 
 ## How to run
 You need a C++14 compiler and `make`. The Teensy steps also need [PlatformIO](https://platformio.org/install/cli) and a Teensy 4.1 on USB.
@@ -67,10 +89,11 @@ The exact layout is at the top of `develop/cpp/lqocp_cli.cpp` and in `problem/sp
 **2. Run the benchmark on a Teensy 4.1**
 ```sh
 cd teensy/lqocp_bench
-pio run -e energy -t upload      # tier 1 (also: energy_float, tier2, tiny_double)
+pio run -e energy -t upload      # tier 1 (also: energy_float, tier2, tiny_speed, tiny_double, tiny_fast, tiny_lowram)
 pio device monitor -b 115200     # prints cold-solve and 100-step MPC loop timings
 ```
-For the matching TinyMPC numbers, do the same in `teensy/tinympc_bench` with env `double_q0_nox` or `float_q0_nox`.
+For the matching TinyMPC numbers, do the same in `teensy/tinympc_bench` with env `double_q0_nox` or `float_q0_nox`
+(tier 1) or `double_nox` (tier 3). `teensy/lqocp_bench/platformio.ini` lists every env and its memory layout.
 
 **3. Validation and host comparison (optional)**
 - `validate/run_all.sh`: independent validation suite (Python).
@@ -81,5 +104,6 @@ Please cite this work if you use it. GitHub's "Cite this repository" button uses
 
 ## License
 This repository is licensed under [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/) (see `LICENSE`).
-Vendored third-party code, such as TinyMPC and Eigen under `compare/third_party/` and the Teensy bench `lib/` folders,
-keeps its own license.
+Vendored third-party code, such as TinyMPC in the Teensy bench `lib/` folders, keeps its own license. TinyMPC 0.0.8
+with its bundled Eigen is not included otherwise: the host comparison and the TinyMPC Teensy builds expect it in
+`compare/third_party/TinyMPC-0.0.8/` (see `compare/README.md`).

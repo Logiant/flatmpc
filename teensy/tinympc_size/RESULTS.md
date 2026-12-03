@@ -3,7 +3,7 @@
 Problem: quadrotor hover, nx=12, nu=4, N=10, rho=5, Q/R from problem/quad_problem.py, |u|<=0.5, |x|<=5, max_iter=100.
 Setup: `tiny_setup()` + `tiny_set_bound_constraints()` (0.0.8 uses only dynamic `Eigen::Matrix<.., Dynamic, Dynamic>`,
 so a Crazyflie-style static precomputed cache is not possible without rewriting the library). Eigen = the copy bundled with
-TinyMPC 0.0.8. Toolchain: PlatformIO teensy 6.0.0, arm-none-eabi-g++ 15.2, default -O2, plus -DNDEBUG.
+TinyMPC 0.0.8 (read from `compare/third_party/TinyMPC-0.0.8`, not in the repository). Toolchain: PlatformIO teensy 6.0.0, arm-none-eabi-g++ 15.2, default -O2, plus -DNDEBUG.
 
 Envs (`pio run`): `baseline` (same Serial/micros boilerplate, no solver), `tiny_double`, `tiny_float` (TinyMPC as shipped,
 which pulls in `<iostream>` for `std::cout` diagnostics), `*_noio` (same, with `std::cout` swapped for a no-op sink via
