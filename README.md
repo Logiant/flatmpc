@@ -17,7 +17,7 @@ sequence of closed-form arcs joined at junctions. The solver finds the junctions
 |---|---|---|---|
 | 1 | Energy cost + input box (Q = 0, terminal cost or fixed endpoint) | `lqocp::Solver` | Done. Dual Newton (cold) plus Newton on the switch times (warm MPC steps); double and float |
 | 2 | Tier 1 + first-order state box (rates, z speed) | `lqocp::StateSolver` | Works when it converges (bound homotopy + junction Newton); MPC needs a warm cap of about 100 iterations |
-| 3 | General LQ cost (Q ≠ 0) | `lqocp::GSolver` | Works; every result passes a verification gate or is reported as a failure. Cold solve slower than TinyMPC, warm MPC step faster; fails for very small Q |
+| 3 | General LQ cost (Q ≠ 0) | `lqocp::GSolver` | Works; every result passes a verification gate or is reported as a failure. Cold solve slower than TinyMPC, warm MPC step faster. On TINY the cold homotopy stalls (a reported failure) for Q ≤ 1e-6 to 1e-8 × TINY's Q and at Q = 0, which tier 1 solves |
 
 Tier selection (`lqocp_cli`): a state box selects tier 2, else Q ≠ 0 selects tier 3, else tier 1. The diagrams below
 show the pipeline; the second one is the tier-3 solver in detail.
