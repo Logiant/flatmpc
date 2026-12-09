@@ -2,10 +2,10 @@
 
 Indirect optimal control for embedded MPC, based on
 
-- L. E. Beaver and A. A. Malikopoulos, "Optimal Control of Differentially Flat Systems is Surprisingly Easy," arXiv:2103.03339.
-- L. E. Beaver, "LQ-OCP: Energy-Optimal Control for LQ Problems," ACC 2024, arXiv:2310.00168.
-- L. E. Beaver, R. Tron and C. G. Cassandras, "A Graph-Based Approach to Generate Energy-Optimal Robot Trajectories in Polygonal Environments," arXiv:2211.05251.
-- F. N. Tzortzoglou, L. E. Beaver and A. A. Malikopoulos, "Closed-Form Characterization of Constrained Double-Integrator Optimal Control," arXiv:2604.13007.
+- L. E. Beaver and A. A. Malikopoulos, "Optimal Control of Differentially Flat Systems is Surprisingly Easy," _Automatica_ 159 (2024).
+- L. E. Beaver, "LQ-OCP: Energy-Optimal Control for LQ Problems," _American Control Conference_ pp. 821--826, 2024.
+- L. E. Beaver, R. Tron and C. G. Cassandras, "A Graph-Based Approach to Generate Energy-Optimal Robot Trajectories in Polygonal Environments," _IFAC PapersOnLine_ pp. 7000--7005, 2023.
+- F. N. Tzortzoglou, L. E. Beaver and A. A. Malikopoulos, "Closed-Form Characterization of Constrained Double-Integrator Optimal Control," _2026 Conference on Decision and Control_ (to appear), 2026.
 
 For a differentially flat system (here a quadrotor, as integrator chains of orders 4, 4, 2, 2), the optimal trajectory is a
 sequence of closed-form arcs joined at junctions. The solver finds the junctions with Newton's method and exact
@@ -17,7 +17,7 @@ sequence of closed-form arcs joined at junctions. The solver finds the junctions
 |---|---|---|---|
 | 1 | Energy cost + input box (Q = 0, terminal cost or fixed endpoint) | `lqocp::Solver` | Done. Dual Newton (cold) plus Newton on the switch times (warm MPC steps); double and float |
 | 2 | Tier 1 + first-order state box (rates, z speed) | `lqocp::StateSolver` | Works when it converges (bound homotopy + junction Newton); MPC needs a warm cap of about 100 iterations |
-| 3 | General LQ cost (Q ≠ 0) | `lqocp::GSolver` | Works; every result passes a verification gate or is reported as a failure. Cold solve slower than TinyMPC, warm MPC step faster. On TINY the cold homotopy stalls (a reported failure) for Q ≤ 1e-6 to 1e-8 × TINY's Q and at Q = 0, which tier 1 solves |
+| 3 | General LQ cost (Q ≠ 0) | `lqocp::GSolver` | Works; every result passes a verification gate or is reported as a failure. Cold solve slower than TinyMPC, warm MPC step faster. On TINY the cold homotopy stalls (a reported failure) for Q ≤ 1e-6 to 1e-8 × TINY's Q and at Q = 0 (a fixed endpoint at Q = 0 is reported as "linear BVP singular"); tier 1 solves Q = 0 |
 
 Tier selection (`lqocp_cli`): a state box selects tier 2, else Q ≠ 0 selects tier 3, else tier 1. The diagrams below
 show the pipeline; the second one is the tier-3 solver in detail.
@@ -107,7 +107,7 @@ Ours solves the continuous problem; TinyMPC (`tinympc_bench` env `double_nox`) s
 | Ours `tiny_speed` (all relations, one sensitivity sweep, table in RAM) | 1.68 s | 0.35 ms | 209.6 kB | 7.2 kB | 216.8 kB |
 | Ours `tiny_double` (all relations, table in RAM) | 1.91 s | 0.35 ms | 189.2 kB | 7.0 kB | 196.2 kB |
 | Ours `tiny_fast` (4 stored relations, table in flash) | 3.65 s | 0.35 ms | 32.2 kB | 7.0 kB | 39.2 kB |
-| Ours `tiny_lowram` (no stored relation, table in flash) | 8.71 s | 0.35 ms | 23.8 kB | 7.0 kB | 30.8 kB |
+| Ours `tiny_lowram` (no stored relation, table in flash) | 8.70 s | 0.35 ms | 23.8 kB | 7.0 kB | 30.8 kB |
 | TinyMPC 0.0.8, double (max_iter 10000 cold, 100 warm) | 0.93 s | 0.42 ms | 8.9 kB | 50.2 kB | 59.1 kB |
 
 RAM: method as tier 1 (static includes each bench's own data: ours the problem, TinyMPC the exact ZOH plant and trace).
