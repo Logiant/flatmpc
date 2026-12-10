@@ -96,25 +96,29 @@ inline real first_event(const real (*phi)[4], const bool* has, int nrows, uint16
 }
 
 // Polynomial sum_k P[k] t^k of np terms (Horner), and its root on [lo, hi] where it is monotone with a sign change:
-// safeguarded Newton (D: the derivative's coefficients; a step that leaves the bracket bisects; stops when the iterate
-// repeats or the bracket closes). The one root refinement of tiers 1-3. noinline: tier 3's arithmetic (FMA contraction
+// safeguarded Newton (D: the derivative's coefficients; a step that leaves the bracket bisects; stops when the Newton step
+// does not move the iterate, f is 0 there, or the bracket closes). The one root refinement of tiers 1-3. noinline: tier 3's arithmetic (FMA contraction
 // on ARM follows inlining) stays as before.
 template <class T> __attribute__((noinline)) T horner(const T* P, int np, T t) {
     T s = 0.0;
     for (int k = np - 1; k >= 0; --k) s = s * t + P[k];
     return s;
 }
-template <class T> __attribute__((noinline)) T poly_zero(const T* P, const T* D, int np, T lo, T hi) {
+template <class T> __attribute__((noinline)) T poly_zero(const T* P, const T* D, int np, T lo, T hi, int* its = nullptr) {
     const T flo = horner(P, np, lo);
+    if (flo == 0.0) { if (its) *its = 0; return lo; }   // lo is the root (else the sign test below has no side)
     T t = 0.5 * (lo + hi);
-    for (int it = 0; it < 200; ++it) {
+    int it = 0;
+    for (; it < 200; ++it) {
         const T ft = horner(P, np, t), dt = horner(D, np - 1, t);
         if ((ft > 0) == (flo > 0)) lo = t; else hi = t;
         T tn = (dt != 0.0) ? t - ft / dt : 0.5 * (lo + hi);
+        if (ft == 0.0 || tn == t) break;                // Newton has converged: t is the root to rounding
         if (!(tn > lo && tn < hi)) tn = 0.5 * (lo + hi);
         if (tn == t || !(hi > lo)) break;
         t = tn;
     }
+    if (its) *its = it;
     return t;
 }
 
