@@ -123,8 +123,7 @@ random draws and 153 of 640 adversarial draws were accepted; the others were rep
 | `include/flatmpc/` | Public headers: `flatmpc.hpp` (all tiers), `energy.hpp` (tier 1), `state.hpp` (tier 2), `general.hpp` (tier 3) |
 | `src/` | Solver sources (C++14, no heap, no exceptions, fixed-size arrays): one file per tier plus `common.cpp` |
 | `cli/` | Host command-line solver |
-| `examples/` | The paper's board suite (one PlatformIO project): envs `ours_*` (ours; `ours_energy`, `ours_energy_float`, `ours_tier2`, `ours_tiny_*`), `tinympc_*` (TinyMPC 0.0.8; matched envs `tinympc_double_q0_nox`, `tinympc_float_q0_nox` for tier 1, `tinympc_double_nox`, `tinympc_float_nox` for tier 3), `mpc_*` (ideal-model closed loop and TinyMPC knot sweep), `tinympc_size_*`; `gen/` data generators, `host/` x86 builds of the benches |
-| `teensy/size_xmcu` | Size-only builds for Cortex-M0+/M4F |
+| `examples/` | The paper's board suite (one PlatformIO project): envs `ours_*` (ours; `ours_energy`, `ours_energy_float`, `ours_tier2`, `ours_tiny_*`), `tinympc_*` (TinyMPC 0.0.8; matched envs `tinympc_double_q0_nox`, `tinympc_float_q0_nox` for tier 1, `tinympc_double_nox`, `tinympc_float_nox` for tier 3), `mpc_*` (ideal-model closed loop and TinyMPC knot sweep), `tinympc_size_*`, `xmcu_*` (size-only builds for Cortex-M0+/M4F); `gen/` data generators, `host/` x86 builds of the benches; results and commands in `examples/README.md` |
 
 ## How to run
 You need a C++14 compiler and `make`. The Teensy steps also need [PlatformIO](https://platformio.org/install/cli) and a Teensy 4.1 on USB.
@@ -142,7 +141,9 @@ g++ -O2 -std=c++14 -fno-exceptions -Iinclude -o my_app my_app.cpp src/common.cpp
 ```
 In your code, `#include "flatmpc/flatmpc.hpp"` (or `<flatmpc.h>` as a PlatformIO/Arduino library: this repository is
 one, via `library.json`). Build flags: `-DLQOCP_FLOAT` (tier 1 in single precision), `-DLQOCP_NO_STATE` (tier 1
-without tier 2's scratch), `-DLQOCP_FLASH=PROGMEM` (constant tables in flash).
+without tier 2's scratch), `-DLQOCP_FLASH=PROGMEM` (constant tables in flash). The CLI needs all tiers, so build it
+without `-DLQOCP_FLOAT` and `-DLQOCP_NO_STATE` (with them, build just the library you need, e.g.
+`make bin/libflatmpc_energy.a CXXFLAGS="-O2 -std=c++14 -DLQOCP_FLOAT -DLQOCP_NO_STATE"`).
 
 The CLI prints one JSON line: cost, switch times, iterations, solve time, converged. `out.csv` holds the trajectory
 (t, state, input). A problem file is plain whitespace-separated numbers:

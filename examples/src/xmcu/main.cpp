@@ -1,7 +1,7 @@
 // Size-only firmware (no hardware): setup + one cold solve + one warm closed-loop step, result to a
 // volatile sink so the linker keeps the solver. PROG_BASE: no solver (reference for the increments).
 // PROG_OURS: energy path (TINY with Q = 0, TinyMPC's Qf). PROG_TINY: TinyMPC 0.0.8 on the matched
-// problem (Q = 0, input bounds only, N = 10), set up as teensy/tinympc_bench env double_q0_nox.
+// problem (Q = 0, input bounds only, N = 10), set up as env tinympc_double_q0_nox.
 #if defined(PROG_TINY)
 #include "quad.h"
 #elif defined(PROG_OURS)
