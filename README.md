@@ -80,9 +80,9 @@ no state bounds.
 
 | | Cold solve | Median step | Mean step | RAM static | RAM dynamic | RAM total | Code |
 |---|---|---|---|---|---|---|---|
-| Ours, double | 29.5 ms | 0.2456 ms | 1.16 ms | 9.1 kB | 3.3 kB | 12.4 kB | 24.8 kB |
+| Ours, double | 26.6 ms | 0.2456 ms | 1.10 ms | 9.1 kB | 3.3 kB | 12.4 kB | 25.0 kB |
 | TinyMPC 0.0.8, double (max_iter 1000) | 351 ms | 1.95 ms | 37 ms | 6.8 kB | 50.0 kB | 56.8 kB | 88.6 kB |
-| Ours, float | 24.5 ms | 0.147 ms | 0.68 ms | 4.8 kB | 2.3 kB | 7.1 kB | 25.2 kB |
+| Ours, float | 15.1 ms | 0.147 ms | 0.65 ms | 4.8 kB | 2.3 kB | 7.1 kB | 25.3 kB |
 | TinyMPC 0.0.8, float | 188 ms | 1.10 ms | 21 ms | 5.8 kB | 28.4 kB | 34.2 kB | 87.8 kB |
 
 RAM, measured on the board (all RAM tables here, kB = 1000 B): static = RAM1 + RAM2 variables minus those of the empty
@@ -95,8 +95,9 @@ Fairness: with Q = 0, TinyMPC's discrete problem is exactly ours restricted to z
 solution matches the exact discrete optimum. Both closed loops use the same exact plant, initial state and cost scoring.
 
 ## Tier 2 on a Teensy 4.1
-TINY with Q = 0 plus |x_phys| ≤ 5: cold solve 116 ms (env `ours_tier2`; TinyMPC 0.0.8, env `tinympc_double_q0`: 189 ms, with the box at its knots only; ours
-holds it at every instant), warm median 0.36 ms (TinyMPC 2.53 ms). MPC needs a warm cap of about 100 iterations.
+TINY with Q = 0 plus |x_phys| ≤ 5: cold solve 109 ms (env `ours_tier2`; TinyMPC 0.0.8, env `tinympc_double_q0`: 189 ms, with the box at its knots only; ours
+holds it at every instant), warm median 0.36 ms (TinyMPC 2.53 ms). The MPC loop converges at every step with a warm cap of 100
+iterations, and at 75 of 100 steps with a cap of 5.
 RAM static + dynamic = total (method as tier 1): ours 14,624 + 6,928 = 21,552 B, TinyMPC 6,816 + 49,992 = 56,808 B.
 
 ## Tier 3 on a Teensy 4.1 (TINY: TinyMPC's hover problem with its Q, 100-step MPC closed loop)
