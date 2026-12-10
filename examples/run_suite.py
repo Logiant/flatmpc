@@ -14,8 +14,8 @@ import subprocess
 import sys
 import time
 
-PAPER_ENVS = ["ours_energy", "ours_energy_float", "ours_tier2", "ours_tiny_double", "ours_tiny_float", "ours_tiny_speed",
-              "ours_tiny_fast", "ours_tiny_lowram", "tinympc_double_q0_nox", "tinympc_float_q0_nox", "tinympc_double_nox",
+PAPER_ENVS = ["ours_baseline", "ours_energy", "ours_energy_float", "ours_tier2", "ours_tiny_double", "ours_tiny_float", "ours_tiny_speed",
+              "ours_tiny_fast", "ours_tiny_lowram", "tinympc_double_q0_nox", "tinympc_float_q0_nox", "tinympc_double_q0", "tinympc_double_nox",
               "tinympc_float_nox", "mpc_both"]
 END = ("mem ", "=== done ===")       # last line of every bench
 
@@ -62,41 +62,54 @@ def kv(line):
     return dict(re.findall(r"([A-Za-z_|]+[A-Za-z_0-9|()]*)=([^ ]+)", line))
 
 
+def sizes(logdir, env):
+    """(RAM1 + RAM2 variables, FLASH code) in bytes from the env's build log, or None."""
+    b = os.path.join(logdir, env + ".build.txt")
+    if not os.path.exists(b):
+        return None
+    t = open(b).read()
+    m = [re.search(r, t) for r in (r"RAM1: variables:(\d+)", r"RAM2: variables:(\d+)", r"FLASH: code:(\d+)")]
+    return (int(m[0].group(1)) + int(m[1].group(1)), int(m[2].group(1))) if all(m) else None
+
+
+def kb(b):
+    return "%.1f kB" % (b / 1000.0)
+
+
 def summary(logdir, envs):
-    print("| env | cold | warm median | converged | J_cl | stack peak | flash code | RAM1 variables |")
-    print("|---|---|---|---|---|---|---|---|")
+    """The README's columns. RAM (kB = 1000 B): static = RAM1 + RAM2 variables minus the empty bench's (ours_baseline);
+    dynamic = peak stack + solver heap (TinyMPC: its sbrk high-water; ours allocates none, so the bench's printf heap is
+    left out); code = FLASH code minus the empty bench's."""
+    base = sizes(logdir, "ours_baseline")
+    print("| env | cold | warm median | converged | J_cl | RAM static | RAM dynamic | RAM total | code |")
+    print("|---|---|---|---|---|---|---|---|---|")
     for env in envs:
         p = os.path.join(logdir, env + ".txt")
-        if not os.path.exists(p):
+        if env == "ours_baseline" or not os.path.exists(p):
             continue
-        txt = open(p).read()
-        row = {"cold": "", "med": "", "conv": "", "J": "", "stack": ""}
-        loop = next((l for l in txt.splitlines() if l.startswith("loop cap=100") or l.startswith("loop maxit")), None)
+        lines = open(p).read().splitlines()
+        cold = med = conv = J = ""
+        loop = next((l for l in lines if l.startswith("loop cap=100") or l.startswith("loop maxit")), None)
         if loop:
             d = kv(loop)
-            cold = d.get("cold_us")
-            if cold:
-                row["cold"] = dur(cold)
-            if "median" in d:
-                row["med"] = "%s µs" % d["median"]
-            row["conv"] = d.get("converged", "")
-            row["J"] = d.get("J_cl", "")
-        cold = next((l for l in txt.splitlines() if l.startswith("cold maxit")), None)
-        if cold and not row["cold"]:
-            row["cold"] = dur(kv(cold)["t_us"])
-        mem = next((l for l in txt.splitlines() if l.startswith("mem ")), None)
+            cold = dur(d["cold_us"]) if "cold_us" in d else ""
+            med = "%s µs" % d["median"] if "median" in d else ""
+            conv, J = d.get("converged", ""), d.get("J_cl", "")
+        c = next((l for l in lines if l.startswith("cold maxit")), None)
+        if c and not cold:
+            cold = dur(kv(c)["t_us"])
+        st = sta = dyn = tot = code = ""
+        mem = next((l for l in lines if l.startswith("mem ")), None)
+        sz = sizes(logdir, env)
         if mem:
-            row["stack"] = kv(mem).get("stack_peak", "") + " B"
-        b = os.path.join(logdir, env + ".build.txt")
-        code = ram = ""
-        if os.path.exists(b):
-            bt = open(b).read()
-            m = re.search(r"FLASH: code:(\d+)", bt)
-            code = m.group(1) + " B" if m else ""
-            m = re.search(r"RAM1: variables:(\d+)", bt)
-            ram = m.group(1) + " B" if m else ""
-        print("| %s | %s | %s | %s | %s | %s | %s | %s |" % (env, row["cold"], row["med"], row["conv"], row["J"],
-                                                          row["stack"], code, ram))
+            m = kv(mem)
+            dynb = int(m["stack_peak"]) + (int(m["heap_arena"]) if env.startswith("tinympc") else 0)
+            dyn = kb(dynb)
+            if sz and base:
+                sta, tot = kb(sz[0] - base[0]), kb(sz[0] - base[0] + dynb)
+        if sz and base:
+            code = kb(sz[1] - base[1])
+        print("| %s | %s | %s | %s | %s | %s | %s | %s | %s |" % (env, cold, med, conv, J, sta, dyn, tot, code))
 
 
 def main():

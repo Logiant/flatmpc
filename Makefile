@@ -13,7 +13,11 @@ HDR := $(wildcard include/flatmpc/*.hpp) src/internal.hpp src/setup.hpp
 
 all: $(B)/libflatmpc_energy.a $(B)/libflatmpc_state.a $(B)/libflatmpc_general.a $(B)/flatmpc_cli
 
-$(O)/%.o: src/%.cpp $(HDR) | $(O)
+# Objects depend on the compiler and flags: a build with other CXXFLAGS (e.g. -DFLATMPC_FLOAT) recompiles.
+$(O)/flags: FORCE | $(O)
+	@echo '$(CXX) $(CXXFLAGS)' | cmp -s - $@ || echo '$(CXX) $(CXXFLAGS)' > $@
+
+$(O)/%.o: src/%.cpp $(HDR) $(O)/flags | $(O)
 	$(CXX) $(CXXFLAGS) -c -o $@ $<
 
 $(B)/libflatmpc_energy.a: $(O)/common.o $(O)/energy.o
@@ -32,4 +36,5 @@ $(O):
 clean:
 	rm -rf $(B)
 
-.PHONY: all clean
+.PHONY: all clean FORCE
+FORCE:

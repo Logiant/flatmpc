@@ -26,7 +26,8 @@ python3 run_suite.py --summary logs     # the table again from the saved logs
 pio run -e xmcu_g0_ours_d ...           # size builds (no board); then: python3 scripts/sizes_xmcu.py
 python3 scripts/summarise_mpc.py        # mpc_both's CSV (from host/mpc's x86 run) as the knot-sweep tables
 ```
-`run_suite.py` needs pyserial (PlatformIO's own Python has it). A Teensy upload that fails with "error writing to Teensy"
+The table has the top-level README's columns and units (kB = 1000 B; RAM static and code are increments over
+`ours_baseline`, which the suite runs first). `run_suite.py` needs pyserial (PlatformIO's own Python has it). A Teensy upload that fails with "error writing to Teensy"
 is retried. Regenerate the data headers with `make -C gen teensy_table` (bases and problems for `ours_*`),
 `python3 gen/gen_mpc_data.py` (`mpc_*`).
 

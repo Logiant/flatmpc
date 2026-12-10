@@ -80,9 +80,9 @@ no state bounds.
 
 | | Cold solve | Median step | Mean step | RAM static | RAM dynamic | RAM total | Code |
 |---|---|---|---|---|---|---|---|
-| Ours, double | 30.6 ms | 0.2455 ms | 1.19 ms | 9.1 kB | 3.3 kB | 12.4 kB | 24.6 kB |
+| Ours, double | 30.6 ms | 0.2455 ms | 1.19 ms | 9.1 kB | 3.3 kB | 12.4 kB | 24.7 kB |
 | TinyMPC 0.0.8, double (max_iter 1000) | 351 ms | 1.95 ms | 37 ms | 6.8 kB | 50.0 kB | 56.8 kB | 88.6 kB |
-| Ours, float | 24.5 ms | 0.147 ms | 0.71 ms | 4.8 kB | 2.3 kB | 7.1 kB | 25.0 kB |
+| Ours, float | 24.5 ms | 0.147 ms | 0.71 ms | 4.8 kB | 2.3 kB | 7.1 kB | 25.1 kB |
 | TinyMPC 0.0.8, float | 188 ms | 1.10 ms | 21 ms | 5.8 kB | 28.4 kB | 34.2 kB | 87.8 kB |
 
 RAM, measured on the board (all RAM tables here, kB = 1000 B): static = RAM1 + RAM2 variables minus those of the empty
@@ -95,7 +95,7 @@ Fairness: with Q = 0, TinyMPC's discrete problem is exactly ours restricted to z
 solution matches the exact discrete optimum. Both closed loops use the same exact plant, initial state and cost scoring.
 
 ## Tier 2 on a Teensy 4.1
-TINY with Q = 0 plus |x_phys| ≤ 5: cold solve 121 ms (TinyMPC 0.0.8: 189 ms, with the box at its knots only; ours
+TINY with Q = 0 plus |x_phys| ≤ 5: cold solve 121 ms (env `ours_tier2`; TinyMPC 0.0.8, env `tinympc_double_q0`: 189 ms, with the box at its knots only; ours
 holds it at every instant), warm median 0.36 ms (TinyMPC 2.53 ms). MPC needs a warm cap of about 100 iterations.
 RAM static + dynamic = total (method as tier 1): ours 14,624 + 6,936 = 21,560 B, TinyMPC 6,816 + 49,992 = 56,808 B.
 
@@ -139,8 +139,8 @@ Without `make`, the same with `g++` (link only the tiers you use; tier 2 also ne
 g++ -O2 -std=c++14 -fno-exceptions -Iinclude -o flatmpc_cli cli/flatmpc_cli.cpp src/*.cpp
 g++ -O2 -std=c++14 -fno-exceptions -Iinclude -o my_app my_app.cpp src/common.cpp src/energy.cpp   # tier 1 only
 ```
-In your code, `#include "flatmpc/flatmpc.hpp"` (or `<flatmpc.h>` as a PlatformIO/Arduino library: this repository is
-one, via `library.json`). Build flags: `-DFLATMPC_FLOAT` (tier 1 in single precision), `-DFLATMPC_NO_STATE` (tier 1
+In your code, `#include "flatmpc/flatmpc.hpp"` (or `<flatmpc.h>` as a PlatformIO or Arduino library: this repository is
+one, via `library.json` and `library.properties`). Build flags: `-DFLATMPC_FLOAT` (tier 1 in single precision), `-DFLATMPC_NO_STATE` (tier 1
 without tier 2's scratch), `-DFLATMPC_FLASH=PROGMEM` (constant tables in flash). The CLI needs all tiers, so build it
 without `-DFLATMPC_FLOAT` and `-DFLATMPC_NO_STATE` (with them, build just the library you need, e.g.
 `make bin/libflatmpc_energy.a CXXFLAGS="-O2 -std=c++14 -DFLATMPC_FLOAT -DFLATMPC_NO_STATE"`).
