@@ -28,7 +28,7 @@ static lqocp::Result& er = em.it;
 #include "qf_q0.h"                                    // TQ0: TINY with Q = 0, in flash
 #endif
 #ifdef BENCH_TIER2
-#include "lqocp_state.hpp"
+#include "flatmpc/state.hpp"
 static lqocp::StateSolver ts;
 static lqocp::MpcPlan<lqocp::StateSolver, lqocp::StateResult> tm;
 static lqocp::StateResult& tr = tm.it;

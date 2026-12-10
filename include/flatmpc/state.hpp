@@ -12,7 +12,7 @@
 
 #include <math.h>
 
-#include "lqocp.hpp"
+#include "energy.hpp"
 
 namespace lqocp {
 

@@ -1,4 +1,4 @@
-// Tier 2 (StateSolver) core, its own translation unit (lqocp.cpp's helpers via lqocp_pd.hpp).
+// Tier 2 (StateSolver) core, its own translation unit (shared helpers via src/internal.hpp).
 #ifdef BENCH_TIER2
-#include "../../../develop/cpp/lqocp_state.cpp"
+#include "../../../src/state.cpp"
 #endif

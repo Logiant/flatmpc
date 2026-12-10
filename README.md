@@ -19,7 +19,7 @@ sequence of closed-form arcs joined at junctions. The solver finds the junctions
 | 2 | Tier 1 + first-order state box (rates, z speed) | `lqocp::StateSolver` | Works when it converges (bound homotopy + junction Newton); MPC needs a warm cap of about 100 iterations |
 | 3 | General LQ cost (Q ≠ 0) | `lqocp::GSolver` | Works; every result passes a verification gate or is reported as a failure. Cold solve slower than TinyMPC, warm MPC step faster. On TINY the cold homotopy stalls (a reported failure) for Q ≤ 1e-6 to 1e-8 × TINY's Q and at Q = 0 (a fixed endpoint at Q = 0 is reported as "linear BVP singular"); tier 1 solves Q = 0 |
 
-Tier selection (`lqocp_cli`): a state box selects tier 2, else Q ≠ 0 selects tier 3, else tier 1. The diagrams below
+Tier selection (`flatmpc_cli`): a state box selects tier 2, else Q ≠ 0 selects tier 3, else tier 1. The diagrams below
 show the pipeline; the second one is the tier-3 solver in detail.
 
 ```mermaid
@@ -121,28 +121,38 @@ random draws and 153 of 640 adversarial draws were accepted; the others were rep
 | Folder | Contents |
 |---|---|
 | `problem/` | Shared problem data (Crazyflie hover model from TinyMPC) and the interface spec |
-| `develop/` | Solver: Python reference (`python/`) and embeddable C++ (`cpp/`, no heap, fixed-size arrays) |
-| `validate/` | Independent validation suite (`run_all.sh`) |
+| `include/flatmpc/` | Public headers: `flatmpc.hpp` (all tiers), `energy.hpp` (tier 1), `state.hpp` (tier 2), `general.hpp` (tier 3) |
+| `src/` | Solver sources (C++14, no heap, no exceptions, fixed-size arrays): one file per tier plus `common.cpp` |
+| `cli/` | Host command-line solver |
+| `examples/gen/` | Generators for the board benches' data |
 | `compare/` | Host benchmark against TinyMPC and OSQP on the same problem |
 | `teensy/` | PlatformIO projects: `lqocp_bench` (ours; envs `energy`, `energy_float`, `tier2`, `tiny_*`), `tinympc_bench` (TinyMPC; matched envs `double_q0_nox`, `float_q0_nox` for tier 1, `double_nox`, `float_nox` for tier 3), `mpc_bench` (ideal-model closed loop and TinyMPC knot sweep), `size_xmcu` (size-only builds for Cortex-M0+/M4F), `tinympc_size` |
 
 ## How to run
 You need a C++14 compiler and `make`. The Teensy steps also need [PlatformIO](https://platformio.org/install/cli) and a Teensy 4.1 on USB.
 
-**1. Solve a problem on your PC**
+**1. Build and solve a problem on your PC**
 ```sh
-make -C develop/cpp
-develop/cpp/build/lqocp_cli TINY out.csv          # built-in cases: A, B, TINY
-develop/cpp/build/lqocp_cli my_problem.txt out.csv  # your own problem
+make                                        # bin/libflatmpc_{energy,state,general}.a and bin/flatmpc_cli
+bin/flatmpc_cli TINY out.csv                # built-in cases: A, B, TINY
+bin/flatmpc_cli my_problem.txt out.csv      # your own problem
 ```
+Without `make`, the same with `g++` (link only the tiers you use; tier 2 also needs tier 1):
+```sh
+g++ -O2 -std=c++14 -fno-exceptions -Iinclude -o flatmpc_cli cli/flatmpc_cli.cpp src/*.cpp
+g++ -O2 -std=c++14 -fno-exceptions -Iinclude -o my_app my_app.cpp src/common.cpp src/energy.cpp   # tier 1 only
+```
+In your code, `#include "flatmpc/flatmpc.hpp"` (or `<flatmpc.h>` as a PlatformIO/Arduino library: this repository is
+one, via `library.json`). Build flags: `-DLQOCP_FLOAT` (tier 1 in single precision), `-DLQOCP_NO_STATE` (tier 1
+without tier 2's scratch), `-DLQOCP_FLASH=PROGMEM` (constant tables in flash).
+
 The CLI prints one JSON line: cost, switch times, iterations, solve time, converged. `out.csv` holds the trajectory
 (t, state, input). A problem file is plain whitespace-separated numbers:
 - `T`, `x0` (12), `xf` (12), then `has_bounds` with the thrust box;
 - optionally the cost block (Q, R, Qf);
 - optionally a physical state box, which selects tier 2.
 
-The exact layout is at the top of `develop/cpp/lqocp_cli.cpp` and in `problem/spec.md`. Example files are in
-`validate/cases/`.
+The exact layout is at the top of `cli/flatmpc_cli.cpp` and in `problem/spec.md`.
 
 **2. Run the benchmark on a Teensy 4.1**
 ```sh
@@ -153,8 +163,7 @@ pio device monitor -b 115200     # prints cold-solve and 100-step MPC loop timin
 For the matching TinyMPC numbers, do the same in `teensy/tinympc_bench` with env `double_q0_nox` or `float_q0_nox`
 (tier 1) or `double_nox` (tier 3). `teensy/lqocp_bench/platformio.ini` lists every env and its memory layout.
 
-**3. Validation and host comparison (optional)**
-- `validate/run_all.sh`: independent validation suite (Python).
+**3. Host comparison (optional)**
 - `compare/run_compare.sh`: host benchmark against TinyMPC and OSQP. It creates its own `.venv`; see `compare/README.md`.
 
 ## Citation

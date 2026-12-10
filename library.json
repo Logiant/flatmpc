@@ -1,0 +1,12 @@
+{
+  "name": "flatmpc",
+  "version": "0.1.0",
+  "description": "Fixed-time optimal control of integrator chains with box constraints, for embedded MPC: closed-form arcs, no heap, no exceptions.",
+  "keywords": ["mpc", "optimal control", "embedded", "teensy"],
+  "repository": { "type": "git", "url": "https://github.com/Logiant/flatmpc.git" },
+  "license": "CC-BY-NC-4.0",
+  "frameworks": "*",
+  "platforms": "*",
+  "build": { "includeDir": "include", "srcDir": "src" },
+  "export": { "include": ["include", "src", "library.json", "LICENSE", "README.md"] }
+}

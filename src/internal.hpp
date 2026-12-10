@@ -1,11 +1,11 @@
-// Internal helpers of the solver core, defined in lqocp.cpp and shared with lqocp_state.cpp (tier 2)
-// and lqocp_basis.cpp. Not part of the API.
+// Internal helpers of the solver core, defined in common.cpp and shared by the tiers (energy.cpp, state.cpp,
+// general.cpp, general_basis.cpp). Not part of the API.
 #ifndef LQOCP_PD_HPP
 #define LQOCP_PD_HPP
 
 #include <float.h>
 
-#include "lqocp.hpp"
+#include "../include/flatmpc/flatmpc.hpp"
 
 // Failure texts in flash where const data is otherwise copied to RAM (Teensy 4 builds set LQOCP_FLASH; its flash is
 // memory-mapped, so the pointer reads as usual). One section per text: GCC rejects function-local statics of
@@ -20,6 +20,10 @@
 #endif
 
 namespace lqocp {
+
+static const char* const CAPFAIL = "arc capacity LQOCP_MAXARC_E exceeded";   // failure texts of tiers 1 and 3
+static const char* const INFEAS = "infeasible endpoint (no feasible input)";
+
 namespace pd {
 
 // Round-off tolerances are written for double as k * DBL_EPSILON; TS rescales them to
@@ -36,6 +40,7 @@ constexpr real BOXTOL = sizeof(real) == 4 ? 1e-4 : 1e-7;
 
 extern const real GL_X[4], GL_W[4];   // 4-point Gauss-Legendre nodes / weights on [-1, 1]
 
+const char* check_problem(const Problem& p);   // input checks at the trust boundary (tiers 1 and 3); nullptr if fine
 real fact(int k);
 real ipow(real x, int k);
 // In-place LU solve of A x = b (A n x n, row stride ld); nrhs columns of B (row stride ldb). false if singular.

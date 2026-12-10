@@ -1,4 +1,6 @@
-// The energy-path solver core from develop/cpp (unused parts are dropped by --gc-sections).
+// The energy-path solver core from src/ (one translation unit) (unused parts are dropped by --gc-sections).
 #ifdef PROG_OURS
-#include "../../../develop/cpp/lqocp.cpp"
+#include "../../../src/common.cpp"
+#include "../../../src/energy.cpp"
+#include "../../../src/general.cpp"
 #endif

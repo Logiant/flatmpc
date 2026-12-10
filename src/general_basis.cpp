@@ -3,8 +3,7 @@
 // H_S = W diag(Ls, Tc, Lu) W^-1: sign-function dichotomy (stable | centre | unstable), then
 // the stable and unstable blocks are diagonalised (real 2x2 blocks for complex pairs), then W is
 // J-structured (jstruct) so that W^-1 = Om^-1 W^T J needs no stored inverse (dense fallback otherwise).
-#include "lqocp.hpp"
-#include "lqocp_pd.hpp"
+#include "internal.hpp"
 
 #include <algorithm>
 #include <complex>

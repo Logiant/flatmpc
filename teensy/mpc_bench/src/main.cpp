@@ -46,7 +46,7 @@ static double toc(Stamp s) { return std::chrono::duration<double, std::micro>(st
 #define BENCH_NX0 NX0
 #endif
 #ifdef BENCH_OURS
-#include "lqocp_state.hpp"
+#include "flatmpc/state.hpp"
 #endif
 
 static const int ORD[4] = {4, 4, 2, 2}, STEPS = 100, KP = 96;   // KP: max held pieces per plan (N - 1 <= 89)

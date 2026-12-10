@@ -1,0 +1,109 @@
+// Indirect motion-primitive solver for fixed-time transfers of integrator chains with a
+// polytopic input constraint lo <= M v <= hi.
+//
+// Costs:
+//   energy  : Q = 0: J = 1/2 int v'Rv [+ 1/2 |Cf (s(T)-xf)|^2, Qf = Cf'Cf], else fixed endpoint
+//             (polynomial costate)
+//   general : J = 1/2 int (s'Qs + v'Rv) + 1/2 (s(T)-xf)'Qf(s(T)-xf)  (or fixed endpoint)
+// Method: energy -> Newton on the 12 polynomial coefficients, exact cubic events, line search
+//   on the concave dual; general -> stable-basis motion primitives, Newton on the junction times
+//   with exact derivatives, exact collapse events and a merit line search (crossing switches
+//   re-sorted), event-driven bound-scale homotopy; closed-form walk/cost, a verification gate
+//   (GSolver::finish) on every result and the MPC warm start GSolver::solve_warm.
+//
+// Embedded-friendly core: fixed-size arrays only, no heap allocation, no exceptions, no STL.
+// Declare Solver/Result static/global on a microcontroller.
+#ifndef LQOCP_CORE_HPP
+#define LQOCP_CORE_HPP
+
+#include <stdint.h>
+#include "prof.hpp"
+
+namespace lqocp {
+
+// Scalar type (-DLQOCP_FLOAT: float) of the energy-cost solver (tier 1) and of the general-cost
+// solver's junction Jacobian and sensitivities. The general-cost arithmetic, relations and arc
+// coefficients are always double: TINY's R (cond 2e6) amplifies float round-off in the costate
+// beyond the junction tolerance.
+#ifdef LQOCP_FLOAT
+typedef float real;
+#else
+typedef double real;
+#endif
+
+#ifndef LQOCP_MAXSA
+#define LQOCP_MAXSA 6                // tier 2: max boundary (state) arcs; sizes the shared scratch below
+#endif
+constexpr int MAXM = 4;              // inputs / chains
+constexpr int MAXN = 12;             // states = sum of chain orders
+constexpr int MAXK = 4;              // max chain order (energy cost: 4-pt Gauss-Legendre is exact, |v|^2 has degree 2K-2)
+constexpr int MAXARC = 64;           // max switch times printed by the CLI
+constexpr int MAXJ = MAXARC - 1;     // max junctions (switch times)
+#ifndef LQOCP_MAXARC_E
+#define LQOCP_MAXARC_E 32
+#endif
+constexpr int MAXARC_E = LQOCP_MAXARC_E;   // energy cost: max arcs (overflow -> Result.failure)
+constexpr int MAXJ_E = MAXARC_E - 1;
+static_assert(MAXARC_E >= 2, "LQOCP_MAXARC_E must be >= 2");
+constexpr int MAXSETS = 81;          // 3^MAXM candidate active sets
+constexpr int MAX_OUTER = 50;
+constexpr int MAX_NEWTON = 50;
+constexpr int N2 = 2 * MAXN;         // Hamiltonian state (s, lambda)
+constexpr int GN = 24;               // Taylor order of the sign tests at an event (general cost)
+constexpr int MAX_TAU_NEWTON = 8;    // Newton iterations on the junction times per corrector
+constexpr double KAP_PLAIN = 3.0;    // violation ratio up to which kappa0 -> 1 is tried in one step
+constexpr int MAX_GEN_ITS = 1000;    // total Newton iterations, general cost (all homotopy steps)
+constexpr double DL_MIN = 1e-3;      // homotopy stall: a step in log kappa below this ends the cold solve
+constexpr int NPOLY = 2 * MAXK + 1;  // terms of an arc's centre polynomial: nilpotency index + 1
+#ifndef LQOCP_NSD
+#define LQOCP_NSD 8
+#endif
+constexpr int NSD = LQOCP_NSD;       // max slow modal dimensions coupled into the centre (general cost;
+                                     // TINY at T = 0.45 needs 4, R1 8; 2 x 4 x 10 doubles of stack each)
+
+struct Problem {
+    int m;                           // number of chains / inputs
+    int orders[MAXM];                // chain orders (contiguous Brunovsky ordering)
+    double T;
+    double x0[MAXN], xf[MAXN];
+    int has_bounds;                  // 0: unconstrained
+    double M[MAXM][MAXM];            // u = M v
+    double lo[MAXM], hi[MAXM];       // +-HUGE_VAL disables a side
+    int has_cost;                    // 0: energy cost (Q = 0, R = I, fixed endpoint); Q = 0 is always energy
+    double Q[MAXN][MAXN];
+    double R[MAXM][MAXM];
+    int has_Qf;                      // 0: fixed endpoint s(T) = xf
+    double Qf[MAXN][MAXN];
+};
+
+// MPC step policy for any tier (S = Solver / StateSolver / GSolver, R = its result):
+//   it   : the newest iterate. Each warm step continues from it, shifted by dt, converged or not, so N
+//          iterations per step over M steps act like M x N.
+//   plan : the last verified (converged) solution, and age the time since it was verified. The input applied
+//          is the plan on [age, age + dt] (the verified plan shifted by dt per failed step) until a solve
+//          verifies again.
+// The iterate is applied before the first verified solve and once the plan is used up (age + dt > T, after
+// T/dt failures in a row): nothing verified is left, and the iterate is the only input that still reacts to x0.
+// RAM: one extra R.
+template <class S, class R> struct MpcPlan {
+    R it, plan;
+    double age = -1.0;                               // < 0: no verified plan
+    bool keep(bool ok, double dt) {
+        LQOCP_PROF_SCOPE(M_KEEP);
+        if (ok) plan = it, age = 0.0;
+        else if (age >= 0.0) age += dt;
+        return ok;
+    }
+    bool cold(S& s) { age = -1.0; return keep(s.solve(it), 0.0); }   // starts afresh
+    bool warm(S& s, int max_its, double dt) { return keep(s.solve_warm(it, max_its, dt), dt); }
+    bool use_it(const S& s, double dt) const { return age < 0.0 || age + dt > s.horizon() * (1.0 + 1e-12); }   // apply it
+    // mean input over the next dt (what a zero-order hold applies)
+    bool mean_u(const S& s, double dt, double u[MAXM]) const {
+        LQOCP_PROF_SCOPE(M_MEANU);
+        return use_it(s, dt) ? s.mean_u(it, 0.0, dt, u) : s.mean_u(plan, age, age + dt, u);
+    }
+};
+
+}  // namespace lqocp
+
+#endif

@@ -5,7 +5,7 @@
 #if defined(PROG_TINY)
 #include "quad.h"
 #elif defined(PROG_OURS)
-#include "lqocp.hpp"
+#include "flatmpc/flatmpc.hpp"
 #include "qf_q0.h"
 #endif
 

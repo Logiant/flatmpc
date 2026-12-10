@@ -1,0 +1,175 @@
+// Setup shared by tier 1 (Solver, energy.cpp) and tier 3 (GSolver, general.cpp): templates on the scalar type
+// (float tier 1 / double tier 3), so each tier instantiates its own. Not part of the API.
+#ifndef LQOCP_SETUP_HPP
+#define LQOCP_SETUP_HPP
+
+#include "internal.hpp"
+
+#include <math.h>
+
+namespace lqocp {
+namespace pd {
+
+// TS of the scalar type T (a double GSolver in a float build keeps the double tolerances)
+template <class T> constexpr double ts_of() { return sizeof(T) == sizeof(real) ? (double)TS : 1.0; }
+
+// S = C^T C (C upper triangular, row stride MAXN): semidefinite Cholesky of the unit-diagonal Ss = D S D, D = diag(S)^-1/2
+// (pivots are scale-free; a zero pivot leaves a zero row and needs a zero column, else S is indefinite). false: not PSD
+template <class T>
+bool psd_factor(const double (*S)[MAXN], int n, T* C) {
+    for (int i = 0; i < MAXN * MAXN; ++i) C[i] = 0.0;
+    T D[MAXN];
+    for (int i = 0; i < n; ++i) {
+        for (int k = 0; k < n; ++k)          // a zero diagonal needs a zero row (else indefinite)
+            if (S[i][i] < 0.0 || (S[i][i] == 0.0 && S[i][k] != 0.0)) return false;
+        D[i] = S[i][i] > 0.0 ? 1.0 / sqrt((T)S[i][i]) : 0.0;
+    }
+    const T tol = 1e-14 * ts_of<T>();
+    for (int j = 0; j < n; ++j) {
+        T d = D[j] > 0.0 ? 1.0 : 0.0;
+        for (int k = 0; k < j; ++k) d -= C[k * MAXN + j] * C[k * MAXN + j];
+        if (d < -1e2 * tol) return false;
+        const bool zero = d <= tol;
+        if (!zero) C[j * MAXN + j] = sqrt(d);
+        for (int i = j + 1; i < n; ++i) {
+            T s = S[i][j] * D[i] * D[j];
+            for (int k = 0; k < j; ++k) s -= C[k * MAXN + i] * C[k * MAXN + j];
+            if (zero) {   // PSD: s^2 <= d * Ss_ii <= tol
+                if (s * s > tol) return false;
+            } else {
+                C[j * MAXN + i] = s / C[j * MAXN + j];
+            }
+        }
+    }
+    for (int j = 0; j < n; ++j)                  // undo the scaling: C = Cs D^-1 (columns)
+        for (int i = 0; i <= j; ++i) C[i * MAXN + j] = D[j] > 0.0 ? C[i * MAXN + j] / D[j] : 0.0;
+    return true;
+}
+// Box rows on vt (Mrow = M Lc^-T): rows[2r] = Mrow[r] <= hi_r, rows[2r+1] = -Mrow[r] <= -lo_r. Parallel rows
+// (duplicate, opposing, multiple: row r = a row q) make the active-row Gram singular: row r's bounds tighten
+// row q's, row r is dropped. rownorm2 = |rows|^2; R = 1 + the largest finite bound. nullptr if fine
+template <class T>
+const char* build_rows(const Problem& p, const T (*Mrow)[MAXM], T (*rows)[MAXM], T* rhs, bool* finite, T* rownorm2,
+                       T* R) {
+    const int m = p.m;
+    for (int r = 0; r < m; ++r) {
+        for (int j = 0; j < m; ++j) {
+            rows[2 * r][j] = Mrow[r][j];
+            rows[2 * r + 1][j] = -Mrow[r][j];
+        }
+        rhs[2 * r] = p.hi[r];
+        rhs[2 * r + 1] = -p.lo[r];
+        finite[2 * r] = p.has_bounds && isfinite(p.hi[r]);
+        finite[2 * r + 1] = p.has_bounds && isfinite(p.lo[r]);
+    }
+    for (int r = 1; r < m; ++r)
+        for (int q = 0; q < r && (finite[2 * r] || finite[2 * r + 1]); ++q) {
+            T dot = 0.0, n2 = 0.0, dev = 0.0, rm = 0.0;
+            for (int j = 0; j < m; ++j) { dot += Mrow[q][j] * Mrow[r][j]; n2 += Mrow[q][j] * Mrow[q][j]; }
+            if (!(n2 > 0.0)) continue;
+            const T a = dot / n2;
+            for (int j = 0; j < m; ++j) { dev = fmax(dev, fabs(Mrow[r][j] - a * Mrow[q][j])); rm = fmax(rm, fabs(Mrow[r][j])); }
+            if (!(dev <= 1e-12 * ts_of<T>() * rm) || a == 0.0) continue;
+            const T hi = finite[a > 0.0 ? 2 * r : 2 * r + 1] ? (a > 0.0 ? rhs[2 * r] : -rhs[2 * r + 1]) / a : HUGE_VAL;
+            const T lo = finite[a > 0.0 ? 2 * r + 1 : 2 * r] ? (a > 0.0 ? -rhs[2 * r + 1] : rhs[2 * r]) / a : -HUGE_VAL;
+            if (isfinite(hi) && (!finite[2 * q] || hi < rhs[2 * q])) { rhs[2 * q] = hi; finite[2 * q] = true; }
+            if (isfinite(lo) && (!finite[2 * q + 1] || -lo < rhs[2 * q + 1])) { rhs[2 * q + 1] = -lo; finite[2 * q + 1] = true; }
+            if (finite[2 * q] && finite[2 * q + 1] && rhs[2 * q] < -rhs[2 * q + 1]) return LQOCP_STR("bounds: lo > hi");
+            finite[2 * r] = finite[2 * r + 1] = false;
+        }
+    T mx = 0.0;
+    for (int k = 0; k < 2 * m; ++k) {
+        T s = 0.0;
+        for (int j = 0; j < m; ++j) s += rows[k][j] * rows[k][j];
+        rownorm2[k] = s;
+        if (finite[k]) mx = fmax(mx, fabs(rhs[k]));
+    }
+    *R = 1.0 + mx;
+    return nullptr;
+}
+
+// Vertices v = M^-1 u of the box {lo <= M v <= hi} on the merged rows: column k < 2^m of V (row stride 2^m + m;
+// the last m columns get M^-1). false: unbounded (a side disabled, or a row dropped as parallel: the box is open
+// along M's null direction), or M singular to rounding (kappa_inf(M) m EPS >= 1, LU's relative forward-error bound
+// reaches 1: the vertices are undetermined, counted as unbounded like an exactly singular M)
+template <class T>
+bool box_vertices(const Problem& p, const T* rhs, const bool* finite, T* V) {
+    const int m = p.m;
+    for (int k = 0; k < 2 * m; ++k)
+        if (!finite[k]) return false;
+    T A[MAXM * MAXM];
+    const int nv = 1 << m, ld = nv + m;
+    T mn = 0.0, mi = 0.0;
+    for (int r = 0; r < m; ++r) {
+        T s = 0.0;
+        for (int j = 0; j < m; ++j) {
+            A[r * MAXM + j] = p.M[r][j];
+            s += fabs(A[r * MAXM + j]);
+            V[r * ld + nv + j] = r == j ? 1.0 : 0.0;
+        }
+        mn = fmax(mn, s);
+        for (int k = 0; k < nv; ++k) V[r * ld + k] = (k >> r & 1) ? rhs[2 * r] : -rhs[2 * r + 1];
+    }
+    if (!lu_solve(A, m, MAXM, V, ld, ld)) return false;
+    for (int r = 0; r < m; ++r) {
+        T s = 0.0;
+        for (int j = 0; j < m; ++j) s += fabs(V[r * ld + nv + j]);
+        mi = fmax(mi, s);
+    }
+    return mn * mi * m * (sizeof(T) == sizeof(real) ? EPS : DBL_EPSILON) < 1.0;
+}
+
+// sig_i = max(sig_i, reach of state i under the box: umax_j T^e / e!, e = order - derivative index), V from box_vertices
+template <class T>
+void box_reach(const Problem& p, const T* V, T* sig) {
+    const int nv = 1 << p.m, ld = nv + p.m;
+    for (int j = 0, o = 0; j < p.m; o += p.orders[j++]) {
+        T um = 0.0;
+        for (int k = 0; k < nv; ++k) um = fmax(um, fabs(V[j * ld + k]));
+        for (int q = 0; q < p.orders[j]; ++q) {
+            const int e = p.orders[j] - q;
+            sig[o + q] = fmax(sig[o + q], um * ipow(p.T, e) / fact(e));
+        }
+    }
+}
+
+// Projection on the face of the active rows S (m inputs): P = I - A^T G^-1 A, q = A^T G^-1 b with G = A A^T;
+// X (row stride MAXM + 1) = G^-1 [A | b] for the multipliers, idx/na the active rows. zfull: P = 0 exactly when
+// every input is fixed (na == m). false (P = I, q = 0) on more than MAXM rows or a singular Gram
+template <class T>
+bool project(const T (*rows)[MAXM], const T* rhs, int m, uint16_t S, bool zfull, T P[MAXM][MAXM], T q[MAXM],
+             T* X, int* idx, int* nap) {
+    int na = 0;
+    *nap = 0;
+    for (int i = 0; i < m; ++i) {
+        q[i] = 0.0;
+        for (int j = 0; j < m; ++j) P[i][j] = (i == j) ? 1.0 : 0.0;
+    }
+    for (int k = 0; k < 2 * m; ++k)
+        if (S & (1u << k)) { if (na >= MAXM) return false; idx[na++] = k; }
+    if (na == 0) return true;
+    T G[MAXM * MAXM];
+    const int ldx = MAXM + 1;
+    for (int a = 0; a < na; ++a) {
+        for (int b = 0; b < na; ++b) {
+            T s = 0.0;
+            for (int j = 0; j < m; ++j) s += rows[idx[a]][j] * rows[idx[b]][j];
+            G[a * MAXM + b] = s;
+        }
+        for (int j = 0; j < m; ++j) X[a * ldx + j] = rows[idx[a]][j];
+        X[a * ldx + m] = rhs[idx[a]];
+    }
+    if (!lu_solve(G, na, MAXM, X, m + 1, ldx)) return false;
+    for (int i = 0; i < m; ++i)
+        for (int a = 0; a < na; ++a) {
+            const T ai = rows[idx[a]][i];
+            for (int j = 0; j < m; ++j) P[i][j] = (zfull && na == m) ? 0.0 : P[i][j] - ai * X[a * ldx + j];
+            q[i] += ai * X[a * ldx + m];
+        }
+    *nap = na;
+    return true;
+}
+}  // namespace pd
+}  // namespace lqocp
+
+#endif

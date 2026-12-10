@@ -1,4 +1,4 @@
-// Host CLI: lqocp_cli <A|B|TINY|problem_file> <out.csv> [newton|riccati]. May use the STL; the core does not.
+// Host CLI: flatmpc_cli <A|B|TINY|problem_file> <out.csv>. May use the STL; the core does not.
 #include <chrono>
 #include <fstream>
 #include <sstream>
@@ -9,8 +9,7 @@
 #include <string>
 
 #include "case_data.h"
-#include "lqocp.hpp"
-#include "lqocp_state.hpp"
+#include "flatmpc/flatmpc.hpp"
 
 static lqocp::Solver g_solver;   // static storage: no heap, no large stack frame
 static lqocp::Result g_result;
@@ -100,13 +99,8 @@ static bool read_problem_file(const char* path, lqocp::Problem& p) {
 }
 
 int main(int argc, char** argv) {
-    if (argc != 3 && argc != 4) {
-        std::fprintf(stderr, "usage: %s <A|B|TINY|problem_file> <out.csv> [newton|riccati]\n", argv[0]);
-        return 2;
-    }
-    std::string method = (argc == 4) ? argv[3] : "newton";
-    if (method != "newton" && method != "riccati") {
-        std::fprintf(stderr, "unknown method '%s' (newton|riccati)\n", method.c_str());
+    if (argc != 3) {
+        std::fprintf(stderr, "usage: %s <A|B|TINY|problem_file> <out.csv>\n", argv[0]);
         return 2;
     }
     const int n = 12, m = 4;
@@ -145,12 +139,6 @@ int main(int argc, char** argv) {
         return 3;
     }
     const bool general = g_solver.is_general();
-    // riccati: same as newton for the energy cost (as in Python); the Riccati-sweep general-cost
-    // solver exists only in Python (method="riccati")
-    if (method == "riccati" && general) {
-        std::fprintf(stderr, "method 'riccati' with a general cost is Python-only (use newton)\n");
-        return 3;
-    }
     bool ok;
     if (g_hasx) {   // tier 2: energy cost + thrust box + state box
         double slo[12], shi[12];
@@ -252,8 +240,8 @@ int main(int argc, char** argv) {
     if (conv && std::isfinite(cost)) std::printf("{\"cost\": %.17g, \"switch_times\": [", cost);
     else std::printf("{\"cost\": null, \"switch_times\": [");
     for (int i = 0; i < ns; ++i) std::printf("%s%.17g", i ? ", " : "", st[i]);
-    std::printf("], \"iterations\": %d, \"solve_time_us\": %.3f, \"converged\": %s, \"method\": \"%s\"",
-                its, us, conv ? "true" : "false", method.c_str());
+    std::printf("], \"iterations\": %d, \"solve_time_us\": %.3f, \"converged\": %s, \"method\": \"newton\"",
+                its, us, conv ? "true" : "false");
     if (!conv) {
         const char* why = general ? g_gresult.failure : g_result.failure;
         std::printf(", \"failure\": \"%s\"", why ? why : "not converged");

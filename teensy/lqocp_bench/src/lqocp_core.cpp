@@ -1,5 +1,7 @@
-// The solver core, compiled from develop/cpp (unused parts are dropped by --gc-sections).
+// The solver core, compiled from src/ as one translation unit (unused parts are dropped by --gc-sections).
 #if defined(BENCH_TINY) || defined(BENCH_ENERGY) || defined(BENCH_TIER2)
-#include "../../../develop/cpp/lqocp.cpp"
+#include "../../../src/common.cpp"
+#include "../../../src/energy.cpp"
+#include "../../../src/general.cpp"
 #endif
 
