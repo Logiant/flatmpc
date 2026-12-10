@@ -1223,7 +1223,9 @@ bool GSolver::gwalk(const uint16_t* seq, int N, const double* tau, int* ndeg) {
         }
         double sig = 0.0;
         int stall = 0;
-        if (zt != t0) zev = 0;                         // (an event at the junction keeps its rows)
+        // an event at the junction keeps its rows: the walk's event and the plan's junction are one when they agree to STOL T
+        // (as the corrector compares them); exact equality dropped rows zero by construction there (rounding read as a value)
+        if (fabs(zt - t0) > STOL * T) zev = 0;
         for (;;) {
             double rootk[2 * MAXM], s1 = HUGE_VAL;
             bool simplek[2 * MAXM];
