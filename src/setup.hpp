@@ -170,12 +170,14 @@ bool project(const T (*rows)[MAXM], const T* rhs, int m, uint16_t S, bool zfull,
     return true;
 }
 
-// R = Lc Lc^T (Cholesky of the symmetrised R, 0.5 (R_ij + R_ji)) and Lci = Lc^-1 (forward substitution), in the tier's
-// scalar type T (tiers 1 and 3: rows act on vt = Lc^T v, so the cost is |vt|^2). false: R not SPD (a pivot <= 0).
+// R = Lc Lc^T: Cholesky of the symmetrised R, 0.5 (R_ij + R_ji), in the tier's scalar type T (tiers 1 and 3: rows act
+// on vt = Lc^T v, so the cost is |vt|^2). false: R not SPD (a pivot <= 0). Each tier forms its own inverse factor
+// (tier 1 Lc^-1 by forward, tier 3 Lc^-T by back substitution): tier 3's accept set is sensitive to the last bits of
+// Lc^-T (TINY's R, cond ~2e6: one rounding flips about 4 % of random cases either way), so its arithmetic is kept.
 template <class T>
-bool r_factor(const Problem& p, int m, T (*Lc)[MAXM], T (*Lci)[MAXM]) {
+bool r_factor(const Problem& p, int m, T (*Lc)[MAXM]) {
     for (int i = 0; i < m; ++i)
-        for (int j = 0; j < m; ++j) { Lc[i][j] = 0.0; Lci[i][j] = (i == j) ? 1.0 : 0.0; }
+        for (int j = 0; j < m; ++j) Lc[i][j] = 0.0;
     for (int j = 0; j < m; ++j) {
         T d = p.R[j][j];
         for (int k = 0; k < j; ++k) d -= Lc[j][k] * Lc[j][k];
@@ -187,12 +189,6 @@ bool r_factor(const Problem& p, int m, T (*Lc)[MAXM], T (*Lci)[MAXM]) {
             Lc[i][j] = s / Lc[j][j];
         }
     }
-    for (int j = 0; j < m; ++j)
-        for (int i = 0; i < m; ++i) {
-            T s = (i == j) ? 1.0 : 0.0;
-            for (int k = 0; k < i; ++k) s -= Lc[i][k] * Lci[k][j];
-            Lci[i][j] = s / Lc[i][i];
-        }
     return true;
 }
 

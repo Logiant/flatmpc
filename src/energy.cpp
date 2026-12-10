@@ -40,9 +40,14 @@ bool Solver::setup_(const Problem& p) {
     if (rI_) {                                      // R = I: no factor (vt = v)
         for (int i = 0; i < m_; ++i)
             for (int j = 0; j < m_; ++j) { Lc_[i][j] = 0.0; Lci_[i][j] = (i == j) ? 1.0 : 0.0; }
-    } else if (!r_factor(p, m_, Lc_, Lci_)) {
-        sfail_ = FLATMPC_STR("R not SPD");
-        return false;
+    } else {
+        if (!r_factor(p, m_, Lc_)) { sfail_ = FLATMPC_STR("R not SPD"); return false; }
+        for (int j = 0; j < m_; ++j)                 // Lci = Lc^-1, column j by forward substitution
+            for (int i = 0; i < m_; ++i) {
+                real s = (i == j) ? 1.0 : 0.0;
+                for (int k = 0; k < i; ++k) s -= Lc_[i][k] * Lci_[k][j];
+                Lci_[i][j] = s / Lc_[i][i];
+            }
     }
     real Mrow[MAXM][MAXM];
     for (int r = 0; r < m_; ++r)
