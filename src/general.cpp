@@ -1048,7 +1048,7 @@ double GSolver::pbb(const RowFn& f, double a, double b, double thr, bool first, 
         lv = l;
     };
     auto val = [&](int l, double t) { if (l != lv) level(l); return horner(Pl, np - l, t); };
-    auto zero = [&](int l, double lo, double hi) { if (l != lv) level(l); return poly_zero(Pl, Pd, np - l, lo, hi, nullptr, true); };
+    auto zero = [&](int l, double lo, double hi) { if (l != lv) level(l); return poly_zero(Pl, Pd, np - l, lo, hi); };
     level(0);
     int nx = 0;                                        // roots of p^(l) in (a, b), sorted, l = np-2 .. 1
     for (int l = np - 2; l >= 1; --l) {
