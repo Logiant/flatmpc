@@ -4,6 +4,7 @@
 #define LQOCP_PD_HPP
 
 #include <float.h>
+#include <math.h>
 
 #include "../include/flatmpc/flatmpc.hpp"
 
@@ -57,22 +58,42 @@ struct Cross {
     bool simple[4];
 };
 void crossings(const real* red, int len, int k, real L, real tol, Cross& o);
-// Earliest event of a walk on [t, t + L] (tiers 1 and 2); see common.cpp.
-real first_event(const real (*phi)[4], const bool* has, int nrows, uint16_t zev, real t, real L, real T, real R,
-                 real* rootk, bool* simplek, bool* evk, uint16_t* imm);
 
-// Set S (bit 2r: row r at its upper bound, 2r+1: at its lower) is admissible: no row at both bounds, no infinite
-// bound active, at most m rows (tiers 1 to 3).
-inline bool valid_set(uint16_t S, int m, const bool* finite) {
-    int cnt = 0;
-    for (int r = 0; r < m; ++r) {
-        const bool up = S & (1u << (2 * r)), lo = S & (1u << (2 * r + 1));
-        if (up && lo) return false;
-        if (up && !finite[2 * r]) return false;
-        if (lo && !finite[2 * r + 1]) return false;
-        cnt += up || lo;
+// Set S (bit 2r: row r at its upper bound, 2r+1: at its lower) is admissible (tiers 1 to 3); see common.cpp.
+bool valid_set(uint16_t S, int m, const bool* finite);
+
+// Earliest event of a walk on [t, t + L] (tiers 1 and 2): rows key < nrows with has[key], polynomial phi[key] in time,
+// shifted to t. Rows of the last event (zev) are zero at t by construction: their constant term is set to 0, else a new
+// multiplier's root error, amplified by nearly dependent rows (B near T*), stalls the walk. Per row: evk, rootk (from
+// t), simplek; *imm: rows already beyond tolerance at t (not zero there). Returns the earliest root (HUGE_VAL: none).
+inline real first_event(const real (*phi)[4], const bool* has, int nrows, uint16_t zev, real t, real L, real T, real R,
+                 real* rootk, bool* simplek, bool* evk, uint16_t* imm) {
+    real s1 = HUGE_VAL;
+    *imm = 0;
+    for (int key = 0; key < nrows; ++key) {
+        evk[key] = false;
+        if (!has[key]) continue;
+        real b[4], red[4];
+        int k;
+        shift(phi[key], 4, t, b);
+        if ((zev >> key) & 1u) b[0] = 0.0;
+        const real tol = 1e-12 * TS * (pscale(b, 4, T) + R);   // as lex_ok: no stall on a tiny last arc
+        const int rl = strip(b, 4, L, tol, red, &k);
+        if (rl == 0) continue;
+        if (red[0] > 0) {                            // inconsistent at t+: degenerate event
+            evk[key] = true; rootk[key] = 0.0; simplek[key] = false;
+            s1 = 0.0;
+            if (!k) *imm |= (uint16_t)(1u << key);
+            continue;
+        }
+        Cross cr;
+        crossings(red, rl, k, L, tol, cr);
+        if (cr.n) {
+            evk[key] = true; rootk[key] = cr.root[0]; simplek[key] = cr.simple[0];
+            if (cr.root[0] < s1) s1 = cr.root[0];
+        }
     }
-    return cnt <= m;
+    return s1;
 }
 
 // Tail of the event walks (tiers 1-3; the row detection before it is each tier's own). The events q < nev
