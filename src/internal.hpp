@@ -57,6 +57,9 @@ struct Cross {
     bool simple[4];
 };
 void crossings(const real* red, int len, int k, real L, real tol, Cross& o);
+// Earliest event of a walk on [t, t + L] (tiers 1 and 2); see common.cpp.
+real first_event(const real (*phi)[4], const bool* has, int nrows, uint16_t zev, real t, real L, real T, real R,
+                 real* rootk, bool* simplek, bool* evk, uint16_t* imm);
 
 // Set S (bit 2r: row r at its upper bound, 2r+1: at its lower) is admissible: no row at both bounds, no infinite
 // bound active, at most m rows (tiers 1 to 3).

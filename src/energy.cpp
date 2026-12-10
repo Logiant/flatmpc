@@ -497,32 +497,8 @@ bool Solver::walk(const real* c, Eval& e) {
         row_polys(S, c, phi, has);
         real rootk[2 * MAXM];
         bool simplek[2 * MAXM], evk[2 * MAXM];
-        real s1 = HUGE_VAL;
-        uint16_t imm = 0;                            // rows already beyond tolerance at t: not zero there
-        for (int key = 0; key < 2 * m_; ++key) {
-            evk[key] = false;
-            if (!has[key]) continue;
-            real b[4], red[4];
-            int k;
-            shift(phi[key], 4, t, b);
-            // else a new multiplier's root error, amplified by nearly dependent rows (B near T*), stalls the walk
-            if ((zev >> key) & 1u) b[0] = 0.0;
-            const real tol = 1e-12 * TS * (pscale(b, 4, T) + R_);   // as lex_ok: no stall on a tiny last arc
-            const int rl = strip(b, 4, L, tol, red, &k);
-            if (rl == 0) continue;
-            if (red[0] > 0) {                            // inconsistent at t+: degenerate event
-                evk[key] = true; rootk[key] = 0.0; simplek[key] = false;
-                s1 = 0.0;
-                if (!k) imm |= (uint16_t)(1u << key);
-                continue;
-            }
-            Cross cr;
-            crossings(red, rl, k, L, tol, cr);
-            if (cr.n) {
-                evk[key] = true; rootk[key] = cr.root[0]; simplek[key] = cr.simple[0];
-                if (cr.root[0] < s1) s1 = cr.root[0];
-            }
-        }
+        uint16_t imm;                                // rows already beyond tolerance at t: not zero there
+        const real s1 = first_event(phi, has, 2 * m_, zev, t, L, T, R_, rootk, simplek, evk, &imm);
         if (s1 == (real)HUGE_VAL || t + s1 >= T * (1 - 1e-14 * TS)) break;
         t += s1;
         if (!walk_next(

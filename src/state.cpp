@@ -404,27 +404,10 @@ bool StateSolver::walk(const double* c, const double* y, Ev& e) const {
         for (;;) {
             const double L = tb - t;
             if (!kkt(S, Wc, nullptr, Vv, phi, has, sig)) return false;
-            double rootk[2 * MAXM], s1 = HUGE_VAL;
+            double rootk[2 * MAXM];
             bool simplek[2 * MAXM], evk[2 * MAXM];
-            uint16_t imm = 0;                            // rows already beyond tolerance at t: not zero there
-            for (int key = 0; key < 2 * B.m_; ++key) {
-                evk[key] = false;
-                if (!has[key]) continue;
-                double b[4], red[4];
-                int kk;
-                shift(phi[key], 4, t, b);
-                if ((zev >> key) & 1u) b[0] = 0.0;      // else a new multiplier's root error (amplified by nearly dependent rows) stalls
-                const double tol = 1e-12 * (pscale(b, 4, T) + B.R_);   // as the tier-1 walk
-                const int rl = strip(b, 4, L, tol, red, &kk);
-                if (rl == 0) continue;
-                if (red[0] > 0) { evk[key] = true; rootk[key] = 0.0; simplek[key] = false; s1 = 0.0; if (!kk) imm |= (uint16_t)(1u << key); continue; }
-                Cross cr;
-                crossings(red, rl, kk, L, tol, cr);
-                if (cr.n) {
-                    evk[key] = true; rootk[key] = cr.root[0]; simplek[key] = cr.simple[0];
-                    if (cr.root[0] < s1) s1 = cr.root[0];
-                }
-            }
+            uint16_t imm;                                // rows already beyond tolerance at t: not zero there
+            const double s1 = first_event(phi, has, 2 * B.m_, zev, t, L, T, B.R_, rootk, simplek, evk, &imm);
             if (s1 == HUGE_VAL || t + s1 >= tb - 1e-14 * T) break;
             t += s1;
             if (!walk_next(
