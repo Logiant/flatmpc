@@ -218,18 +218,6 @@ int roots_le2(const real* d0, int len, real* out) {
     return 2;
 }
 
-real bisect(const real* r, int len, real a, real b) {
-    real fa = pval(r, len, a);
-    for (int it = 0; it < 200; ++it) {
-        const real mid = 0.5 * (a + b);
-        if (mid <= a || mid >= b) break;
-        const real fm = pval(r, len, mid);
-        if (((fm > 0) == (fa > 0)) && fm != 0.0) { a = mid; fa = fm; }
-        else b = mid;
-    }
-    return 0.5 * (a + b);
-}
-
 // Sign changes of phi(s) = s^k red(s) on (0, L] (tangential touches are not events).
 void crossings(const real* red, int len, int k, real L, real tol, Cross& o) {
     o.n = 0;
@@ -257,7 +245,7 @@ void crossings(const real* red, int len, int k, real L, real tol, Cross& o) {
         const real sg = v > 0 ? 1.0 : -1.0;
         if (sg != sig) {
             if (vals[i - 1] * v <= 0) {
-                o.root[o.n] = bisect(red, len, pts[i - 1], x);
+                o.root[o.n] = poly_zero(red, d, len, pts[i - 1], x);   // monotone between critical points
                 o.simple[o.n] = (nz == 0);
             } else {
                 o.root[o.n] = pts[zeros[nz - 1]];          // odd root at a flat point

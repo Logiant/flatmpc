@@ -126,27 +126,6 @@ __attribute__((noinline)) void dot(const double* c, const double* v, int w, doub
     if (w == 2) *A1 -= c[0] * v[1] - c[1] * v[0];
 }
 
-// polynomial sum_k P[k] t^k of np terms; root of it on [lo, hi] where it is monotone (safeguarded
-// Newton; D: its derivative's coefficients)
-__attribute__((noinline)) double horner(const double* P, int np, double t) {
-    double s = 0.0;
-    for (int k = np - 1; k >= 0; --k) s = s * t + P[k];
-    return s;
-}
-__attribute__((noinline)) double pzero(const double* P, const double* D, int np, double lo, double hi) {
-    const double flo = horner(P, np, lo);
-    double t = 0.5 * (lo + hi);
-    for (int it = 0; it < 200; ++it) {
-        const double ft = horner(P, np, t), dt = horner(D, np - 1, t);
-        if ((ft > 0) == (flo > 0)) lo = t; else hi = t;
-        double tn = (dt != 0.0) ? t - ft / dt : 0.5 * (lo + hi);
-        if (!(tn > lo && tn < hi)) tn = 0.5 * (lo + hi);
-        if (tn == t || !(hi > lo)) break;
-        t = tn;
-    }
-    return t;
-}
-
 // Householder reflection H with H x = alpha e_p for the column x = R[.][col] over the rows
 // R[0..nr-1] (eliminates that unknown; row p is its pivot). Column col is then replaced by eta,
 // the coefficients of the unknown that takes its place, and H is applied to columns [0, c1)
@@ -1069,7 +1048,7 @@ double GSolver::pbb(const RowFn& f, double a, double b, double thr, bool first, 
         lv = l;
     };
     auto val = [&](int l, double t) { if (l != lv) level(l); return horner(Pl, np - l, t); };
-    auto zero = [&](int l, double lo, double hi) { if (l != lv) level(l); return pzero(Pl, Pd, np - l, lo, hi); };
+    auto zero = [&](int l, double lo, double hi) { if (l != lv) level(l); return poly_zero(Pl, Pd, np - l, lo, hi); };
     level(0);
     int nx = 0;                                        // roots of p^(l) in (a, b), sorted, l = np-2 .. 1
     for (int l = np - 2; l >= 1; --l) {

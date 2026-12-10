@@ -52,7 +52,7 @@ const int ZC = 2 * MAXSA;            // columns of Z_: one per free junction tim
 static_assert(MAXARC_E <= 32, "check: dependent pieces are a 32-bit mask");
 
 // real roots of a polynomial (len <= 8) in (0, L), ascending: monotone pieces between the roots of
-// the derivative (recursively), one bisection per sign change
+// the derivative (recursively), one safeguarded Newton (poly_zero) per sign change
 int proots(const double* a, int len, double L, double* out) {
     while (len > 1 && a[len - 1] == 0.0) --len;
     if (len <= 1) return 0;
@@ -65,7 +65,7 @@ int proots(const double* a, int len, double L, double* out) {
     int nr = 0;
     for (int i = 0; i + 1 < np; ++i) {
         const double fa = pval(a, len, pts[i]), fb = pval(a, len, pts[i + 1]);
-        if ((fa < 0 && fb > 0) || (fa > 0 && fb < 0)) out[nr++] = bisect(a, len, pts[i], pts[i + 1]);
+        if ((fa < 0 && fb > 0) || (fa > 0 && fb < 0)) out[nr++] = poly_zero(a, d, len, pts[i], pts[i + 1]);
         else if (fb == 0.0 && i + 2 < np) out[nr++] = pts[i + 1];
     }
     return nr;
@@ -872,6 +872,8 @@ double StateSolver::scan(const double* c, const double* y, int j, int side, doub
         fp[0] = side * (top - b);
         for (int p = 0; p < 4; ++p) fp[p + 1] = side * av[p] / (p + 1);
         const double topn = side * pval(fp, 5, L) + b;   // top(t1)
+        double dfp[4];                                // fp' (monotone between the crossings of av)
+        for (int p = 0; p < 4; ++p) dfp[p] = (p + 1) * fp[p + 1];
         if (e.S[a] & (1u << (8 + j))) { top = topn; continue; }   // pinned: on the bound
         int np = 0, k;
         pts[np++] = 0.0;
@@ -888,7 +890,7 @@ double StateSolver::scan(const double* c, const double* y, int j, int side, doub
             const double f = pval(fp, 5, pts[i]);
             if (f > worst) { worst = f; *twout = t0 + pts[i]; }
             if (i > 0 && (fprev > 0) != (f > 0)) {           // monotone piece: one crossing
-                const double x = t0 + bisect(fp, 5, pts[i - 1], pts[i]);
+                const double x = t0 + poly_zero(fp, dfp, 5, pts[i - 1], pts[i]);
                 if (f > 0 && x <= tw) *ta = x;
                 if (f <= 0 && pend && x >= tw) { *tb = x; pend = false; }
             }
