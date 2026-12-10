@@ -1,5 +1,5 @@
 """Tables (markdown), CSVs and a plot from host/build/all.csv and host/build/heap.txt.
-Usage: summarise.py <outdir> <provenance line>   (system python3 -I: numpy + matplotlib, no pandas)
+Usage: summarise_mpc.py <outdir> <provenance line>   (system python3 -I: numpy + matplotlib, no pandas)
 all.csv: `examples/host/mpc/build/mpc_bench > examples/host/mpc/build/all.csv` (from the repo root);
 heap.txt: TinyMPC's host heap tally per knot count, one line each with `N=<n>`, `peak <b> B requested`, `chunks ~<b>` and
 `above setup <b>` (a knot-count variant of examples/host/tinysize/heap_count.cpp; the variant is not in the repository)."""

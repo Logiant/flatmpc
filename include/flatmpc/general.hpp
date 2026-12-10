@@ -12,7 +12,7 @@ namespace flatmpc {
 //   FLATMPC_NA  max arcs; FLATMPC_NCK stored forward relations (fewer -> recomputed, O(N^2) time);
 //   FLATMPC_NB  junction-sensitivity columns per sweep (fewer -> more sweeps).
 // The per-active-set bases come from a BasisFn: a table made offline by gen_basis_table (embedded;
-// in flash with FLATMPC_FLASH=PROGMEM, else in RAM) or BasisBuilder (flatmpc_basis.cpp, on demand; host).
+// in flash with FLATMPC_FLASH=PROGMEM, else in RAM) or BasisBuilder (general_basis.cpp, on demand; host).
 // =====================================================================================
 #ifndef FLATMPC_NA
 #define FLATMPC_NA 48

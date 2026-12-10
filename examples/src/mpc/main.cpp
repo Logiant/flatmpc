@@ -3,7 +3,7 @@
 // The same file builds on x86 (host/Makefile) and on the Teensy 4.1 (platformio.ini; envs ours, tiny, both).
 // Output: CSV lines (header lines start with '#'); summarise with examples/scripts/summarise_mpc.py.
 //
-// Problem (gen_data.py): Q = 0, R = 4I on the thrusts, |u| <= 0.5, T = 0.45, Qf(N) = dt (DARE(Ad, Bd, rho I, R + rho I) - rho I),
+// Problem (gen/gen_mpc_data.py): Q = 0, R = 4I on the thrusts, |u| <= 0.5, T = 0.45, Qf(N) = dt (DARE(Ad, Bd, rho I, R + rho I) - rho I),
 // tier 2 adds |x_phys| <= 5 on all 12 states. Control period 0.05 s, 100 steps.
 // Applied input: ours, the mean of its last verified plan over the period (ZOH; flatmpc::MpcPlan: warm starts shifted
 // by dt from the newest iterate, a failed step applies the verified plan shifted by its age); TinyMPC, its plan's held inputs over the period

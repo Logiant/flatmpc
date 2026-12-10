@@ -59,7 +59,7 @@ public:
     // dt: time the horizon moved since r was computed (r converged or not). Arcs move left by dt (an arc that
     // now starts at or before 0 starts at 0 if x0 is on its bound, else it is dropped; one that ended is
     // dropped); the dual polynomial is Taylor-shifted exactly (as Solver::solve_warm; the Deltas move with
-    // their entries). Update x0 with set_x0 first. MPC policy: see MpcPlan (flatmpc.hpp).
+    // their entries). Update x0 with set_x0 first. MPC policy: see MpcPlan (core.hpp).
     bool solve_warm(StateResult& r, int max_its, double dt);
     bool solve_warm(StateResult&, double, double) = delete;   // a swapped (r, dt, max_its) call: a compile error
     bool set_x0(const double* x0) { return base_.set_x0(x0); }
@@ -107,7 +107,7 @@ private:
     bool cut_ = false;               // run: cut an arc where eta < 0 (fallback after a stalled continuation)
     mutable bool jump_ = false;      // check: lpsign takes every arc (a stalled junction Newton: jump junction?)
 
-    struct Hom;                      // continuation client (flatmpc_cont.hpp)
+    struct Hom;                      // continuation client (continuation() in state.cpp)
     bool run(StateResult& r);
     bool homotopy(StateResult& r);
     bool cold(StateResult& r);

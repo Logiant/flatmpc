@@ -35,7 +35,7 @@ void reset() {
 }  // namespace prof
 #endif
 
-namespace pd {   // polynomial/linear-algebra helpers (flatmpc_pd.hpp)
+namespace pd {   // polynomial/linear-algebra helpers (internal.hpp)
 
 const real GL_X[4] = {-0.86113631159405257522, -0.33998104358485626480,
                         0.33998104358485626480, 0.86113631159405257522};

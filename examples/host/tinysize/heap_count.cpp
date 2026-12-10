@@ -1,6 +1,6 @@
 // Host-side heap tally (requested bytes per block) for the same quad_setup()/tiny_solve() as the Teensy sketch; the
 // board's sbrk high-water is measured by the tinympc_* envs.
-// Built with EIGEN_MALLOC_ALREADY_ALIGNED=0 so Eigen requests malloc(n + 16) exactly as on Teensy (see RESULTS.md).
+// Built with EIGEN_MALLOC_ALREADY_ALIGNED=0 so Eigen requests malloc(n + 16) exactly as on Teensy (see examples/README.md).
 #include <cstdio>
 #include <cstdlib>
 #include <new>

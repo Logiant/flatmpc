@@ -1,4 +1,4 @@
-// Quadrotor hover problem (problem/quad_problem.py, TinyMPC 20 Hz params): nx=12 nu=4 N=10 rho=5.
+// Quadrotor hover problem (examples/gen/quad_problem.py, TinyMPC 20 Hz params): nx=12 nu=4 N=10 rho=5.
 #pragma once
 #include "tiny_api.hpp"
 static const int NX = 12, NU = 4, NH = 10;

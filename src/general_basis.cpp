@@ -5,6 +5,9 @@
 // J-structured (jstruct) so that W^-1 = Om^-1 W^T J needs no stored inverse (dense fallback otherwise).
 #include "internal.hpp"
 
+// Host/offline helper: needs the C++ standard library (std::complex). Compiled out where it is missing (AVR), so the
+// solver tiers still build there; BasisBuilder is then unavailable (use a basis table, see gen_basis_table.cpp).
+#if !defined(__has_include) || __has_include(<complex>)
 #include <algorithm>
 #include <complex>
 #include <math.h>
@@ -810,3 +813,5 @@ bool BasisBuilder::build(uint16_t S, int slot) {
 }
 
 }  // namespace flatmpc
+
+#endif  // <complex> available

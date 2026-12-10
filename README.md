@@ -132,7 +132,7 @@ You need a C++14 compiler and `make`. The Teensy steps also need [PlatformIO](ht
 ```sh
 make                                        # bin/libflatmpc_{energy,state,general}.a and bin/flatmpc_cli
 bin/flatmpc_cli TINY out.csv                # built-in cases: A, B, TINY
-bin/flatmpc_cli my_problem.txt out.csv      # your own problem
+bin/flatmpc_cli examples/problems/tiny_q0_box.txt out.csv   # a problem file (tier 2); edit it for your own
 ```
 Without `make`, the same with `g++` (link only the tiers you use; tier 2 also needs tier 1):
 ```sh
@@ -151,7 +151,8 @@ The CLI prints one JSON line: cost, switch times, iterations, solve time, conver
 - optionally the cost block (Q, R, Qf);
 - optionally a physical state box, which selects tier 2.
 
-The exact layout is at the top of `cli/flatmpc_cli.cpp`.
+The exact layout is at the top of `cli/flatmpc_cli.cpp`; `examples/problems/` has commented examples (`tiny.txt` is the
+built-in TINY, `tiny_q0_box.txt` adds a state box).
 
 **2. Run the benchmark on a Teensy 4.1**
 ```sh

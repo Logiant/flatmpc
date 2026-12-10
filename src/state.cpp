@@ -1619,7 +1619,7 @@ __attribute__((noinline)) void StateSolver::stalled(StateResult& r, double s) { 
     r.failure = why_;
 }
 
-// Continuation client (flatmpc_cont.hpp) for the bound homotopy: s = 0 is the arc-free (tier-1)
+// Continuation client (continuation() above) for the bound homotopy: s = 0 is the arc-free (tier-1)
 // solution in r.y, each violated bound starts at that plan's peak (start), b(s) = s target + (1 - s) peak.
 // correct = the junction solver (run: Newton corrector, arc insertion at new violations = births, collapse /
 // wrong sign = deaths) at b(s1); predict = the exact IFT tangent.
