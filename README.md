@@ -86,7 +86,7 @@ no state bounds.
 | TinyMPC 0.0.8, float | 188 ms | 1.10 ms | 21 ms | 5.8 kB | 28.4 kB | 34.2 kB | 87.8 kB |
 
 RAM, measured on the board (all RAM tables here, kB = 1000 B): static = RAM1 + RAM2 variables minus those of the empty
-bench (`lqocp_bench` env `baseline`); dynamic = painted peak stack of the whole run + solver heap (sbrk high-water; ours
+bench (env `ours_baseline`); dynamic = painted peak stack of the whole run + solver heap (sbrk high-water; ours
 allocates none, so the bench's 3,968 B printf heap is left out; TinyMPC reaches its full heap in its first setup + solve).
 Code = FLASH code minus that of the empty bench.
 
@@ -100,7 +100,7 @@ holds it at every instant), warm median 0.36 ms (TinyMPC 2.53 ms). MPC needs a w
 RAM static + dynamic = total (method as tier 1): ours 14,624 + 6,936 = 21,560 B, TinyMPC 6,816 + 49,992 = 56,808 B.
 
 ## Tier 3 on a Teensy 4.1 (TINY: TinyMPC's hover problem with its Q, 100-step MPC closed loop)
-Ours solves the continuous problem; TinyMPC (`tinympc_bench` env `double_nox`) solves its 10-knot discretization of it.
+Ours solves the continuous problem; TinyMPC (env `tinympc_double_nox`) solves its 10-knot discretization of it.
 
 | | Cold solve | Warm median | RAM static | RAM dynamic | RAM total |
 |---|---|---|---|---|---|
@@ -120,13 +120,11 @@ random draws and 153 of 640 adversarial draws were accepted; the others were rep
 ## Layout
 | Folder | Contents |
 |---|---|
-| `problem/` | Shared problem data (Crazyflie hover model from TinyMPC) and the interface spec |
 | `include/flatmpc/` | Public headers: `flatmpc.hpp` (all tiers), `energy.hpp` (tier 1), `state.hpp` (tier 2), `general.hpp` (tier 3) |
 | `src/` | Solver sources (C++14, no heap, no exceptions, fixed-size arrays): one file per tier plus `common.cpp` |
 | `cli/` | Host command-line solver |
-| `examples/gen/` | Generators for the board benches' data |
-| `compare/` | Host benchmark against TinyMPC and OSQP on the same problem |
-| `teensy/` | PlatformIO projects: `lqocp_bench` (ours; envs `energy`, `energy_float`, `tier2`, `tiny_*`), `tinympc_bench` (TinyMPC; matched envs `double_q0_nox`, `float_q0_nox` for tier 1, `double_nox`, `float_nox` for tier 3), `mpc_bench` (ideal-model closed loop and TinyMPC knot sweep), `size_xmcu` (size-only builds for Cortex-M0+/M4F), `tinympc_size` |
+| `examples/` | The paper's board suite (one PlatformIO project): envs `ours_*` (ours; `ours_energy`, `ours_energy_float`, `ours_tier2`, `ours_tiny_*`), `tinympc_*` (TinyMPC 0.0.8; matched envs `tinympc_double_q0_nox`, `tinympc_float_q0_nox` for tier 1, `tinympc_double_nox`, `tinympc_float_nox` for tier 3), `mpc_*` (ideal-model closed loop and TinyMPC knot sweep), `tinympc_size_*`; `gen/` data generators, `host/` x86 builds of the benches |
+| `teensy/size_xmcu` | Size-only builds for Cortex-M0+/M4F |
 
 ## How to run
 You need a C++14 compiler and `make`. The Teensy steps also need [PlatformIO](https://platformio.org/install/cli) and a Teensy 4.1 on USB.
@@ -152,25 +150,23 @@ The CLI prints one JSON line: cost, switch times, iterations, solve time, conver
 - optionally the cost block (Q, R, Qf);
 - optionally a physical state box, which selects tier 2.
 
-The exact layout is at the top of `cli/flatmpc_cli.cpp` and in `problem/spec.md`.
+The exact layout is at the top of `cli/flatmpc_cli.cpp`.
 
 **2. Run the benchmark on a Teensy 4.1**
 ```sh
-cd teensy/lqocp_bench
-pio run -e energy -t upload      # tier 1 (also: energy_float, tier2, tiny_speed, tiny_double, tiny_fast, tiny_lowram)
-pio device monitor -b 115200     # prints cold-solve and 100-step MPC loop timings
+cd examples
+pio run -e ours_energy -t upload   # tier 1 (also: ours_energy_float, ours_tier2, ours_tiny_speed, ours_tiny_double, ...)
+pio device monitor -b 115200       # prints cold-solve and 100-step MPC loop timings
+python3 run_suite.py               # or: every paper env in turn, then the table (needs pyserial)
 ```
-For the matching TinyMPC numbers, do the same in `teensy/tinympc_bench` with env `double_q0_nox` or `float_q0_nox`
-(tier 1) or `double_nox` (tier 3). `teensy/lqocp_bench/platformio.ini` lists every env and its memory layout.
-
-**3. Host comparison (optional)**
-- `compare/run_compare.sh`: host benchmark against TinyMPC and OSQP. It creates its own `.venv`; see `compare/README.md`.
+For the matching TinyMPC numbers use env `tinympc_double_q0_nox` or `tinympc_float_q0_nox` (tier 1) or
+`tinympc_double_nox` (tier 3). TinyMPC is fetched from its git repository at build time and patched for the board
+(`examples/patches/`). `examples/platformio.ini` lists every env and its memory layout.
 
 ## Citation
 Please cite this work if you use it. GitHub's "Cite this repository" button uses `CITATION.cff`.
 
 ## License
 This repository is licensed under [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/) (see `LICENSE`).
-Vendored third-party code, such as TinyMPC in the Teensy bench `lib/` folders, keeps its own license. TinyMPC 0.0.8
-with its bundled Eigen is not included otherwise: the host comparison and the TinyMPC Teensy builds expect it in
-`compare/third_party/TinyMPC-0.0.8/` (see `compare/README.md`).
+TinyMPC 0.0.8 and its bundled Eigen are not included: the board suite fetches them from TinyMPC's repository and
+patches them at build time; they keep their own licenses.

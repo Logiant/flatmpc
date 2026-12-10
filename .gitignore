@@ -24,3 +24,4 @@ validate/results/*.out
 validate/results/
 validate/results_make.log
 bin/
+examples/logs/

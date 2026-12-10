@@ -1,0 +1,219 @@
+--- a/src/tinympc/admm.cpp
++++ b/src/tinympc/admm.cpp
+@@ -1,4 +1,4 @@
+-#include <iostream>
++#include "tiny_io.h"
+ 
+ #include "admm.hpp"
+ #include "rho_benchmark.hpp"    
+@@ -368,7 +368,7 @@
+             solver->solution->x = solver->work->vnew;
+             solver->solution->u = solver->work->znew;
+ 
+-            std::cout << "Solver converged in " << solver->work->iter << " iterations" << std::endl;
++            TINY_OUT << "Solver converged in " << solver->work->iter << " iterations" << TINY_ENDL;
+ 
+             return 0;
+         }
+--- a/src/tinympc/rho_benchmark.cpp
++++ b/src/tinympc/rho_benchmark.cpp
+@@ -1,7 +1,7 @@
+ #include "rho_benchmark.hpp"
+ #include <cmath>
+ #include <algorithm>
+-#include <iostream>
++#include "tiny_io.h"
+ #ifdef ARDUINO
+ #include <Arduino.h>
+ #else
+--- a/src/tinympc/tiny_api.cpp
++++ b/src/tinympc/tiny_api.cpp
+@@ -1,7 +1,7 @@
+ #include "tiny_api.hpp"
+ #include "tiny_api_constants.hpp"
+ 
+-#include <iostream>
++#include "tiny_io.h"
+ 
+ #ifdef __cplusplus
+ extern "C" {
+@@ -12,7 +12,7 @@
+ 
+ static int check_dimension(std::string matrix_name, std::string rows_or_columns, int actual, int expected) {
+     if (actual != expected) {
+-        std::cout << matrix_name << " has " << actual << " " << rows_or_columns << ". Expected " << expected << "." << std::endl;
++        TINY_OUT << matrix_name << " has " << actual << " " << rows_or_columns << ". Expected " << expected << "." << TINY_ENDL;
+         return 1;
+     }
+     return 0;
+@@ -140,7 +140,7 @@
+                     tinyMatrix x_min, tinyMatrix x_max,
+                     tinyMatrix u_min, tinyMatrix u_max) {
+     if (!solver) {
+-        std::cout << "Error in tiny_set_bound_constraints: solver is nullptr" << std::endl;
++        TINY_OUT << "Error in tiny_set_bound_constraints: solver is nullptr" << TINY_ENDL;
+         return 1;
+     }
+ 
+@@ -167,7 +167,7 @@
+                               VectorXi Acx, VectorXi qcx, tinyVector cx,
+                               VectorXi Acu, VectorXi qcu, tinyVector cu) {
+     if (!solver) {
+-        std::cout << "Error in tiny_set_cone_constraints: solver is nullptr" << std::endl;
++        TINY_OUT << "Error in tiny_set_cone_constraints: solver is nullptr" << TINY_ENDL;
+         return 1;
+     }
+ 
+@@ -201,7 +201,7 @@
+                                tinyMatrix Alin_x, tinyVector blin_x,
+                                tinyMatrix Alin_u, tinyVector blin_u) {
+     if (!solver) {
+-        std::cout << "Error in tiny_set_linear_constraints: solver is nullptr" << std::endl;
++        TINY_OUT << "Error in tiny_set_linear_constraints: solver is nullptr" << TINY_ENDL;
+         return 1;
+     }
+ 
+@@ -246,7 +246,7 @@
+                                   int nx, int nu, tinytype rho, int verbose) {
+ 
+     if (!cache) {
+-        std::cout << "Error in tiny_precompute_and_set_cache: cache is nullptr" << std::endl;
++        TINY_OUT << "Error in tiny_precompute_and_set_cache: cache is nullptr" << TINY_ENDL;
+         return 1;
+     }
+ 
+@@ -256,11 +256,11 @@
+ 
+     // Printing
+     if (verbose) {
+-        std::cout << "A = " << Adyn.format(TinyApiFmt) << std::endl;
+-        std::cout << "B = " << Bdyn.format(TinyApiFmt) << std::endl;
+-        std::cout << "Q = " << Q1.format(TinyApiFmt) << std::endl;
+-        std::cout << "R = " << R1.format(TinyApiFmt) << std::endl;
+-        std::cout << "rho = " << rho << std::endl;
++        TINY_OUT << "A = " << Adyn.format(TinyApiFmt) << TINY_ENDL;
++        TINY_OUT << "B = " << Bdyn.format(TinyApiFmt) << TINY_ENDL;
++        TINY_OUT << "Q = " << Q1.format(TinyApiFmt) << TINY_ENDL;
++        TINY_OUT << "R = " << R1.format(TinyApiFmt) << TINY_ENDL;
++        TINY_OUT << "rho = " << rho << TINY_ENDL;
+     }
+ 
+     // Riccati recursion to get Kinf, Pinf
+@@ -277,7 +277,7 @@
+         if ((Kinf - Ktp1).cwiseAbs().maxCoeff() < 1e-5)
+         {
+             if (verbose) {
+-                std::cout << "Kinf converged after " << i + 1 << " iterations" << std::endl;
++                TINY_OUT << "Kinf converged after " << i + 1 << " iterations" << TINY_ENDL;
+             }
+             break;
+         }
+@@ -294,14 +294,14 @@
+     tinyVector BPf = Bdyn.transpose()*Pinf*fdyn;
+ 
+     if (verbose) {
+-        std::cout << "Kinf = " << Kinf.format(TinyApiFmt) << std::endl;
+-        std::cout << "Pinf = " << Pinf.format(TinyApiFmt) << std::endl;
+-        std::cout << "Quu_inv = " << Quu_inv.format(TinyApiFmt) << std::endl;
+-        std::cout << "AmBKt = " << AmBKt.format(TinyApiFmt) << std::endl;
+-        std::cout << "APf = " << APf.format(TinyApiFmt) << std::endl;
+-        std::cout << "BPf = " << BPf.format(TinyApiFmt) << std::endl;
++        TINY_OUT << "Kinf = " << Kinf.format(TinyApiFmt) << TINY_ENDL;
++        TINY_OUT << "Pinf = " << Pinf.format(TinyApiFmt) << TINY_ENDL;
++        TINY_OUT << "Quu_inv = " << Quu_inv.format(TinyApiFmt) << TINY_ENDL;
++        TINY_OUT << "AmBKt = " << AmBKt.format(TinyApiFmt) << TINY_ENDL;
++        TINY_OUT << "APf = " << APf.format(TinyApiFmt) << TINY_ENDL;
++        TINY_OUT << "BPf = " << BPf.format(TinyApiFmt) << TINY_ENDL;
+ 
+-        std::cout << "\nPrecomputation finished!\n" << std::endl;
++        TINY_OUT << "\nPrecomputation finished!\n" << TINY_ENDL;
+     }
+ 
+     cache->rho = rho;
+@@ -328,7 +328,7 @@
+                     int en_state_soc, int en_input_soc,
+                     int en_state_linear, int en_input_linear) {
+     if (!settings) {
+-        std::cout << "Error in tiny_update_settings: settings is nullptr" << std::endl;
++        TINY_OUT << "Error in tiny_update_settings: settings is nullptr" << TINY_ENDL;
+         return 1;
+     }
+     settings->abs_pri_tol = abs_pri_tol;
+@@ -346,7 +346,7 @@
+ 
+ int tiny_set_default_settings(TinySettings* settings) {
+     if (!settings) {
+-        std::cout << "Error in tiny_set_default_settings: settings is nullptr" << std::endl;
++        TINY_OUT << "Error in tiny_set_default_settings: settings is nullptr" << TINY_ENDL;
+         return 1;
+     }
+     settings->abs_pri_tol = TINY_DEFAULT_ABS_PRI_TOL;
+@@ -374,7 +374,7 @@
+ 
+ int tiny_set_x0(TinySolver* solver, tinyVector x0) {
+     if (!solver) {
+-        std::cout << "Error in tiny_set_x0: solver is nullptr" << std::endl;
++        TINY_OUT << "Error in tiny_set_x0: solver is nullptr" << TINY_ENDL;
+         return 1;
+     }
+     if (x0.rows() != solver->work->nx) {
+@@ -386,7 +386,7 @@
+ 
+ int tiny_set_x_ref(TinySolver* solver, tinyMatrix x_ref) {
+     if (!solver) {
+-        std::cout << "Error in tiny_set_x_ref: solver is nullptr" << std::endl;
++        TINY_OUT << "Error in tiny_set_x_ref: solver is nullptr" << TINY_ENDL;
+         return 1;
+     }
+     int status = 0;
+@@ -398,7 +398,7 @@
+ 
+ int tiny_set_u_ref(TinySolver* solver, tinyMatrix u_ref) {
+     if (!solver) {
+-        std::cout << "Error in tiny_set_u_ref: solver is nullptr" << std::endl;
++        TINY_OUT << "Error in tiny_set_u_ref: solver is nullptr" << TINY_ENDL;
+         return 1;
+     }
+     int status = 0;
+--- a/src/tinympc/tiny_api.hpp
++++ b/src/tinympc/tiny_api.hpp
+@@ -1,6 +1,6 @@
+ #pragma once
+ 
+-#include <iostream>
++#include "tiny_io.h"
+ #include "admm.hpp"
+ 
+ #ifdef __cplusplus
+--- a/src/tinympc/types.hpp
++++ b/src/tinympc/types.hpp
+@@ -12,7 +12,11 @@
+ extern "C" {
+ #endif
+ 
+-typedef double tinytype;  // should be double if you want to generate code
++#ifdef TINY_FLOAT
++typedef float tinytype;
++#else
++typedef double tinytype;
++#endif
+ typedef Matrix<tinytype, Dynamic, Dynamic> tinyMatrix;
+ typedef Matrix<tinytype, Dynamic, 1> tinyVector;
+ 
+--- a/src/tinympc/tiny_io.h
++++ b/src/tinympc/tiny_io.h
+@@ -0,0 +1,14 @@
++// Added for the Teensy size study: TINY_NO_IO swaps TinyMPC's std::cout diagnostics for a no-op sink,
++// as an embedded port (e.g. Crazyflie firmware) would. Without it this is plain <iostream>.
++#pragma once
++#ifdef TINY_NO_IO
++#include <string>
++struct TinyNullOut { template <class T> TinyNullOut &operator<<(const T &) { return *this; } };
++static TinyNullOut tiny_null_out;
++#define TINY_OUT tiny_null_out
++#define TINY_ENDL 0
++#else
++#include <iostream>
++#define TINY_OUT std::cout
++#define TINY_ENDL std::endl
++#endif
