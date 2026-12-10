@@ -211,7 +211,6 @@ private:
     void wt_of(const double* lam, double* wt) const;
     void hmul(const double P[MAXM][MAXM], const double* q, const double* z, double* out) const;
     bool affine(uint16_t S, double P[MAXM][MAXM], double q[MAXM]) const;
-    bool valid_set(uint16_t S) const;
     template <class F> bool for_sets(F f) const;
     int gphi(uint16_t S, int keys[2 * MAXM], double G[2 * MAXM][MAXM], double g0[2 * MAXM]) const;
     bool rowphi(const uint16_t* seq, int q, double G[MAXM], double* g0) const;

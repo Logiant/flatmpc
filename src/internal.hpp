@@ -58,6 +58,20 @@ struct Cross {
 };
 void crossings(const real* red, int len, int k, real L, real tol, Cross& o);
 
+// Set S (bit 2r: row r at its upper bound, 2r+1: at its lower) is admissible: no row at both bounds, no infinite
+// bound active, at most m rows (tiers 1 to 3).
+inline bool valid_set(uint16_t S, int m, const bool* finite) {
+    int cnt = 0;
+    for (int r = 0; r < m; ++r) {
+        const bool up = S & (1u << (2 * r)), lo = S & (1u << (2 * r + 1));
+        if (up && lo) return false;
+        if (up && !finite[2 * r]) return false;
+        if (lo && !finite[2 * r + 1]) return false;
+        cnt += up || lo;
+    }
+    return cnt <= m;
+}
+
 // Tail of the event walks (tiers 1-3; the row detection before it is each tier's own). The events q < nev
 // (ev(q, &key, &root, &simple); false: row q has none) within gtol of the earliest s1 form the group, and
 // *zev = their rows less imm (rows already beyond tolerance there, not zero by construction). One simple event

@@ -442,18 +442,6 @@ uint16_t GSolver::set(int i) const {
     return out;
 }
 
-bool GSolver::valid_set(uint16_t S) const {
-    int cnt = 0;
-    for (int r = 0; r < m_; ++r) {
-        const bool up = S & (1u << (2 * r)), lo = S & (1u << (2 * r + 1));
-        if (up && lo) return false;
-        if (up && !finite_[2 * r]) return false;
-        if (lo && !finite_[2 * r + 1]) return false;
-        cnt += up || lo;
-    }
-    return cnt <= m_;
-}
-
 bool GSolver::affine(uint16_t S, double P[MAXM][MAXM], double q[MAXM]) const {
     int idx[MAXM], na;
     double X[MAXM * (MAXM + 1)];
@@ -1154,7 +1142,7 @@ bool GSolver::glex_ok(uint16_t S, const ArcFn& F, double sig, double h, double* 
 bool GSolver::glex_set(const ArcFn& F, double sig, double h, uint16_t guess, uint16_t* out, double* tol,
                        uint16_t ev) const {
     LQOCP_PROF_SCOPE(G_GLEX);
-    if (guess != 0xFFFFu && valid_set(guess) && glex_ok(guess, F, sig, h, tol, ev)) { *out = guess; return true; }
+    if (guess != 0xFFFFu && valid_set(guess, m_, finite_) && glex_ok(guess, F, sig, h, tol, ev)) { *out = guess; return true; }
     return for_sets([&](uint16_t S) {
         if (!glex_ok(S, F, sig, h, tol, ev)) return false;
         *out = S;
@@ -1286,10 +1274,10 @@ bool GSolver::gwalk(const uint16_t* seq, int N, const double* tau, int* ndeg) {
                         *key = keyk[q]; *root = rootk[q]; *simple = simplek[q];
                         return true;
                     },
-                    s1, 1e-12 * T, imm, [&](uint16_t cand) { return valid_set(cand); },
+                    s1, 1e-12 * T, imm, [&](uint16_t cand) { return valid_set(cand, m_, finite_); },
                     [&](uint16_t guess, uint16_t zv, uint16_t* out) {
                         ++*ndeg;
-                        return lexed = glex_set(F, s1, h, valid_set(guess) ? guess : 0xFFFFu, out, ltol, zv);
+                        return lexed = glex_set(F, s1, h, valid_set(guess, m_, finite_) ? guess : 0xFFFFu, out, ltol, zv);
                     },
                     &zev, S, wseq_, wtau_, t0 + s1, ns, NA, &capfail_, stall))
                 return false;
@@ -2314,7 +2302,7 @@ uint16_t GSolver::swapset(const uint16_t* seq, int N, int j) const {
     for (uint16_t x = D; x; x &= (uint16_t)(x - 1)) ++nd;
     if (!(nd == 2 && one && (first & D) == first)) return 0xFFFFu;
     const uint16_t Mn = (uint16_t)(A ^ (D & ~first));
-    return valid_set(Mn) ? Mn : 0xFFFFu;
+    return valid_set(Mn, m_, finite_) ? Mn : 0xFFFFu;
 }
 
 // Exact event: arc j shrinks to zero length along a Newton step. Equal neighbours -> merge

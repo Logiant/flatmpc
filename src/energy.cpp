@@ -396,18 +396,6 @@ int Solver::switch_times(const Result& R, double* out, int maxout) const {
 }
 
 
-bool Solver::valid_set(uint16_t S) const {
-    int cnt = 0;
-    for (int r = 0; r < m_; ++r) {
-        const bool up = S & (1u << (2 * r)), lo = S & (1u << (2 * r + 1));
-        if (up && lo) return false;
-        if (up && !finite_[2 * r]) return false;
-        if (lo && !finite_[2 * r + 1]) return false;
-        cnt += up || lo;
-    }
-    return cnt <= m_;
-}
-
 void Solver::row_polys(uint16_t S, const real* c, real phi[2 * MAXM][4],
                        bool has[2 * MAXM]) const {
     real Wc[MAXM][4];
@@ -484,7 +472,7 @@ bool Solver::lex_ok(uint16_t S, const real* c, real t, uint16_t ev, real phi[2 *
 
 bool Solver::lex_set(const real* c, real t, uint16_t ev, uint16_t guess, uint16_t* out, real phi[2 * MAXM][4],
                      bool has[2 * MAXM]) const {
-    if (guess != 0xFFFFu && valid_set(guess) && lex_ok(guess, c, t, ev, phi, has)) { *out = guess; return true; }
+    if (guess != 0xFFFFu && valid_set(guess, m_, finite_) && lex_ok(guess, c, t, ev, phi, has)) { *out = guess; return true; }
     for (int i = 0; i < nsets_; ++i)
         if (lex_ok(sets_[i], c, t, ev, phi, has)) { *out = sets_[i]; return true; }
     return false;
@@ -544,10 +532,10 @@ bool Solver::walk(const real* c, Eval& e) {
                     *key = q; *root = rootk[q]; *simple = simplek[q];
                     return true;
                 },
-                s1, 1e-12 * TS * T, imm, [&](uint16_t cand) { return valid_set(cand); },
+                s1, 1e-12 * TS * T, imm, [&](uint16_t cand) { return valid_set(cand, m_, finite_); },
                 [&](uint16_t guess, uint16_t zv, uint16_t* out) {   // (b) degenerate event
                     ++e.ndeg;
-                    return lex_set(c, t, zv, valid_set(guess) ? guess : 0xFFFFu, out, phi, has);
+                    return lex_set(c, t, zv, valid_set(guess, m_, finite_) ? guess : 0xFFFFu, out, phi, has);
                 },
                 &zev, S, e.S, e.tau, t, ns, MAXARC_E, &capfail_, stall))
             return false;

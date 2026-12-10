@@ -139,7 +139,6 @@ private:
     bool lex_ok(uint16_t S, const real* c, real t, uint16_t ev, real phi[2 * MAXM][4], bool has[2 * MAXM]) const;
     bool lex_set(const real* c, real t, uint16_t ev, uint16_t guess, uint16_t* out, real phi[2 * MAXM][4],
                  bool has[2 * MAXM]) const;
-    bool valid_set(uint16_t S) const;
     bool walk(const real* c, Eval& e);
     bool walk_box(const real* c, Eval& e);
     bool evaluate(const real* c, const real* mu, Eval& e);
