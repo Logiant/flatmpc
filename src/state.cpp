@@ -130,8 +130,6 @@ void StateSolver::wpoly(const double* c, const double* y, const StateArc* sa, in
 }
 
 namespace {
-double dot(int m, const double* a, const double* b) { double s = 0.0; for (int i = 0; i < m; ++i) s += a[i] * b[i]; return s; }
-
 // v -= its components on the orthonormal rows Q[0..n) (Gram-Schmidt twice), c = those components
 void orth(int m, const double Q[MAXM][MAXM], int n, double* v, double* c) {
     for (int i = 0; i < n; ++i) c[i] = 0.0;
@@ -139,7 +137,7 @@ void orth(int m, const double Q[MAXM][MAXM], int n, double* v, double* c) {
         for (int i = 0; i < n; ++i) {
             const double d = dot(m, Q[i], v);
             c[i] += d;
-            for (int l = 0; l < m; ++l) v[l] -= d * Q[i][l];
+            axpy(m, d, Q[i], v);
         }
 }
 

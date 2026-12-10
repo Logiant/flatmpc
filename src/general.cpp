@@ -1727,14 +1727,11 @@ bool GSolver::ortho(int c1) {
     for (int i = 0; i < n; ++i) {
         for (int pass = 0; pass < 2; ++pass)
             for (int k = 0; k < i; ++k) {
-                double s = 0.0;
-                for (int j = 0; j < n2; ++j) s += rel_[i][j] * rel_[k][j];
-                for (int j = 0; j < n2; ++j) rel_[i][j] = (rel_[i][j] - s * rel_[k][j]);
-                for (int j = N2; j < c1; ++j) rel_[i][j] = (rel_[i][j] - s * rel_[k][j]);
+                const double s = dot(n2, rel_[i], rel_[k]);
+                axpy(n2, s, rel_[k], rel_[i]);
+                axpy(c1 - N2, s, rel_[k] + N2, rel_[i] + N2);
             }
-        double nn = 0.0;
-        for (int j = 0; j < n2; ++j) nn += rel_[i][j] * rel_[i][j];
-        nn = sqrt(nn);
+        const double nn = sqrt(dot(n2, rel_[i], rel_[i]));
         if (nn == 0.0) return false;
         for (int j = 0; j < n2; ++j) rel_[i][j] = (rel_[i][j] / nn);
         for (int j = N2; j < c1; ++j) rel_[i][j] = (rel_[i][j] / nn);

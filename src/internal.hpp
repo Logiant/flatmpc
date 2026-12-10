@@ -95,6 +95,10 @@ inline real first_event(const real (*phi)[4], const bool* has, int nrows, uint16
     return s1;
 }
 
+// Dense row kernels shared by tier 2's orth / qr and tier 3's ortho (Gram-Schmidt): a . b, and y -= s x
+inline double dot(int n, const double* a, const double* b) { double s = 0.0; for (int i = 0; i < n; ++i) s += a[i] * b[i]; return s; }
+inline void axpy(int n, double s, const double* x, double* y) { for (int i = 0; i < n; ++i) y[i] -= s * x[i]; }
+
 // Polynomial sum_k P[k] t^k of np terms (Horner), and its root on [lo, hi] where it is monotone with a sign change:
 // safeguarded Newton (D: the derivative's coefficients; a step that leaves the bracket bisects; stops when the Newton step
 // does not move the iterate, f is 0 there, or the bracket closes). legacy (tier 3): the loop as it was before those
