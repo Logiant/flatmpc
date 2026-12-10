@@ -180,6 +180,8 @@ private:
     int an_, hn_, wn_;
     uint16_t aseq_[NA], hseq_[NA], wseq_[NA];
     double atau_[NJ], htau_[NJ], wtau_[NA];
+    double wdt_[NA];                 // walked junction time's uncertainty (tleave of its event rows; correct() compares)
+    double rres_;                    // newton_tau's junction residual max at its tau (0 before the first)
     double hkap_;
     double zT_[N2];
     int events_;
@@ -243,8 +245,9 @@ private:
     __attribute__((noinline)) double lead(const ArcFn& F, const double* G, double g0, double sig, double h,
                                           double* tol, int* ilead, bool ev) const;
     __attribute__((noinline)) int events(const ArcFn& F, uint16_t S, double sig, double h, double* rootk,
-                                         bool* simplek, int* keyk, double* s1, const double* lexed, uint16_t ev,
-                                         uint16_t* imm);
+                                         bool* simplek, int* keyk, double* thrk, double* s1, const double* lexed,
+                                         uint16_t ev, uint16_t* imm);
+    double tleave(const ArcFn& F, const double* G, double g0, double sig, double E) const;
     bool gwalk(const uint16_t* seq, int N, const double* tau, int* ndeg);
     double jbound(const uint16_t* seq, int N, const double* tau) const;
     double gverify(const uint16_t* seq, int N, const double* tau, double D, double* worst);

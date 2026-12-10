@@ -23,7 +23,7 @@ namespace {
 
 const double CHORD = 0.1;           // Newton: reuse the factored J while the residual contracts by this
 const double GTOL = 1e-12;           // junction residual tolerance (relative to R)
-const double STOL = 1e-9;            // walked vs Newton junction times (relative to T)
+const double STOL = 1e-9;            // warm start: an arc shorter than this (relative to T) has ended
 // shortcut: WRESET is tuned (not derivable from the tolerances: a policy on stale plans). Measured, closed loops caps
 // 100 / 5 (nominal + 20 x0): never reset 1963 / 941, always reset 1956 / 1602, 0.3 R 1966 / 1603 (nominal cap 5
 // 85), one box scale R 1966 / 1610 (nominal cap 5 85 -> 80, J_cl +2 %). Upgrade: a warm-start success model.
@@ -1157,9 +1157,9 @@ double GSolver::lead(const ArcFn& F, const double* G, double g0, double sig, dou
 // Events of set S's switching rows on (sig, L] of the arc of F (a row whose leading Taylor
 // coefficient at sig is positive switches at sig; when glex_ok(S) at sig just passed, lexed holds
 // its row tolerances and none does): first root per row, *s1 the earliest. ev: the rows of the event at sig
-// (lead()); *imm gets the rows already beyond tolerance at sig (order 0: not zero there).
+// (lead()); *imm gets the rows already beyond tolerance at sig (order 0: not zero there). thrk: each event's row level.
 int GSolver::events(const ArcFn& F, uint16_t S, double sig, double h, double* rootk, bool* simplek,
-                    int* keyk, double* s1p, const double* lexed, uint16_t ev, uint16_t* imm) {
+                    int* keyk, double* thrk, double* s1p, const double* lexed, uint16_t ev, uint16_t* imm) {
     FLATMPC_PROF_SCOPE(G_EVENTS);
     int keys[2 * MAXM], nc = 0;
     double G[2 * MAXM][MAXM], g0[2 * MAXM], s1 = HUGE_VAL;
@@ -1168,7 +1168,7 @@ int GSolver::events(const ArcFn& F, uint16_t S, double sig, double h, double* ro
         double tol = lexed ? lexed[r] : 0.0;           // lexed: glex_ok(S) at sig passed, no lead > 0
         int ilead;
         if (!lexed && lead(F, G[r], g0[r], sig, h, &tol, &ilead, (ev >> keys[r]) & 1u) > 0) {
-            rootk[nc] = sig; simplek[nc] = (ilead == 1); keyk[nc++] = keys[r];
+            rootk[nc] = sig; simplek[nc] = (ilead == 1); thrk[nc] = tol; keyk[nc++] = keys[r];
             if (sig < s1) s1 = sig;
             if (ilead == 0) *imm |= (uint16_t)(1u << keys[r]);
             continue;
@@ -1183,12 +1183,22 @@ int GSolver::events(const ArcFn& F, uint16_t S, double sig, double h, double* ro
         const double fb = (sig < F.L) ? bb(f, sig, F.L, thr, 0.0, true, &root, &simple) : 0.0;
         if (fb != fb) return -1;
         if (fb > 0) {
-            rootk[nc] = root; simplek[nc] = simple; keyk[nc++] = keys[r];
+            rootk[nc] = root; simplek[nc] = simple; thrk[nc] = thr; keyk[nc++] = keys[r];
             if (root < s1) s1 = root;
         }
     }
     *s1p = s1;
     return nc;
+}
+
+// Time from sig in which the row g0 + G wt can move by E: min_k (E / |c_k|)^(1/k) over its Taylor terms (k >= 1),
+// the first time one term alone reaches E (no credit for cancellation)
+double GSolver::tleave(const ArcFn& F, const double* G, double g0, double sig, double E) const {
+    double cs[GN], t = HUGE_VAL;
+    rtaylor(F, G, g0, sig, cs);
+    for (int k = 1; k < GN; ++k)
+        if (cs[k] != 0.0) t = fmin(t, k == 1 ? E / fabs(cs[1]) : xexp(xlog(E / fabs(cs[k])) / k));
+    return t;
 }
 
 // Exact event walk of the pointwise H-minimiser along the current BVP solution -> wseq_/wtau_.
@@ -1205,7 +1215,7 @@ bool GSolver::gwalk(const uint16_t* seq, int N, const double* tau, int* ndeg) {
         return true;
     }
     uint16_t S = 0xFFFFu, zev = 0;                   // zev: rows of the last event (at zt), zero there by construction
-    double zt = -1.0;
+    double zt = -1.0, zdt = 0.0;                     // zdt: that event's time uncertainty (wdt_)
     ArcFn F;
     wthr_ = wrat_ = 0.0;
     for (int ka = 0; ka < N; ++ka) {
@@ -1223,19 +1233,21 @@ bool GSolver::gwalk(const uint16_t* seq, int N, const double* tau, int* ndeg) {
         }
         double sig = 0.0;
         int stall = 0;
-        // an event at the junction keeps its rows: the walk's event and the plan's junction are one when they agree to STOL T
-        // (as the corrector compares them); exact equality dropped rows zero by construction there (rounding read as a value)
-        if (fabs(zt - t0) > STOL * T) zev = 0;
+        // an event at the junction keeps its rows: the walk's event and the plan's junction are one when they agree to the
+        // event's time uncertainty (as the corrector compares them); exact equality dropped rows zero by construction there
+        if (fabs(zt - t0) > zdt) zev = 0;
         for (;;) {
-            double rootk[2 * MAXM], s1 = HUGE_VAL;
+            double rootk[2 * MAXM], thrk[2 * MAXM], s1 = HUGE_VAL;
             bool simplek[2 * MAXM];
             int keyk[2 * MAXM];
             uint16_t imm = 0;
-            const int nc = events(F, S, sig, h, rootk, simplek, keyk, &s1, lexed ? ltol : nullptr, zev, &imm);
+            const int nc = events(F, S, sig, h, rootk, simplek, keyk, thrk, &s1, lexed ? ltol : nullptr, zev, &imm);
             lexed = false;
             if (nc < 0) return false;
             if (nc == 0) break;
             if (t0 + s1 >= T * (1 - 1e-14)) break;
+            const uint16_t S0 = S;
+            const int ns0 = ns;
             if (!walk_next(
                     nc,
                     [&](int q, int* key, double* root, bool* simple) {
@@ -1249,6 +1261,17 @@ bool GSolver::gwalk(const uint16_t* seq, int N, const double* tau, int* ndeg) {
                     },
                     &zev, S, wseq_, wtau_, t0 + s1, ns, NA, &capfail_, stall))
                 return false;
+            // the event's time uncertainty: the walk's grouping plus the time its rows take to move by their event
+            // level and the junction residual Newton left (a row the plan zeroes at tau is within rres_ of zero there)
+            zdt = 1e-12 * T;
+            int keys[2 * MAXM];
+            double G[2 * MAXM][MAXM], g0[2 * MAXM];
+            const int nk = gphi(S0, keys, G, g0);
+            for (int q = 0; q < nc; ++q)
+                if (rootk[q] <= s1 + 1e-12 * T)
+                    for (int r = 0; r < nk; ++r)
+                        if (keys[r] == keyk[q]) zdt = fmax(zdt, 1e-12 * T + tleave(F, G[r], g0[r], s1, thrk[q] + rres_));
+            if (ns > ns0) wdt_[ns - 2] = zdt;
             zt = t0 + s1;
             sig = s1;
         }
@@ -2353,13 +2376,15 @@ double GSolver::explicit_term(const uint16_t* seq, int N, const double* tau, int
 bool GSolver::newton_tau(uint16_t* seq, int* Np, double* tau, int* its) {
     FLATMPC_PROF_SCOPE(G_NEWTON);
     *its = 0;
+    rres_ = 0.0;
     int N = *Np;
     if (!bvp(seq, N, tau)) return false;
     int nr = jrows(seq, N);
     if (nr < 0) return false;
     if (nr == 0) return true;
     double r[NR], rn[NR], tn[NA], d[NR];
-    double rmax = resid(seq, N, tau, r);
+    double& rmax = rres_;                              // the walk's junction time uncertainty uses it (gwalk)
+    rmax = resid(seq, N, tau, r);
     const double tol = GTOL * R_, gap = 1e-12 * p_->T;
     double prev = HUGE_VAL, hv[NJ], hvv[NJ];
     int bad = 0;
@@ -2549,7 +2574,7 @@ bool GSolver::propose(const uint16_t* seq, int N, const double* tau, int* ndeg) 
         const double len = wtau_[i] - wtau_[i - 1];
         if (len < 1e-10 * p_->T && wseq_[i - 1] == wseq_[i + 1]) {
             for (int k = i; k + 2 < wn_; ++k) wseq_[k] = wseq_[k + 2];
-            for (int k = i - 1; k + 2 < wn_ - 1; ++k) wtau_[k] = wtau_[k + 2];
+            for (int k = i - 1; k + 2 < wn_ - 1; ++k) { wtau_[k] = wtau_[k + 2]; wdt_[k] = wdt_[k + 2]; }
             wn_ -= 2;
         } else {
             ++i;
@@ -2579,7 +2604,7 @@ bool GSolver::correct(int* its, int* outer, int* ndeg, int rounds) {
         bool same = (wn_ == N);
         for (int i = 0; same && i < N; ++i) {
             if (wseq_[i] != seq[i]) same = false;
-            if (i > 0 && fabs(wtau_[i - 1] - tau[i - 1]) > STOL * p_->T) same = false;
+            if (i > 0 && fabs(wtau_[i - 1] - tau[i - 1]) > wdt_[i - 1]) same = false;
         }
         if (same) {
             cert_ = true;
@@ -2611,7 +2636,7 @@ void GSolver::begin(GResult& R, int max_its) {
     capfail_ = false;
     budget_ = max_its;
     cert_ = infeas_ = false;
-    wthr_ = wrat_ = 0.0;
+    wthr_ = wrat_ = rres_ = 0.0;
     jbnd_ = NAN;                                       // diverged() computes it on first use
     bkey_ = 0xFFFFu;
 }
