@@ -349,26 +349,10 @@ bool GSolver::setup(const Problem& p, BasisFn fn, void* ctx) {
     if (p.has_Qf && !psd_factor(p.Qf, n_, Cf_)) return false;   // (gterm's Cf)
     setup_failure = FLATMPC_STR("R not SPD");
     set_x0(p.x0);
-    // Cholesky R = Lc Lc^T (symmetrised)
+    double Li[MAXM][MAXM];                             // R = Lc Lc^T, Li = Lc^-1; LiT = Lc^-T
+    if (!r_factor(p, m_, Lc_, Li)) return false;
     for (int i = 0; i < m_; ++i)
-        for (int j = 0; j < m_; ++j) Lc_[i][j] = 0.0;
-    for (int j = 0; j < m_; ++j) {
-        double d = p.R[j][j];
-        for (int k = 0; k < j; ++k) d -= Lc_[j][k] * Lc_[j][k];
-        if (!(d > 0.0)) return false;
-        Lc_[j][j] = sqrt(d);
-        for (int i = j + 1; i < m_; ++i) {
-            double s = 0.5 * (p.R[i][j] + p.R[j][i]);
-            for (int k = 0; k < j; ++k) s -= Lc_[i][k] * Lc_[j][k];
-            Lc_[i][j] = s / Lc_[j][j];
-        }
-    }
-    for (int c = 0; c < m_; ++c)                       // LiT = Lc^{-T}: Lc^T X = I
-        for (int i = m_ - 1; i >= 0; --i) {
-            double s = (i == c) ? 1.0 : 0.0;
-            for (int k = i + 1; k < m_; ++k) s -= Lc_[k][i] * LiT_[k][c];
-            LiT_[i][c] = s / Lc_[i][i];
-        }
+        for (int c = 0; c < m_; ++c) LiT_[i][c] = Li[c][i];
     double Mrow[MAXM][MAXM];                           // rows on vt: M Lc^-T
     for (int r = 0; r < m_; ++r)
         for (int k = 0; k < m_; ++k) {

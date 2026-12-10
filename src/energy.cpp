@@ -37,26 +37,12 @@ bool Solver::setup_(const Problem& p) {
     }
     if (general_) return true;                      // general cost: use GSolver
     // R = Lc Lc^T: with vt = Lc^T v the cost is |vt|^2 and the rows act on vt (M Lc^-T)
-    for (int i = 0; i < m_; ++i)
-        for (int j = 0; j < m_; ++j) { Lc_[i][j] = 0.0; Lci_[i][j] = (i == j) ? 1.0 : 0.0; }
-    if (!rI_) {
-        for (int j = 0; j < m_; ++j) {
-            real d = p.R[j][j];
-            for (int k = 0; k < j; ++k) d -= Lc_[j][k] * Lc_[j][k];
-            if (!(d > 0.0)) { sfail_ = FLATMPC_STR("R not SPD"); return false; }
-            Lc_[j][j] = sqrt(d);
-            for (int i = j + 1; i < m_; ++i) {
-                real s = p.R[i][j];
-                for (int k = 0; k < j; ++k) s -= Lc_[i][k] * Lc_[j][k];
-                Lc_[i][j] = s / Lc_[j][j];
-            }
-        }
-        for (int j = 0; j < m_; ++j)                 // Lci = Lc^-1, column j by forward substitution
-            for (int i = 0; i < m_; ++i) {
-                real s = (i == j) ? 1.0 : 0.0;
-                for (int k = 0; k < i; ++k) s -= Lc_[i][k] * Lci_[k][j];
-                Lci_[i][j] = s / Lc_[i][i];
-            }
+    if (rI_) {                                      // R = I: no factor (vt = v)
+        for (int i = 0; i < m_; ++i)
+            for (int j = 0; j < m_; ++j) { Lc_[i][j] = 0.0; Lci_[i][j] = (i == j) ? 1.0 : 0.0; }
+    } else if (!r_factor(p, m_, Lc_, Lci_)) {
+        sfail_ = FLATMPC_STR("R not SPD");
+        return false;
     }
     real Mrow[MAXM][MAXM];
     for (int r = 0; r < m_; ++r)
