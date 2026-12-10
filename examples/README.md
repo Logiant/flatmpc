@@ -15,7 +15,7 @@ needs installing.
 | `xmcu_*` | size on Cortex-M0+/M4F, build only | `teensy/size_xmcu` |
 | `ours_energy_lib` | `ours_energy` with flatmpc as a PlatformIO library (not a paper number) | |
 
-The paper envs compile the solver from `../src` as one translation unit (`src/ours/lqocp_core.cpp`), as the paper's
+The paper envs compile the solver from `../src` as one translation unit (`src/ours/flatmpc_core.cpp`), as the paper's
 numbers were measured; an application would use the library instead (`lib_deps`, see `ours_energy_lib`).
 
 ## Run
@@ -155,4 +155,4 @@ solves) + heap; total = static + dynamic.
 `tinympc_float_q0_nox`), not measured on these cores.
 
 Ours static RAM is `Solver` + `Result` plus newlib state. -O2 stacks differ from -Os by up to 25 % (`sizes_xmcu.py`
-prints all). The builds set `-DLQOCP_NO_STATE` (tier 1 only: no tier-2 scratch in `Solver`), as `ours_energy` does.
+prints all). The builds set `-DFLATMPC_NO_STATE` (tier 1 only: no tier-2 scratch in `Solver`), as `ours_energy` does.

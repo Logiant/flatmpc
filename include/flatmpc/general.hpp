@@ -1,36 +1,36 @@
 // Tier 3: general LQ cost (Q, R, Qf): GSolver, GResult, SetBasis, BasisBuilder.
-#ifndef LQOCP_GENERAL_HPP
-#define LQOCP_GENERAL_HPP
+#ifndef FLATMPC_GENERAL_HPP
+#define FLATMPC_GENERAL_HPP
 
 #include "core.hpp"
 
-namespace lqocp {
+namespace flatmpc {
 
 // =====================================================================================
 // General LQ cost: stable-basis motion primitives, Newton on the
 // junction times, bound-scale homotopy. Memory is sized by compile-time constants:
-//   LQOCP_NA  max arcs; LQOCP_NCK stored forward relations (fewer -> recomputed, O(N^2) time);
-//   LQOCP_NB  junction-sensitivity columns per sweep (fewer -> more sweeps).
+//   FLATMPC_NA  max arcs; FLATMPC_NCK stored forward relations (fewer -> recomputed, O(N^2) time);
+//   FLATMPC_NB  junction-sensitivity columns per sweep (fewer -> more sweeps).
 // The per-active-set bases come from a BasisFn: a table made offline by gen_basis_table (embedded;
-// in flash with LQOCP_FLASH=PROGMEM, else in RAM) or BasisBuilder (lqocp_basis.cpp, on demand; host).
+// in flash with FLATMPC_FLASH=PROGMEM, else in RAM) or BasisBuilder (flatmpc_basis.cpp, on demand; host).
 // =====================================================================================
-#ifndef LQOCP_NA
-#define LQOCP_NA 48
+#ifndef FLATMPC_NA
+#define FLATMPC_NA 48
 #endif
-#ifndef LQOCP_NCK
-#define LQOCP_NCK (LQOCP_NA + 1)
+#ifndef FLATMPC_NCK
+#define FLATMPC_NCK (FLATMPC_NA + 1)
 #endif
-#ifndef LQOCP_NB
-#define LQOCP_NB (LQOCP_NA - 1)
+#ifndef FLATMPC_NB
+#define FLATMPC_NB (FLATMPC_NA - 1)
 #endif
-constexpr int NA = LQOCP_NA;         // max arcs of a general-cost trajectory
+constexpr int NA = FLATMPC_NA;         // max arcs of a general-cost trajectory
 constexpr int NJ = NA - 1;
 constexpr int NR = NA;               // max junction residual rows
-constexpr int NCK = LQOCP_NCK;
-constexpr int NB = LQOCP_NB;
+constexpr int NCK = FLATMPC_NCK;
+constexpr int NB = FLATMPC_NB;
 constexpr int NCOL = N2 + 1 + NB;    // relation row: z | rhs | sensitivities
-static_assert(NA >= 1 && NA <= 127, "LQOCP_NA: 1..127 (junction indices are int8_t)");
-static_assert(NB >= 1 && NCK >= 1, "LQOCP_NB and LQOCP_NCK must be >= 1");
+static_assert(NA >= 1 && NA <= 127, "FLATMPC_NA: 1..127 (junction indices are int8_t)");
+static_assert(NB >= 1 && NCK >= 1, "FLATMPC_NB and FLATMPC_NCK must be >= 1");
 
 // Bound-independent primitive of one active set S: H_S = W diag(Ls, Tc, Lu) W^-1, where the
 // stable/unstable parts are modal (1x1 real or 2x2 [[re, im], [-im, re]] blocks) and Tc is the
@@ -310,6 +310,6 @@ private:
     bool build(uint16_t S, int slot);
 };
 
-}  // namespace lqocp
+}  // namespace flatmpc
 
 #endif

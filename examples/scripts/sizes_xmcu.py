@@ -21,7 +21,7 @@ def size_tool():
 
 
 size = size_tool()
-roots = {"ours": "_ZN5lqocp6Solver10solve_warmERNS_6ResultEid", "tiny": "tiny_solve"}
+roots = {"ours": "_ZN7flatmpc6Solver10solve_warmERNS_6ResultEid", "tiny": "tiny_solve"}
 print("| env | text | data | bss | flash | static RAM | stack main | stack solve |")
 print("|---|---:|---:|---:|---:|---:|---:|---:|")
 for b in sorted(build.glob("xmcu_*/firmware.elf")):

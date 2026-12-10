@@ -1,14 +1,14 @@
-// Profiling scopes (measurement only, -DLQOCP_PROF). Without the flag every macro is empty and the object code is
+// Profiling scopes (measurement only, -DFLATMPC_PROF). Without the flag every macro is empty and the object code is
 // unchanged. Clock: ARM DWT cycle counter on the Teensy (extended to 64 bits; each scope reads it, so the gap between
 // reads stays far below its 7.2 s wrap), steady_clock ns on the host. Per id: calls, inclusive (outermost activation
 // only, so recursion is not double counted) and exclusive time; per (parent, id) pair: calls and inclusive time.
-#ifndef LQOCP_PROF_HPP
-#define LQOCP_PROF_HPP
+#ifndef FLATMPC_PROF_HPP
+#define FLATMPC_PROF_HPP
 
-#ifdef LQOCP_PROF
+#ifdef FLATMPC_PROF
 #include <stdint.h>
 
-#define LQOCP_PROF_IDS(X)                                                                                              \
+#define FLATMPC_PROF_IDS(X)                                                                                              \
     X(G_SETUP) X(G_COLD) X(G_WARM) X(G_SHIFT) X(G_CORRECT) X(G_NEWTON) X(N_SENSQR) X(N_QR) X(N_CHORD) X(N_SOLVE)        \
     X(N_COLLAPSE) X(N_LSEARCH) X(G_BVP) X(G_BVP1) X(G_FORWARD) X(G_FSTEP) X(G_VSTEP) X(G_ORTHO) X(G_TERMINAL)          \
     X(G_LOAD) X(G_RECOVER) X(G_ARC) X(G_CEXP) X(G_ZAT) X(G_SENS) X(G_JUMP) X(G_RESID) X(G_JROWS) X(G_EXPL) X(G_REFINE) \
@@ -20,11 +20,11 @@
     X(S_SETUP) X(S_SOLVE) X(S_WARM) X(S_RUN) X(S_INNER) X(S_EVAL) X(S_KKT) X(S_WALK) X(S_GRES) X(S_TANGENT)            \
     X(S_JUNCTIONS) X(S_CHECK) X(S_SCAN) X(S_FILL) X(S_MEANU) X(S_INTEG)
 
-namespace lqocp {
+namespace flatmpc {
 namespace prof {
-#define LQOCP_PROF_ENUM(x) x,
-enum Id { NONE = 0, LQOCP_PROF_IDS(LQOCP_PROF_ENUM) NID };
-#undef LQOCP_PROF_ENUM
+#define FLATMPC_PROF_ENUM(x) x,
+enum Id { NONE = 0, FLATMPC_PROF_IDS(FLATMPC_PROF_ENUM) NID };
+#undef FLATMPC_PROF_ENUM
 extern const char* const name[NID];
 extern uint64_t incl[NID], excl[NID], pincl[NID][NID];
 extern uint32_t calls[NID], pcalls[NID][NID], depth[NID];
@@ -71,13 +71,13 @@ struct Scope {
 };
 void reset();
 }  // namespace prof
-}  // namespace lqocp
+}  // namespace flatmpc
 
-#define LQOCP_PROF_SCOPE(id) lqocp::prof::Scope lqocp_prof_##id(lqocp::prof::id)
-#define LQOCP_PROF_END(id) lqocp_prof_##id.stop()
+#define FLATMPC_PROF_SCOPE(id) flatmpc::prof::Scope flatmpc_prof_##id(flatmpc::prof::id)
+#define FLATMPC_PROF_END(id) flatmpc_prof_##id.stop()
 #else
-#define LQOCP_PROF_SCOPE(id)
-#define LQOCP_PROF_END(id)
+#define FLATMPC_PROF_SCOPE(id)
+#define FLATMPC_PROF_END(id)
 #endif
 
 #endif

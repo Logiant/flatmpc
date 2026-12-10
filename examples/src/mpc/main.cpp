@@ -5,7 +5,7 @@
 //
 // Problem (gen_data.py): Q = 0, R = 4I on the thrusts, |u| <= 0.5, T = 0.45, Qf(N) = dt (DARE(Ad, Bd, rho I, R + rho I) - rho I),
 // tier 2 adds |x_phys| <= 5 on all 12 states. Control period 0.05 s, 100 steps.
-// Applied input: ours, the mean of its last verified plan over the period (ZOH; lqocp::MpcPlan: warm starts shifted
+// Applied input: ours, the mean of its last verified plan over the period (ZOH; flatmpc::MpcPlan: warm starts shifted
 // by dt from the newest iterate, a failed step applies the verified plan shifted by its age); TinyMPC, its plan's held inputs over the period
 // (u0 for N = 10; for N > 10 the inputs of every knot interval inside [0, 0.05], the last one cut at 0.05),
 // unprojected work->u as upstream (clamp = 0) or clamped to the box (clamp = 1).
@@ -124,13 +124,13 @@ static double qf_cost(int sw, const double* s) {
 }
 
 #ifdef BENCH_OURS
-static lqocp::Problem P;
-static lqocp::Solver es;
-static lqocp::MpcPlan<lqocp::Solver, lqocp::Result> em;
-static lqocp::Result& er = em.it;
-static lqocp::StateSolver ss;
-static lqocp::MpcPlan<lqocp::StateSolver, lqocp::StateResult> sm;
-static lqocp::StateResult& sr = sm.it;
+static flatmpc::Problem P;
+static flatmpc::Solver es;
+static flatmpc::MpcPlan<flatmpc::Solver, flatmpc::Result> em;
+static flatmpc::Result& er = em.it;
+static flatmpc::StateSolver ss;
+static flatmpc::MpcPlan<flatmpc::StateSolver, flatmpc::StateResult> sm;
+static flatmpc::StateResult& sr = sm.it;
 static double SLO[12], SHI[12];
 static void make_problem(int sw, const double* s0) {
     P.m = 4;

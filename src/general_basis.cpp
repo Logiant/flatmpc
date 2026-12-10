@@ -9,7 +9,7 @@
 #include <complex>
 #include <math.h>
 
-namespace lqocp {
+namespace flatmpc {
 
 namespace {
 
@@ -809,4 +809,4 @@ bool BasisBuilder::build(uint16_t S, int slot) {
     return true;
 }
 
-}  // namespace lqocp
+}  // namespace flatmpc

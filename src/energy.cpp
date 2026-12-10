@@ -6,11 +6,11 @@
 #include <math.h>
 #include <string.h>
 
-namespace lqocp {
+namespace flatmpc {
 using namespace pd;
 
 bool Solver::setup(const Problem& p) {
-    LQOCP_PROF_SCOPE(E_SETUP);
+    FLATMPC_PROF_SCOPE(E_SETUP);
     sfail_ = pd::check_problem(p);
     return !sfail_ && setup_(p);
 }
@@ -43,7 +43,7 @@ bool Solver::setup_(const Problem& p) {
         for (int j = 0; j < m_; ++j) {
             real d = p.R[j][j];
             for (int k = 0; k < j; ++k) d -= Lc_[j][k] * Lc_[j][k];
-            if (!(d > 0.0)) { sfail_ = LQOCP_STR("R not SPD"); return false; }
+            if (!(d > 0.0)) { sfail_ = FLATMPC_STR("R not SPD"); return false; }
             Lc_[j][j] = sqrt(d);
             for (int i = j + 1; i < m_; ++i) {
                 real s = p.R[i][j];
@@ -67,7 +67,7 @@ bool Solver::setup_(const Problem& p) {
         }
     // Qf = Cf^T Cf (scale-free semidefinite factor, psd_factor)
     for (int i = 0; i < MAXN * MAXN; ++i) Cf_[i] = 0.0;
-    if (qf_ && !psd_factor(p.Qf, n_, Cf_)) { sfail_ = LQOCP_STR("Qf not PSD"); return false; }
+    if (qf_ && !psd_factor(p.Qf, n_, Cf_)) { sfail_ = FLATMPC_STR("Qf not PSD"); return false; }
     if ((sfail_ = build_rows(p, Mrow, rows_, rhs_, finite_, rownorm2_, &R_))) return false;
     // candidate active sets, sorted by size
     nsets_ = 0;
@@ -123,7 +123,7 @@ bool Solver::setup_(const Problem& p) {
         real A[MAXN * MAXN];
         for (int i = 0; i < MAXN * MAXN; ++i) A[i] = Lm_[i];
         for (int i = 0; i < n_; ++i) Linv_[i * MAXN + i] = 1.0;
-        if (!lu_solve(A, n_, MAXN, Linv_, n_, MAXN)) { sfail_ = LQOCP_STR("internal: Lm singular"); return false; }
+        if (!lu_solve(A, n_, MAXN, Linv_, n_, MAXN)) { sfail_ = FLATMPC_STR("internal: Lm singular"); return false; }
     }
     return set_x0(p.x0);
 }
@@ -219,7 +219,7 @@ void Solver::v_on(const real P[MAXM][MAXM], const real* q, const real* c, real t
 }
 
 void Solver::assemble(const uint16_t* S, const real* tau, int n, real* G, real* h) const {
-    LQOCP_PROF_SCOPE(E_ASSEMBLE);
+    FLATMPC_PROF_SCOPE(E_ASSEMBLE);
     // s(T) = G c + h ; G is also the exact Jacobian ds(T)/dc. Row i of e^{A(T-t)} B has one
     // nonzero, (T-t)^(k-1-r)/(k-1-r)! in column l (state i = entry r of chain l, order k).
     real P[MAXM][MAXM], q[MAXM], KP[MAXM], tp[MAXK];
@@ -253,7 +253,7 @@ void Solver::assemble(const uint16_t* S, const real* tau, int n, real* G, real* 
 
 // uses G_ and W_
 bool Solver::solve_c(const uint16_t* S, const real* tau, int n, real* c) const {
-    LQOCP_PROF_SCOPE(E_SOLVEC);
+    FLATMPC_PROF_SCOPE(E_SOLVEC);
     real h[MAXN];
     real* M = G_;
     assemble(S, tau, n, G_, h);
@@ -278,7 +278,7 @@ bool Solver::solve_c(const uint16_t* S, const real* tau, int n, real* c) const {
 }
 
 real Solver::cost(const uint16_t* S, const real* tau, int n, const real* c) const {
-    LQOCP_PROF_SCOPE(E_COST);
+    FLATMPC_PROF_SCOPE(E_COST);
     real J = 0.0, v[MAXM], P[MAXM][MAXM], q[MAXM];
     for (int a = 0; a < n; ++a) {
         real t0, t1;
@@ -310,16 +310,16 @@ real Solver::cost(const uint16_t* S, const real* tau, int n, const real* c) cons
 
 bool Solver::solve(Result& R) { return start(R, -1); }
 bool Solver::solve_warm(Result& R, int max_its, double dt) {
-    LQOCP_PROF_SCOPE(E_WARM);
-    if (!isfinite(dt)) { R.converged = false; R.failure = LQOCP_STR("dt not finite"); return false; }
+    FLATMPC_PROF_SCOPE(E_WARM);
+    if (!isfinite(dt)) { R.converged = false; R.failure = FLATMPC_STR("dt not finite"); return false; }
     if (dt != 0.0 && !general_) shift_warm(R, (real)dt);
     return start(R, max_its);
 }
 
 bool Solver::start(Result& R, int warm_its) {
-    LQOCP_PROF_SCOPE(E_SOLVE);
+    FLATMPC_PROF_SCOPE(E_SOLVE);
     R.converged = false;
-    R.failure = LQOCP_STR("general cost: use GSolver");
+    R.failure = FLATMPC_STR("general cost: use GSolver");
     if (general_) return false;                       // general cost: use GSolver
     R.backtracks = 0;
     R.degenerate_events = 0;
@@ -369,7 +369,7 @@ void Solver::eval_x(const Result& R, double td, double xd[MAXN]) const {
 }
 
 bool Solver::mean_u(const Result& R, double t0d, double t1d, double u[MAXM]) const {
-    LQOCP_PROF_SCOPE(E_MEANU);
+    FLATMPC_PROF_SCOPE(E_MEANU);
     const real t0 = (real)t0d, t1 = (real)t1d;
     if (R.narcs < 1 || !(t1 > t0)) return false;
     real acc[MAXM] = {0.0, 0.0, 0.0, 0.0}, v[MAXM], P[MAXM][MAXM], q[MAXM];
@@ -479,7 +479,7 @@ bool Solver::lex_set(const real* c, real t, uint16_t ev, uint16_t guess, uint16_
 }
 
 bool Solver::walk(const real* c, Eval& e) {
-    LQOCP_PROF_SCOPE(E_WALK);
+    FLATMPC_PROF_SCOPE(E_WALK);
     e.ndeg = 0;
     if (identity_) return walk_box(c, e);
     const real T = (real)p_->T;
@@ -521,7 +521,7 @@ bool Solver::walk(const real* c, Eval& e) {
 }
 
 bool Solver::walk_box(const real* c, Eval& e) {
-    LQOCP_PROF_SCOPE(E_WALKBOX);
+    FLATMPC_PROF_SCOPE(E_WALKBOX);
     // Umap = identity: v_j = clip(w_j, lo_j, hi_j) per chain, events = roots of w_j - bound.
     const real T = (real)p_->T;
     real times[MAXARC_E];
@@ -575,7 +575,7 @@ bool Solver::walk_box(const real* c, Eval& e) {
 }
 
 real Solver::dual(const uint16_t* S, const real* tau, int n, const real* c, const real* mu, real* dabs) const {
-    LQOCP_PROF_SCOPE(E_DUAL);
+    FLATMPC_PROF_SCOPE(E_DUAL);
     real val = 0.0, ab = 0.0;
     for (int i = 0; i < n_ && qf_; ++i) val += mu[i] * (g_[i] - 0.5 * mu[i]);
     for (int i = 0; i < n_ && !qf_; ++i) {
@@ -611,13 +611,13 @@ real Solver::dual(const uint16_t* S, const real* tau, int n, const real* c, cons
 // Weak duality: a feasible problem has D <= J* <= T jmax_. D above that by more than its rounding (a sum of
 // n_ + 4 narcs (2 m_ + 1) terms of total size Dabs) proves that no feasible input exists (exact, no threshold).
 bool Solver::infeasible(real D, real Dabs, int narcs) const {
-    LQOCP_PROF_SCOPE(E_INFEAS);
+    FLATMPC_PROF_SCOPE(E_INFEAS);
     const real J = (real)p_->T * jmax_;
     return D - J > (n_ + 4 * narcs * (2 * m_ + 1) + 2) * EPS * (Dabs + J);
 }
 
 bool Solver::evaluate(const real* c, const real* mu, Eval& e) {
-    LQOCP_PROF_SCOPE(E_EVAL);
+    FLATMPC_PROF_SCOPE(E_EVAL);
     if (!walk(c, e)) return false;
     real h[MAXN];
     assemble(e.S, e.tau, e.narcs, G_, h);
@@ -649,7 +649,7 @@ bool Solver::evaluate(const real* c, const real* mu, Eval& e) {
 }
 
 real Solver::verify(const uint16_t* S, const real* tau, int n, const real* c, real* amp) const {
-    LQOCP_PROF_SCOPE(E_VERIFY);
+    FLATMPC_PROF_SCOPE(E_VERIFY);
     real worst = 0.0, box = 0.0, a_max = 0.0, phi[2 * MAXM][4], b[4], d[3], cr[2];
     bool has[2 * MAXM];
     for (int a = 0; a < n; ++a) {
@@ -708,7 +708,7 @@ void Solver::shift_dual(real* c, real* y, real dt) const {
 // Time shift of a warm start (solve_warm): the pattern loses the arcs that ended by dt, its switch times move
 // by -dt (the last arc reaches T), and c / mu are Taylor-shifted (natural extension of w on [T - dt, T]).
 void Solver::shift_warm(Result& R, real dt) {
-    LQOCP_PROF_SCOPE(E_SHIFT);
+    FLATMPC_PROF_SCOPE(E_SHIFT);
     real nu[MAXN];
     shift_dual(R.c, qf_ ? R.mu : nu, dt);
     int k0 = 0;
@@ -720,7 +720,7 @@ void Solver::shift_warm(Result& R, real dt) {
 
 // warm_its < 0: cold start (unconstrained solution; mu = 0 with Qf), else from R.c / R.mu.
 bool Solver::solve_newton(Result& R, int warm_its) {
-    LQOCP_PROF_SCOPE(E_NEWTON);
+    FLATMPC_PROF_SCOPE(E_NEWTON);
     R.iterations = 0;                             // warm: first the previous pattern
     if (warm_its >= 0 && try_reduced(R, warm_its < 4 ? warm_its : 4)) return true;
     R.newton_iterations = R.outer_iterations = 0;
@@ -728,7 +728,7 @@ bool Solver::solve_newton(Result& R, int warm_its) {
     R.pmp_violation = HUGE_VAL;
     R.box_fast_path = identity_;
     R.narcs = 0;
-    R.failure = LQOCP_STR("unconstrained start failed");
+    R.failure = FLATMPC_STR("unconstrained start failed");
     real* const c = R.c;                          // the iterate lives in R
     real* const mu = R.mu;
     const int max_its = warm_its < 0 ? MAX_NEWTON : warm_its;
@@ -752,7 +752,7 @@ bool Solver::solve_newton(Result& R, int warm_its) {
         const uint16_t S0 = 0;                      // unconstrained start
         if (!solve_c(&S0, nullptr, 1, c)) return false;
     }
-    const char* why = LQOCP_STR("event walk failed");
+    const char* why = FLATMPC_STR("event walk failed");
     int cur = 0;
     bool ok = evaluate(c, mu, ew_.ev[cur]);
     bool conv = false;
@@ -783,7 +783,7 @@ bool Solver::solve_newton(Result& R, int warm_its) {
             if (pv <= vtol(amp) || !(Fn < Fst) || its >= max_its) { conv = true; break; }
             Fst = Fn;
         }
-        if (its >= max_its) { why = LQOCP_STR("iteration cap"); break; }
+        if (its >= max_its) { why = FLATMPC_STR("iteration cap"); break; }
         ++its;
         // (J Lm) d_nu = -F, J Lm = int K P K^T dt symmetric PSD; d_c = Lm d_nu
         // workspace: E's ds(T)/dc in G_ -> H in W_; X and A reuse G_ (evaluate refills it)
@@ -826,7 +826,7 @@ bool Solver::solve_newton(Result& R, int warm_its) {
             solved = lu_solve(A, n_, MAXN, dnu, 1, 1);
             rho = (rho == 0.0) ? 1e-12 * TS * hmax : 10.0 * rho;
         }
-        if (!solved) { why = LQOCP_STR("singular Newton matrix"); break; }
+        if (!solved) { why = FLATMPC_STR("singular Newton matrix"); break; }
         // H is dead: the step and the trial point live in W_
         real* const dmu = W_, * const d = W_ + MAXN, * const cn = W_ + 2 * MAXN, * const mun = W_ + 3 * MAXN;
         real slope = 0.0;
@@ -860,7 +860,7 @@ bool Solver::solve_newton(Result& R, int warm_its) {
             alpha *= 0.5;
             ++R.backtracks;
         }
-        if (!accepted) { why = LQOCP_STR("line search failed"); break; }
+        if (!accepted) { why = FLATMPC_STR("line search failed"); break; }
         for (int i = 0; i < n_; ++i) { c[i] = cn[i]; if (qf_) mu[i] = mun[i]; }
         cur = nxt;
     }
@@ -878,7 +878,7 @@ bool Solver::solve_newton(Result& R, int warm_its) {
     R.residual = Fn;
     R.degenerate_events = E.ndeg;
     R.pmp_violation = conv ? pv : verify(R.S, R.tau, R.narcs, R.c, &amp);   // conv: verified at the stop
-    if (conv && !(R.pmp_violation <= vtol(amp))) { conv = false; why = LQOCP_STR("PMP verification failed"); }   // NaN fails
+    if (conv && !(R.pmp_violation <= vtol(amp))) { conv = false; why = FLATMPC_STR("PMP verification failed"); }   // NaN fails
     R.cost = cost(R.S, R.tau, R.narcs, R.c);
     R.converged = conv;
     R.failure = conv ? nullptr : capfail_ ? CAPFAIL : why;
@@ -893,7 +893,7 @@ real Solver::vtol(real amp) const { return 1e-12 * TS * (amp + R_); }
 // inactive, g(t) = e^T w(t) + g0. Control continuity at the switch <=> g = 0. gd = dg/dt,
 // gs = magnitude of g's terms (tolerance scale).
 real Solver::gapk(uint16_t SL, uint16_t SR, real t, const real* c, real* e, real* gd, real* gs) const {
-    LQOCP_PROF_SCOPE(E_GAPK);
+    FLATMPC_PROF_SCOPE(E_GAPK);
     const uint16_t X = (uint16_t)(SL ^ SR);
     int key = 0;
     while (!(X & (1u << key))) ++key;
@@ -924,7 +924,7 @@ real Solver::gapk(uint16_t SL, uint16_t SR, real t, const real* c, real* e, real
 // Warm step on the previous pattern: accepted if the reduced Newton converges and verify passes
 // (then R is the solution); else R.iterations = the reduced iterations spent, R otherwise unchanged.
 bool Solver::try_reduced(Result& R, int max_its) {
-    LQOCP_PROF_SCOPE(E_REDUCED);
+    FLATMPC_PROF_SCOPE(E_REDUCED);
     if (!solve_reduced(R, max_its, &R.iterations)) return false;
     real amp;
     const real viol = verify(R.S, ew_.ev[1].tau, R.narcs, ew_.ev[1].F, &amp);
@@ -951,7 +951,7 @@ bool Solver::try_reduced(Result& R, int max_its) {
 // a = dg/dc (entries e_j t^p).
 void Solver::swjac(uint16_t SL, uint16_t SR, real t, const real* c, real g, real gd, const real* e,
                    real* d) const {
-    LQOCP_PROF_SCOPE(E_SWJAC);
+    FLATMPC_PROF_SCOPE(E_SWJAC);
     real dv[MAXM];
     {                                                 // own scope: stack shared with qk
         real P[MAXM][MAXM], q[MAXM], vr[MAXM];
@@ -1079,4 +1079,4 @@ bool Solver::solve_reduced(Result& R, int max_its, int* its) {
     }
 }
 
-}  // namespace lqocp
+}  // namespace flatmpc

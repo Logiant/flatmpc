@@ -6,7 +6,7 @@
 #include <math.h>
 #include <string.h>
 
-namespace lqocp {
+namespace flatmpc {
 using namespace pd;
 
 // =====================================================================================
@@ -185,10 +185,10 @@ void reflect(double* const* R, int nr, int p, int col, int c1, const double* eta
 }
 
 // rows[0..nr) <- rows M (M row-major n x n, n even), in place; each entry is the same sum over i in the same order in
-// both forms. LQOCP_FLASH (M may live in flash, slow on a Teensy 4.1 when read out of order): four rows per pass over M,
+// both forms. FLATMPC_FLASH (M may live in flash, slow on a Teensy 4.1 when read out of order): four rows per pass over M,
 // read row by row. Else blocks of 4 rows x 2 columns accumulate in registers (a missing row of the last block reads
 // zeros): relmul 1.5x faster from RAM on a Teensy 4.1, but a 1.3x slower cold solve with the table in flash (measured).
-#ifdef LQOCP_FLASH
+#ifdef FLATMPC_FLASH
 void relmul(double (*rows)[NCOL], int nr, const double* M, int n) {
     for (int r0 = 0; r0 < nr; r0 += 4) {
         double t[4][N2];
@@ -322,11 +322,11 @@ void matvec(const double* M, int n, int ld, const double* v, double* t) {
 }  // namespace
 
 bool GSolver::setup(const Problem& p, BasisFn fn, void* ctx) {
-    LQOCP_PROF_SCOPE(G_SETUP);
+    FLATMPC_PROF_SCOPE(G_SETUP);
     for (MTab& t : mt_) t.b = nullptr;
     eb_ = nullptr;
     wok_ = warm_ = false;
-    setup_failure = fn ? check_problem(p) : LQOCP_STR("no BasisFn");
+    setup_failure = fn ? check_problem(p) : FLATMPC_STR("no BasisFn");
     if (setup_failure) return false;
     p_ = &p;
     bfn_ = fn;
@@ -338,16 +338,16 @@ bool GSolver::setup(const Problem& p, BasisFn fn, void* ctx) {
         n_ += p.orders[j];
         end_[j] = n_ - 1;
     }
-    setup_failure = LQOCP_STR("non-finite problem data");        // (check_problem skips R, Q, Qf with has_cost = 0, M without bounds)
+    setup_failure = FLATMPC_STR("non-finite problem data");        // (check_problem skips R, Q, Qf with has_cost = 0, M without bounds)
     bool fin = true;
     for (int i = 0; i < n_; ++i)
         for (int j = 0; j < n_; ++j) fin = fin && isfinite(p.Q[i][j]) && (!p.has_Qf || isfinite(p.Qf[i][j]));
     for (int r = 0; r < m_; ++r)
         for (int j = 0; j < m_; ++j) fin = fin && isfinite(p.R[r][j]) && isfinite(p.M[r][j]);
     if (!fin) return false;
-    setup_failure = LQOCP_STR("Qf not PSD");
+    setup_failure = FLATMPC_STR("Qf not PSD");
     if (p.has_Qf && !psd_factor(p.Qf, n_, Cf_)) return false;   // (gterm's Cf)
-    setup_failure = LQOCP_STR("R not SPD");
+    setup_failure = FLATMPC_STR("R not SPD");
     set_x0(p.x0);
     // Cholesky R = Lc Lc^T (symmetrised)
     for (int i = 0; i < m_; ++i)
@@ -504,7 +504,7 @@ bool GSolver::hmat(uint16_t S, double* H) const {
 
 // arc k of the structure (seq, tau): basis, projection, particular part
 bool GSolver::arc(int k, const uint16_t* seq, int N, const double* tau, Arc& a) const {
-    LQOCP_PROF_SCOPE(G_ARC);
+    FLATMPC_PROF_SCOPE(G_ARC);
     a.t0 = (k == 0) ? 0.0 : tau[k - 1];
     a.L = ((k == N - 1) ? p_->T : tau[k]) - a.t0;
     a.S = seq[k];
@@ -546,7 +546,7 @@ bool GSolver::arc(int k, const uint16_t* seq, int N, const double* tau, Arc& a) 
 // with the slow blocks' G(j) = L^j phi_j(Ls L) (gfun), the sum by Horner in N; the row form is its
 // transpose. No truncation, no substeps.
 void GSolver::cexp(const Arc& a, double L, double* y, bool row, bool aff) const {
-    LQOCP_PROF_SCOPE(G_CEXP);
+    FLATMPC_PROF_SCOPE(G_CEXP);
     const SetBasis& b = *a.b;
     const int nc = b.nc, nz = b.nz, ni = b.ni;
     if (nc == 0 || L == 0.0) return;
@@ -638,7 +638,7 @@ void GSolver::cexp(const Arc& a, double L, double* y, bool row, bool aff) const 
 // z (augmented, z[2n] = 1) at t0 + sig on arc a
 // za (optional): za_i = sum_j |W_ij y_j|, the terms of z_i (its scale and rounding)
 void GSolver::zat(const Arc& a, double sig, double* z, double* za) const {
-    LQOCP_PROF_SCOPE(G_ZAT);
+    FLATMPC_PROF_SCOPE(G_ZAT);
     const SetBasis& b = *a.b;
     const int n2 = 2 * n_, ns = b.ns, nc = b.nc, s1 = ns + nc;
     const double* x = a.x;
@@ -718,7 +718,7 @@ int GSolver::gphi(uint16_t S, int keys[2 * MAXM], double G[2 * MAXM][MAXM], doub
 // A = P - iQ in its two slots) and the centre part e^{M sig} [c; 1], M = [[Tc, yp_c], [0, 0]],
 // a polynomial of ni + 1 terms (M^(ni+1) = 0).
 bool GSolver::chan(const Arc& a, ArcFn& F) const {
-    LQOCP_PROF_SCOPE(G_CHAN);
+    FLATMPC_PROF_SCOPE(G_CHAN);
     const SetBasis& b = *a.b;
     const int n = n_, n2 = 2 * n, ns = b.ns, nc = b.nc, s1 = ns + nc;
     double (*Bw)[N2] = F.amp;                          // wt = Bw y (y: modal coordinates); the
@@ -859,7 +859,7 @@ double GSolver::sbound(const RowFn& f, int nder, double t, bool full) const {
 // fills a slot of mt_ (-> mc_) for the arc of F at sig (and its bound factors of kind 1 or 2 at half-width h; kind 2:
 // node [lo, hi] with midpoint sig)
 void GSolver::mtab(const ArcFn& F, double sig, double h, int kind, double lo, double hi) const {
-    LQOCP_PROF_SCOPE(G_MTAB);
+    FLATMPC_PROF_SCOPE(G_MTAB);
     const SetBasis& b = *F.b;
     const int n2 = 2 * n_, ns = b.ns, s1 = ns + b.nc;
     MTab* t = &mt_[kind];
@@ -885,7 +885,7 @@ void GSolver::mtab(const ArcFn& F, double sig, double h, int kind, double lo, do
 
 // derivatives d[0..nd] of f at sig (closed form)
 void GSolver::feval(const RowFn& f, double sig, int nd, double* d) const {
-    LQOCP_PROF_SCOPE(G_FEVAL);
+    FLATMPC_PROF_SCOPE(G_FEVAL);
     const SetBasis& b = *f.F->b;
     const int n2 = 2 * n_, ns = b.ns, s1 = ns + b.nc;
     for (int k = 0; k <= nd; ++k) d[k] = 0.0;
@@ -950,7 +950,7 @@ void GSolver::ptaylor(const RowFn& f, double sig, int nd, double* d) const {
 // f(m) + |f'(m)| h + M2 h^2 / 2 and the same bound for the slow modes plus the envelopes
 // |A| e^{Re lam (t - anc)} of the fast ones (|lam| h > 1), which only decay away from their anchor.
 double GSolver::node(const RowFn& f, double lo, double hi, double* d, double* M2p) const {
-    LQOCP_PROF_SCOPE(G_NODE);
+    FLATMPC_PROF_SCOPE(G_NODE);
     const SetBasis& b = *f.F->b;
     const int n2 = 2 * n_, ns = b.ns, s1 = ns + b.nc, np = f.F->np;
     const double m = 0.5 * (lo + hi), h = 0.5 * (hi - lo), L = f.F->L;
@@ -999,7 +999,7 @@ double GSolver::node(const RowFn& f, double lo, double hi, double* d, double* M2
 
 // root of f in [lo, hi] with f(lo) <= 0 < f(hi): safeguarded Newton
 double GSolver::froot(const RowFn& f, double lo, double hi) const {
-    LQOCP_PROF_SCOPE(G_FROOT);
+    FLATMPC_PROF_SCOPE(G_FROOT);
     double x = 0.5 * (lo + hi), d[2];
     for (int it = 0; it < 200; ++it) {
         feval(f, x, 1, d);
@@ -1021,7 +1021,7 @@ double GSolver::froot(const RowFn& f, double lo, double hi) const {
 // NaN when f is not finite.
 double GSolver::bb(const RowFn& f, double a, double b, double thr, double atol, bool first,
                    double* root, bool* simple) const {
-    LQOCP_PROF_SCOPE(G_BB);
+    FLATMPC_PROF_SCOPE(G_BB);
     const SetBasis& sb = *f.F->b;
     if (sb.nc == 2 * n_ && !f.F->nsb) return pbb(f, a, b, thr, first, root, simple);
     const double minw = 1e-14 * p_->T;
@@ -1067,7 +1067,7 @@ double GSolver::bb(const RowFn& f, double a, double b, double thr, double atol, 
 // roots of the next one; one root per sign change, safeguarded Newton). Same contract as bb().
 double GSolver::pbb(const RowFn& f, double a, double b, double thr, bool first, double* root,
                     bool* simple) const {
-    LQOCP_PROF_SCOPE(G_PBB);
+    FLATMPC_PROF_SCOPE(G_PBB);
     const int np = f.F->np;
     double P[NPOLY] = {0.0}, Pl[NPOLY], Pd[NPOLY], x[NPOLY + 1], y[NPOLY + 1];
     for (int k = 0; k < np; ++k) P[k] = f.p(k) + ((k == 0) ? f.c0 : 0.0);
@@ -1141,7 +1141,7 @@ bool GSolver::glex_ok(uint16_t S, const ArcFn& F, double sig, double h, double* 
 // the minimiser's set just right of sig; tol[r] gets the lead() tolerances of its rows
 bool GSolver::glex_set(const ArcFn& F, double sig, double h, uint16_t guess, uint16_t* out, double* tol,
                        uint16_t ev) const {
-    LQOCP_PROF_SCOPE(G_GLEX);
+    FLATMPC_PROF_SCOPE(G_GLEX);
     if (guess != 0xFFFFu && valid_set(guess, m_, finite_) && glex_ok(guess, F, sig, h, tol, ev)) { *out = guess; return true; }
     return for_sets([&](uint16_t S) {
         if (!glex_ok(S, F, sig, h, tol, ev)) return false;
@@ -1155,7 +1155,7 @@ bool GSolver::glex_set(const ArcFn& F, double sig, double h, uint16_t guess, uin
 // value there (a root's rounding, amplified by nearly dependent rows) is not used
 double GSolver::lead(const ArcFn& F, const double* G, double g0, double sig, double h, double* tolp,
                      int* ilead, bool ev) const {
-    LQOCP_PROF_SCOPE(G_LEAD);
+    FLATMPC_PROF_SCOPE(G_LEAD);
     if (!ev) {   // cheap case: f(sig) above a bound of the tolerance (sum_k |c_k| h^k <= this sum)
         RowFn f;
         rowfn(F, G, g0, f);
@@ -1194,7 +1194,7 @@ double GSolver::lead(const ArcFn& F, const double* G, double g0, double sig, dou
 // (lead()); *imm gets the rows already beyond tolerance at sig (order 0: not zero there).
 int GSolver::events(const ArcFn& F, uint16_t S, double sig, double h, double* rootk, bool* simplek,
                     int* keyk, double* s1p, const double* lexed, uint16_t ev, uint16_t* imm) {
-    LQOCP_PROF_SCOPE(G_EVENTS);
+    FLATMPC_PROF_SCOPE(G_EVENTS);
     int keys[2 * MAXM], nc = 0;
     double G[2 * MAXM][MAXM], g0[2 * MAXM], s1 = HUGE_VAL;
     const int nk = gphi(S, keys, G, g0);
@@ -1229,7 +1229,7 @@ int GSolver::events(const ArcFn& F, uint16_t S, double sig, double h, double* ro
 // Per arc of the iterate, the switching rows are exponential-polynomials: the first crossing is
 // found by bb() (certified, no grid), the set after it by the Taylor sign tests at the event.
 bool GSolver::gwalk(const uint16_t* seq, int N, const double* tau, int* ndeg) {
-    LQOCP_PROF_SCOPE(G_GWALK);
+    FLATMPC_PROF_SCOPE(G_GWALK);
     const double T = p_->T;
     *ndeg = 0;
     int ns = 0;
@@ -1298,7 +1298,7 @@ bool GSolver::gwalk(const uint16_t* seq, int N, const double* tau, int* ndeg) {
 // shortcut: (a) does not charge the BVP's conditioning (kappa(W) of the arcs would put it above BOXTOL R on most stiff
 // accepts); a plan noisier than (a) fails. Upgrade when a dichotomy-constant bound is cheap to compute.
 double GSolver::jbound(const uint16_t* seq, int N, const double* tau) const {
-    LQOCP_PROF_SCOPE(G_JBOUND);
+    FLATMPC_PROF_SCOPE(G_JBOUND);
     double S = 0.0, r = 0.0, z[N2 + 1], za[N2 + 1], wt[MAXM], l[MAXM], G[2 * MAXM][MAXM], g0[2 * MAXM];
     Arc a;
     for (int k = 0; k < N; ++k) {
@@ -1334,7 +1334,7 @@ double GSolver::jbound(const uint16_t* seq, int N, const double* tau) const {
 // junction); a box row (inactive: a gap in input units) is also held to BOXTOL R - D, so its true value is within the
 // box acceptance. bb's max is within its level of the true one, a tenth of vt. *worst = the largest row max
 double GSolver::gverify(const uint16_t* seq, int N, const double* tau, double D, double* worst) {
-    LQOCP_PROF_SCOPE(G_GVERIFY);
+    FLATMPC_PROF_SCOPE(G_GVERIFY);
     double q = 0.0;
     ArcFn F;
     RowFn f;
@@ -1483,7 +1483,7 @@ void GSolver::wmom(const ArcFn& F, double I[MAXM][MAXK]) const {
 // shortcut: the check's own rounding (~EPS times its terms) is not charged; it is far below BOXTOL X unless the arc's
 // terms cancel by 1e8, upgrade: carry the terms' magnitudes as gterm does (za).
 double GSolver::xgap(const GResult& R) {
-    LQOCP_PROF_SCOPE(G_XGAP);
+    FLATMPC_PROF_SCOPE(G_XGAP);
     const int n = n_, n2 = 2 * n;
     double e[MAXN], en[MAXN], z0[N2 + 1], z1[N2 + 1], I[MAXM][MAXK], Lp[MAXK + 1], X = 0.0;
     for (int i = 0; i < n; ++i) { e[i] = 0.0; z1[i] = x0_[i]; X = fmax(X, fmax(fabs(x0_[i]), fabs(p_->xf[i]))); }
@@ -1561,7 +1561,7 @@ double GSolver::xgap(const GResult& R) {
 
 // lambda(0)'x0 - lambda(T)'s(T)
 double GSolver::gends(const uint16_t* seq, int N, const double* tau) const {
-    LQOCP_PROF_SCOPE(G_GENDS);
+    FLATMPC_PROF_SCOPE(G_GENDS);
     double z0[N2 + 1], J = 0.0;
     zstart(seq, N, tau, 0, z0);
     for (int i = 0; i < n_; ++i) J += z0[n_ + i] * x0_[i] - zT_[n_ + i] * zT_[i];
@@ -1572,7 +1572,7 @@ double GSolver::gends(const uint16_t* seq, int N, const double* tau) const {
 // so int = 1/2 [lambda(0)'x0 - lambda(T)'s(T) - int mu'b dt] (the terminal cost: gterm); mu is linear in wt
 // on a saturated arc, and int wt = sum of modal phi1 terms + the integrated polynomial.
 double GSolver::gcost(const uint16_t* seq, int N, const double* tau, double ends) {
-    LQOCP_PROF_SCOPE(G_GCOST);
+    FLATMPC_PROF_SCOPE(G_GCOST);
     double J = ends, mub = 0.0;
     ArcFn F;
     for (int ka = 0; ka < N; ++ka) {
@@ -1598,13 +1598,13 @@ double GSolver::gcost(const uint16_t* seq, int N, const double* tau, double ends
 }
 
 void GSolver::gscale(double kap) {
-    LQOCP_PROF_SCOPE(G_GSCALE);
+    FLATMPC_PROF_SCOPE(G_GSCALE);
     for (int k = 0; k < 2 * m_; ++k) rhs_[k] = rhs0_[k] * kap;
 }
 
 // max_t of (row r of the unscaled bounds) / bound along the current trajectory (exact max)
 double GSolver::gmax_ratio(const uint16_t* seq, int N, const double* tau) {
-    LQOCP_PROF_SCOPE(G_GMAXR);
+    FLATMPC_PROF_SCOPE(G_GMAXR);
     double r = 0.0;
     ArcFn F;
     RowFn f;
@@ -1643,7 +1643,7 @@ void GSolver::init_rel() {
 
 // Advance the relation from the start of arc a to its end (z-space at both ends).
 bool GSolver::fstep(const Arc& a, int nb) {
-    LQOCP_PROF_SCOPE(G_FSTEP);
+    FLATMPC_PROF_SCOPE(G_FSTEP);
     const SetBasis& b = *a.b;
     const int n = n_, n2 = 2 * n, ns = b.ns, nc = b.nc, s1 = ns + nc;
     const int c1 = N2 + 1 + nb;
@@ -1719,7 +1719,7 @@ bool GSolver::fstep(const Arc& a, int nb) {
 // in z directly: C' = C e^{-HL} = sum_k w_k, w_k = C (-HL)^k / k!, d' = d + sum_k (w_k f) L / (k + 1)
 // (= C int_0^L e^{-Hs} f ds). Finite sums: w_k = 0 for k >= the nilpotency index (<= 2 n).
 void GSolver::vstep(const Arc& a) {
-    LQOCP_PROF_SCOPE(G_VSTEP);
+    FLATMPC_PROF_SCOPE(G_VSTEP);
     const int n = n_, n2 = 2 * n;
     double f[MAXM];
     for (int j = 0; j < m_; ++j) {
@@ -1756,7 +1756,7 @@ void GSolver::vstep(const Arc& a) {
 
 // re-orthonormalise the relation rows (modified Gram-Schmidt, twice), same ops on rhs/sensitivities
 bool GSolver::ortho(int c1) {
-    LQOCP_PROF_SCOPE(G_ORTHO);
+    FLATMPC_PROF_SCOPE(G_ORTHO);
     const int n = n_, n2 = 2 * n;
     for (int i = 0; i < n; ++i) {
         for (int pass = 0; pass < 2; ++pass)
@@ -1779,7 +1779,7 @@ bool GSolver::ortho(int c1) {
 // Vector-field jump (f_{j-1} - f_j)(z(tau_j)) = (Bt (vt_{j-1} - vt_j), 0): only the chain-end
 // entries end_[i] are nonzero; D[i] holds them.
 void GSolver::jump(const uint16_t* seq, int N, const double* tau, int j, double* D) const {
-    LQOCP_PROF_SCOPE(G_JUMP);
+    FLATMPC_PROF_SCOPE(G_JUMP);
     double z[N2 + 1], wt[MAXM], P[MAXM][MAXM], q[MAXM], dv[MAXM];
     zstart(seq, N, tau, j, z);
     wt_of(z + n_, wt);
@@ -1854,7 +1854,7 @@ void GSolver::unforce(Arc& a) const {
 }
 
 bool GSolver::forward(const uint16_t* seq, int N, const double* tau, int b0, int nb, int* stride) {
-    LQOCP_PROF_SCOPE(G_FORWARD);
+    FLATMPC_PROF_SCOPE(G_FORWARD);
     const int st = (N + NCK) / NCK;                    // ceil((N + 1) / NCK)
     const int w = N2 + 1 + nb;
     // A later block of sens() (b0 > 0) resumes at the last checkpoint up to its first junction b0 + 1: before it, the
@@ -1880,7 +1880,7 @@ bool GSolver::forward(const uint16_t* seq, int N, const double* tau, int b0, int
 
 // relation at tau_k^+ (start of arc k) from the nearest stored one
 bool GSolver::load(const uint16_t* seq, int N, const double* tau, int k, int stride, int b0, int nb) {
-    LQOCP_PROF_SCOPE(G_LOAD);
+    FLATMPC_PROF_SCOPE(G_LOAD);
     const int c = k / stride, w = N2 + 1 + nb;
     if (c == 0) init_rel();
     else
@@ -1897,7 +1897,7 @@ bool GSolver::load(const uint16_t* seq, int N, const double* tau, int k, int str
 // Column 0 (rhs) -> zT (if given); sensitivity columns (homogeneous) -> Z_.
 // zp (refine): the plan's z(T); column 0 is then the correction delta with zp + delta meeting the condition.
 bool GSolver::terminal(int nb, double* zT, const double* zp) {
-    LQOCP_PROF_SCOPE(G_TERMINAL);
+    FLATMPC_PROF_SCOPE(G_TERMINAL);
     const int n = n_;
     const bool qf = p_->has_Qf;
     static const double zero[MAXN] = {};
@@ -1986,7 +1986,7 @@ void GSolver::zrows(const Arc& a, const double* eta) {
 // sensitivity columns) and the relation at t0 in rel_, solve for the arc coefficients
 // (-> xout for the BVP column) and replace the columns by z(t0).
 bool GSolver::recover(const Arc& a, int nb, bool aff, double* xout, double* zb) {
-    LQOCP_PROF_SCOPE(G_RECOVER);
+    FLATMPC_PROF_SCOPE(G_RECOVER);
     const SetBasis& b = *a.b;
     const int n = n_, n2 = 2 * n, ns = b.ns, nc = b.nc, s1 = ns + nc;
     const int ncols = aff ? 1 : nb, c0 = aff ? N2 : N2 + 1;
@@ -2108,7 +2108,7 @@ bool GSolver::recover(const Arc& a, int nb, bool aff, double* xout, double* zb) 
 
 // Linear BVP for fixed junction times -> arc coefficients R_out->x, zT_
 bool GSolver::bvp(const uint16_t* seq, int N, const double* tau) {
-    LQOCP_PROF_SCOPE(G_BVP);
+    FLATMPC_PROF_SCOPE(G_BVP);
     if (N > NA) { capfail_ = true; return false; }
     if (N == 1 && warm_) return bvp1(seq, tau);
     int stride;
@@ -2132,7 +2132,7 @@ bool GSolver::bvp(const uint16_t* seq, int N, const double* tau) {
 // map is built once per (set, bounds, T) and reused while they stay the same: a one-arc MPC plan keeps its set and its
 // length T under the shift, so only x0 changes. The plan still passes the same walk / gterm / gverify gates.
 bool GSolver::bvp1(const uint16_t* seq, const double* tau) {
-    LQOCP_PROF_SCOPE(G_BVP1);
+    FLATMPC_PROF_SCOPE(G_BVP1);
     const int n = n_, n2 = 2 * n;
     bool hit = wok_ && wS_ == seq[0] && wT_ == p_->T;
     for (int k = 0; hit && k < 2 * m_; ++k) hit = wrhs_[k] == rhs_[k];
@@ -2174,7 +2174,7 @@ bool GSolver::bvp1(const uint16_t* seq, const double* tau) {
 // represent misses x0, continuity and the terminal condition by the BVP's conditioning times rounding. Those
 // defects drive the same sweep without particular parts; the correction is added to the arcs, zT_ follows.
 bool GSolver::refine(const uint16_t* seq, int N, const double* tau) {
-    LQOCP_PROF_SCOPE(G_REFINE);
+    FLATMPC_PROF_SCOPE(G_REFINE);
     double zp[N2 + 1], zb[N2], dT[N2], dx[N2], D[N2];
     Arc a;
     if (!arc(N - 1, seq, N, tau, a)) return false;
@@ -2202,7 +2202,7 @@ bool GSolver::refine(const uint16_t* seq, int N, const double* tau) {
 // Residual rows of the junction conditions: one per switching row, evaluated on the side where
 // the row is inactive (control continuity). Returns -1 if there are more than NR.
 int GSolver::jrows(const uint16_t* seq, int N) {
-    LQOCP_PROF_SCOPE(G_JROWS);
+    FLATMPC_PROF_SCOPE(G_JROWS);
     int nr = 0;
     for (int j = 1; j < N; ++j) {
         const uint16_t L = seq[j - 1], Rr = seq[j], X = (uint16_t)(L ^ Rr);
@@ -2243,7 +2243,7 @@ bool GSolver::rowphi(const uint16_t* seq, int q, double G[MAXM], double* g0) con
 }
 
 double GSolver::resid(const uint16_t* seq, int N, const double* tau, double* rv) const {
-    LQOCP_PROF_SCOPE(G_RESID);
+    FLATMPC_PROF_SCOPE(G_RESID);
     double mx = 0.0;
     for (int q = 0; q < nr_; ++q) {
         double z[N2 + 1], wt[MAXM], G[MAXM], g0 = 0.0;
@@ -2261,7 +2261,7 @@ double GSolver::resid(const uint16_t* seq, int N, const double* tau, double* rv)
 // Jacobian of the junction residuals w.r.t. the junction times (implicit part): moving tau_j
 // injects the jump D_j into the homogeneous BVP. Columns in blocks of NB -> J_.
 bool GSolver::sens(const uint16_t* seq, int N, const double* tau) {
-    LQOCP_PROF_SCOPE(G_SENS);
+    FLATMPC_PROF_SCOPE(G_SENS);
     const int nj = N - 1;
     for (int b0 = 0; b0 < nj; b0 += NB) {
         const int nb = (nj - b0 < NB) ? nj - b0 : NB;
@@ -2366,7 +2366,7 @@ bool GSolver::cross(const uint16_t* seq, int N, const double* tn, uint16_t* sq, 
 // explicit part of d r_q / d tau_k: the evaluation point moves, z(tau_k^-)' = zdot, whose lambda
 // part -Q s - A^T lambda is the same on both sides
 double GSolver::explicit_term(const uint16_t* seq, int N, const double* tau, int q) const {
-    LQOCP_PROF_SCOPE(G_EXPL);
+    FLATMPC_PROF_SCOPE(G_EXPL);
     const int k = jq_[q];
     double z[N2 + 1], ld[MAXN], wt[MAXM], G[MAXM], g0, v = 0.0;
     zstart(seq, N, tau, k, z);
@@ -2386,7 +2386,7 @@ double GSolver::explicit_term(const uint16_t* seq, int N, const double* tau, int
 // Newton on the junction times with exact derivatives. Arc collapse inside a step is an exact
 // event. Fails fast when the residual does not contract. seq/N/tau are updated in place.
 bool GSolver::newton_tau(uint16_t* seq, int* Np, double* tau, int* its) {
-    LQOCP_PROF_SCOPE(G_NEWTON);
+    FLATMPC_PROF_SCOPE(G_NEWTON);
     *its = 0;
     int N = *Np;
     if (!bvp(seq, N, tau)) return false;
@@ -2413,7 +2413,7 @@ bool GSolver::newton_tau(uint16_t* seq, int* Np, double* tau, int* its) {
         if (chord) ++nchord;
         else ++nfresh;
         if (chord) {
-            LQOCP_PROF_SCOPE(N_CHORD);
+            FLATMPC_PROF_SCOPE(N_CHORD);
             for (int q = 0; q < nr; ++q) J_[q][nj] = (real)(-r[q]);
             for (int k = 0; k < nj; ++k) {              // stored reflections (v below the diagonal)
                 double s = hv[k] * J_[k][nj];
@@ -2423,7 +2423,7 @@ bool GSolver::newton_tau(uint16_t* seq, int* Np, double* tau, int* its) {
                 for (int q = k + 1; q < nr; ++q) J_[q][nj] = (real)(J_[q][nj] - s * J_[q][k]);
             }
         } else {
-        LQOCP_PROF_SCOPE(N_SENSQR);
+        FLATMPC_PROF_SCOPE(N_SENSQR);
         if (nr < nj || !sens(seq, N, tau)) { *Np = N; return false; }
         for (int q = 0; q < nr; ++q) {
             const int k = jq_[q];
@@ -2431,7 +2431,7 @@ bool GSolver::newton_tau(uint16_t* seq, int* Np, double* tau, int* its) {
             J_[q][nj] = (real)(-r[q]);
         }
         // Gauss-Newton step: least squares J d = -r by Householder QR (in place)
-        LQOCP_PROF_SCOPE(N_QR);
+        FLATMPC_PROF_SCOPE(N_QR);
         double jmax = 0.0;
         for (int q = 0; q < nr; ++q)
             for (int c = 0; c < nj; ++c) jmax = fmax(jmax, fabs(J_[q][c]));
@@ -2458,13 +2458,13 @@ bool GSolver::newton_tau(uint16_t* seq, int* Np, double* tau, int* its) {
         fact = !sing;
         }
         if (sing) { *Np = N; return false; }
-        LQOCP_PROF_SCOPE(N_SOLVE);
+        FLATMPC_PROF_SCOPE(N_SOLVE);
         for (int i = nj - 1; i >= 0; --i) {
             double s = J_[i][nj];
             for (int k = i + 1; k < nj; ++k) s -= J_[i][k] * d[k];
             d[i] = s / J_[i][i];
         }
-        LQOCP_PROF_END(N_SOLVE);
+        FLATMPC_PROF_END(N_SOLVE);
         // exact arc-collapse event along the full step
         double amax = 1.0;
         int jc = -1;
@@ -2478,7 +2478,7 @@ bool GSolver::newton_tau(uint16_t* seq, int* Np, double* tau, int* its) {
         // instead of stopping at the crossing without a merit test (measured: such events, swapped back and forth, took
         // most of the corrector's fresh Jacobians). Events are left for deaths (no swap partner) and the warm path.
         if (jc >= 0 && !warm_ && swapset(seq, N, jc) != 0xFFFFu) {
-            LQOCP_PROF_SCOPE(N_LSEARCH);
+            FLATMPC_PROF_SCOPE(N_LSEARCH);
             double ad = HUGE_VAL;                       // first event that is not a swap: the step stops short of it
             for (int j = 0; j <= nj; ++j) {
                 const double L = ((j == nj) ? p_->T : tau[j]) - ((j == 0) ? 0.0 : tau[j - 1]);
@@ -2513,7 +2513,7 @@ bool GSolver::newton_tau(uint16_t* seq, int* Np, double* tau, int* its) {
             if (!bvp(seq, N, tau)) { *Np = N; return false; }
         }
         if (jc >= 0) {
-            LQOCP_PROF_SCOPE(N_COLLAPSE);
+            FLATMPC_PROF_SCOPE(N_COLLAPSE);
             uint16_t sq[NA];                          // undo copy (tn is free here)
             const int N0 = N;
             for (int j = 0; j < N; ++j) sq[j] = seq[j];
@@ -2543,7 +2543,7 @@ bool GSolver::newton_tau(uint16_t* seq, int* Np, double* tau, int* its) {
         double nr0 = 0.0;
         for (int q = 0; q < nr; ++q) nr0 += r[q] * r[q];
         nr0 = sqrt(nr0);
-        LQOCP_PROF_SCOPE(N_LSEARCH);
+        FLATMPC_PROF_SCOPE(N_LSEARCH);
         double alpha = 1.0;
         bool acc = false;
         while (alpha > 1e-3) {
@@ -2556,7 +2556,7 @@ bool GSolver::newton_tau(uint16_t* seq, int* Np, double* tau, int* its) {
             }
             alpha *= 0.5;
         }
-        LQOCP_PROF_END(N_LSEARCH);
+        FLATMPC_PROF_END(N_LSEARCH);
         if (!acc && chord && bvp(seq, N, tau)) { fact = false; continue; }   // retry with a fresh J
         if (!acc) {
             bvp(seq, N, tau);                         // restore the state of tau
@@ -2578,7 +2578,7 @@ bool GSolver::newton_tau(uint16_t* seq, int* Np, double* tau, int* its) {
 
 // Exact event walk along the current BVP solution -> wseq_/wtau_ (round-off chatter removed)
 bool GSolver::propose(const uint16_t* seq, int N, const double* tau, int* ndeg) {
-    LQOCP_PROF_SCOPE(G_PROPOSE);
+    FLATMPC_PROF_SCOPE(G_PROPOSE);
     if (!gwalk(seq, N, tau, ndeg)) return false;
     for (int i = 1; i + 1 < wn_;) {
         const double len = wtau_[i] - wtau_[i - 1];
@@ -2597,7 +2597,7 @@ bool GSolver::propose(const uint16_t* seq, int N, const double* tau, int* ndeg) 
 // the exact walk; repeat with the walked structure (at most `rounds` times). On failure aseq_/atau_
 // hold the last iterate's structure.
 bool GSolver::correct(int* its, int* outer, int* ndeg, int rounds) {
-    LQOCP_PROF_SCOPE(G_CORRECT);
+    FLATMPC_PROF_SCOPE(G_CORRECT);
     uint16_t seq[NA];
     double tau[NA];
     int N = an_, retry = (rounds > 3) ? rounds : 1;   // walks after a failed Newton (warm: every round)
@@ -2655,7 +2655,7 @@ void GSolver::begin(GResult& R, int max_its) {
 // problem" on a hash mismatch, else null
 const char* GSolver::bfail() {
     if (bkey_ == 0xFFFFu) return nullptr;
-    if (bkey_ == 0x8000u) return LQOCP_STR("basis table does not match the problem");
+    if (bkey_ == 0x8000u) return FLATMPC_STR("basis table does not match the problem");
     static const char pre[] = "basis/dichotomy failed for key ";
     int i = 0, k = bkey_;
     for (; pre[i]; ++i) why_[i] = pre[i];
@@ -2670,48 +2670,48 @@ const char* GSolver::bfail() {
 bool GSolver::solve(GResult& R) { return cold(R, MAX_GEN_ITS); }
 
 bool GSolver::cold(GResult& R, int max_its) {
-    LQOCP_PROF_SCOPE(G_COLD);
+    FLATMPC_PROF_SCOPE(G_COLD);
     warm_ = false;
     begin(R, max_its);
     R.narcs = 0;
-    if (!x0ok_) { R.failure = LQOCP_STR("non-finite x0"); return false; }
+    if (!x0ok_) { R.failure = FLATMPC_STR("non-finite x0"); return false; }
     int its = 0, outer = 0, ndeg = 0, nsteps = 0;
     an_ = 1;
     aseq_[0] = 0;
     bool conv = false;
     const char* why = nullptr;
     if (!bvp(aseq_, 1, atau_)) {
-        R.failure = bfail() ? bfail() : p_->has_Qf ? LQOCP_STR("linear BVP singular (ill-conditioned data?)")
-                                                   : LQOCP_STR("linear BVP singular (infeasible endpoint?)");
+        R.failure = bfail() ? bfail() : p_->has_Qf ? FLATMPC_STR("linear BVP singular (ill-conditioned data?)")
+                                                   : FLATMPC_STR("linear BVP singular (infeasible endpoint?)");
         return false;
     }
     if (!p_->has_bounds) {
         cert_ = conv = true;
     } else {
         const double ratio = gmax_ratio(aseq_, 1, atau_);
-        if (!(ratio < HUGE_VAL)) { R.failure = LQOCP_STR("non-finite trajectory"); return false; }
+        if (!(ratio < HUGE_VAL)) { R.failure = FLATMPC_STR("non-finite trajectory"); return false; }
         if (ratio <= 1.0 && propose(aseq_, 1, atau_, &ndeg))
             cert_ = conv = (wn_ == 1 && wseq_[0] == 0);
         if (!conv && diverged(true))                 // (the plain solution is the PMP point of its own bound scale)
-            why = infeas_ ? LQOCP_STR("infeasible endpoint (no feasible input)") : LQOCP_STR("costate diverged (ill-conditioned: |x0| too large?)");
+            why = infeas_ ? FLATMPC_STR("infeasible endpoint (no feasible input)") : FLATMPC_STR("costate diverged (ill-conditioned: |x0| too large?)");
         if (!conv && !why) {
             // homotopy in the bound scale kappa: exact collapse events inside
             // the tau-Newton, secant predictor, step halving on failure
             double kap = 1.05 * fmax(ratio, 1.0);
             double dl = xlog(kap) * ((ratio <= KAP_PLAIN) ? 1.0 : 1.0 / 3.0);
             gscale(kap);
-            if (!bvp(aseq_, 1, atau_)) { R.failure = LQOCP_STR("linear BVP failed"); return false; }
+            if (!bvp(aseq_, 1, atau_)) { R.failure = FLATMPC_STR("linear BVP failed"); return false; }
             hn_ = 0;
             bool capped = false;
             uint16_t sseq[NA];
             double stau[NA];
             for (;;) {
                 if (kap == 1.0) { conv = true; break; }
-                if (infeas_ || diverged(true)) { why = infeas_ ? LQOCP_STR("infeasible endpoint (no feasible input)") : LQOCP_STR("costate diverged (ill-conditioned: |x0| too large?)"); break; }
-                if (budget_ <= 0) { why = LQOCP_STR("iteration cap reached"); break; }
-                if (dl < DL_MIN) { why = capped ? LQOCP_STR("arc capacity NA exceeded")
-                                         : p_->has_Qf ? LQOCP_STR("homotopy stalled at bound scale > 1 (ill-conditioned: |x0| too large?)")
-                                                      : LQOCP_STR("homotopy stalled at bound scale > 1 (bounds infeasible?)"); break; }
+                if (infeas_ || diverged(true)) { why = infeas_ ? FLATMPC_STR("infeasible endpoint (no feasible input)") : FLATMPC_STR("costate diverged (ill-conditioned: |x0| too large?)"); break; }
+                if (budget_ <= 0) { why = FLATMPC_STR("iteration cap reached"); break; }
+                if (dl < DL_MIN) { why = capped ? FLATMPC_STR("arc capacity NA exceeded")
+                                         : p_->has_Qf ? FLATMPC_STR("homotopy stalled at bound scale > 1 (ill-conditioned: |x0| too large?)")
+                                                      : FLATMPC_STR("homotopy stalled at bound scale > 1 (bounds infeasible?)"); break; }
                 const int sn = an_;
                 for (int i = 0; i < sn; ++i) sseq[i] = aseq_[i];
                 for (int i = 0; i + 1 < sn; ++i) stau[i] = atau_[i];
@@ -2749,7 +2749,7 @@ bool GSolver::cold(GResult& R, int max_its) {
                     an_ = sn;
                     for (int i = 0; i < sn; ++i) aseq_[i] = sseq[i];
                     for (int i = 0; i + 1 < sn; ++i) atau_[i] = stau[i];
-                    if (!bvp(aseq_, an_, atau_)) { why = LQOCP_STR("linear BVP failed (bounds infeasible?)"); break; }
+                    if (!bvp(aseq_, an_, atau_)) { why = FLATMPC_STR("linear BVP failed (bounds infeasible?)"); break; }
                 }
             }
         }
@@ -2766,11 +2766,11 @@ bool GSolver::cold(GResult& R, int max_its) {
 // converged = false. A previous plan that is not converged and violates PMP by more than WRESET*R
 // (a stale active set asking for inputs far outside the box) is not reused: cold restart.
 bool GSolver::solve_warm(GResult& R, int max_its, double dt) {
-    LQOCP_PROF_SCOPE(G_WARM);
-    if (!isfinite(dt)) { R.converged = false; R.failure = LQOCP_STR("dt not finite"); return false; }
+    FLATMPC_PROF_SCOPE(G_WARM);
+    if (!isfinite(dt)) { R.converged = false; R.failure = FLATMPC_STR("dt not finite"); return false; }
     if (R.narcs < 1 || R.narcs > NA || !x0ok_ || (!R.converged && !(R.pmp_violation <= WRESET * R_)))
         return cold(R, max_its);
-    LQOCP_PROF_SCOPE(G_SHIFT);
+    FLATMPC_PROF_SCOPE(G_SHIFT);
     const double T = p_->T;
     an_ = 0;
     for (int k = 0; k < R.narcs; ++k) {
@@ -2781,18 +2781,18 @@ bool GSolver::solve_warm(GResult& R, int max_its, double dt) {
         if (!last) atau_[an_] = t1;
         ++an_;
     }
-    LQOCP_PROF_END(G_SHIFT);
+    FLATMPC_PROF_END(G_SHIFT);
     begin(R, max_its);
     warm_ = true;
     int its = 0, outer = 0, ndeg = 0;
     if (correct(&its, &outer, &ndeg, 12)) return finish(R, true, nullptr, its, 0, ndeg);
-    if (infeas_) return finish(R, false, LQOCP_STR("infeasible endpoint (no feasible input)"), its, 0, ndeg);
+    if (infeas_) return finish(R, false, FLATMPC_STR("infeasible endpoint (no feasible input)"), its, 0, ndeg);
     if (budget_ > 0 && !capfail_) {                    // cold fallback with the iterations left
         const bool ok = cold(R, budget_);
         R.iterations += its;
         return ok;
     }
-    return finish(R, false, capfail_ ? LQOCP_STR("arc capacity NA exceeded") : LQOCP_STR("iteration cap reached"), its, 0, ndeg);
+    return finish(R, false, capfail_ ? FLATMPC_STR("arc capacity NA exceeded") : FLATMPC_STR("iteration cap reached"), its, 0, ndeg);
 }
 
 // Terminal condition of the plan the arcs represent: z(T) of the last arc. (The BVP recovers the arcs backward from
@@ -2804,7 +2804,7 @@ bool GSolver::solve_warm(GResult& R, int max_its, double dt) {
 // terms of s(T)). Returns max_i |F_i| / a_i; *jf = 1/2 |Cf (s(T) - xf)|^2 at
 // zT_ (factored: e'Qf e cancels below 0 for an ill-conditioned Qf).
 double GSolver::gterm(double* jf) const {
-    LQOCP_PROF_SCOPE(G_GTERM);
+    FLATMPC_PROF_SCOPE(G_GTERM);
     const GResult& R = *R_out;
     const int n = n_;
     double z[N2 + 1], za[N2], sg[MAXN], r = 0.0;
@@ -2860,7 +2860,7 @@ double GSolver::gterm(double* jf) const {
 // more than its rounding proves that no such input exists: exact, no threshold. nu = -+lambda(T) of the BVP solution in
 // place (an infeasible problem's costate runs off along a separating nu; any nu is valid, so both signs are tried).
 bool GSolver::infeasible() const {
-    LQOCP_PROF_SCOPE(G_INFEAS);
+    FLATMPC_PROF_SCOPE(G_INFEAS);
     static_assert(MAXK == 4, "g = g[0..3]: g' has degree <= 2");
     if (p_->has_Qf || !p_->has_bounds || !mreg_) return false;
     auto pv = [](const double* c, double x) { double v = 0.0; for (int k = MAXK - 1; k >= 0; --k) v = v * x + c[k]; return v; };
@@ -2945,7 +2945,7 @@ bool GSolver::infeasible() const {
 // shortcut: no test without a certificate (fixed endpoint, M singular) or with 0 outside the box (Qf, jbnd_ < 0): the
 // homotopy's step floor or the iteration cap ends a diverging run there; a feasible point's cost would be the upgrade.
 bool GSolver::diverged(bool pmp) {
-    LQOCP_PROF_SCOPE(G_DIVERGED);
+    FLATMPC_PROF_SCOPE(G_DIVERGED);
     if (!p_->has_Qf) return infeas_ = infeasible();
     if (!pmp) return false;
     if (jbnd_ != jbnd_) free_bound();
@@ -2991,7 +2991,7 @@ void GSolver::free_bound() {
 }
 
 bool GSolver::finish(GResult& R, bool conv, const char* why, int its, int nsteps, int ndeg) {
-    LQOCP_PROF_SCOPE(G_FINISH);
+    FLATMPC_PROF_SCOPE(G_FINISH);
     R.iterations = its;
     R.outer_iterations = nsteps;
     R.degenerate_events = ndeg;
@@ -3002,7 +3002,7 @@ bool GSolver::finish(GResult& R, bool conv, const char* why, int its, int nsteps
     const bool cert = conv && cert_ && !loose;
     if (!cert && !bvp(aseq_, an_, atau_)) {
         R.narcs = 0;                                   // R.x is not a plan
-        R.failure = why ? why : LQOCP_STR("linear BVP failed");
+        R.failure = why ? why : FLATMPC_STR("linear BVP failed");
         return false;
     }
     R.narcs = an_;
@@ -3019,7 +3019,7 @@ bool GSolver::finish(GResult& R, bool conv, const char* why, int its, int nsteps
     for (double r0 = HUGE_VAL; conv && budget_ > 0 && !(R.residual <= rtol) && R.residual < r0; --budget_) {
         r0 = R.residual;
         if (!refine(R.S, R.narcs, R.t1)) {
-            if (!bvp(aseq_, an_, atau_)) { R.narcs = 0; R.failure = LQOCP_STR("linear BVP failed"); return false; }
+            if (!bvp(aseq_, an_, atau_)) { R.narcs = 0; R.failure = FLATMPC_STR("linear BVP failed"); return false; }
             R.residual = gterm(&jf);
             break;
         }
@@ -3031,15 +3031,15 @@ bool GSolver::finish(GResult& R, bool conv, const char* why, int its, int nsteps
     R.pmp_violation = wthr_;
     if (!(cert && !ref && wrat_ <= 1.0 && wthr_ <= BOXTOL * R_))
         rat = gverify(R.S, R.narcs, R.t1, jbound(R.S, R.narcs, R.t1), &R.pmp_violation);
-    if (conv && !(rat <= 1.0)) { conv = false; why = LQOCP_STR("optimality check failed"); }   // NaN fails
-    if (conv && !(R.residual <= rtol)) { conv = false; why = LQOCP_STR("terminal condition check failed"); }
+    if (conv && !(rat <= 1.0)) { conv = false; why = FLATMPC_STR("optimality check failed"); }   // NaN fails
+    if (conv && !(R.residual <= rtol)) { conv = false; why = FLATMPC_STR("terminal condition check failed"); }
     // the state the applied input drives is the plan's to the box spec (BOXTOL: a decade below the 1e-6 acceptance of
     // the exact re-simulation; GTOL is not reachable here: an honest stiff plan's gap is EPS |H| times its terms)
-    if (conv && !(xgap(R) <= BOXTOL)) { conv = false; why = LQOCP_STR("plan state does not follow its input"); }
+    if (conv && !(xgap(R) <= BOXTOL)) { conv = false; why = FLATMPC_STR("plan state does not follow its input"); }
     R.cost = loose ? HUGE_VAL : gcost(R.S, R.narcs, R.t1, gends(R.S, R.narcs, R.t1)) + jf;
-    if (conv && !isfinite(R.cost)) { conv = false; why = LQOCP_STR("non-finite cost"); }
+    if (conv && !isfinite(R.cost)) { conv = false; why = FLATMPC_STR("non-finite cost"); }
     R.converged = conv;
-    R.failure = conv ? nullptr : bfail() ? bfail() : (why ? why : LQOCP_STR("not converged"));
+    R.failure = conv ? nullptr : bfail() ? bfail() : (why ? why : FLATMPC_STR("not converged"));
     return conv;
 }
 
@@ -3060,7 +3060,7 @@ void GSolver::eval_x(const GResult& R, double t, double x[MAXN]) const {
 
 // u = Lc^-T vt (R = Lc Lc^T), saturated to lo <= M u <= hi
 void GSolver::clampu(double* u) const {
-    LQOCP_PROF_SCOPE(G_CLAMPU);
+    FLATMPC_PROF_SCOPE(G_CLAMPU);
     for (int i = m_ - 1; i >= 0; --i) {
         double s = u[i];
         for (int k = i + 1; k < m_; ++k) s -= Lc_[k][i] * u[k];
@@ -3103,7 +3103,7 @@ bool GSolver::eval_u(const GResult& R, double t, double u[MAXM]) const {
 
 // mean input over [t0, t1] (closed form); u is left unchanged on failure
 bool GSolver::mean_u(const GResult& R, double t0, double t1, double u[MAXM]) const {
-    LQOCP_PROF_SCOPE(G_MEANU);
+    FLATMPC_PROF_SCOPE(G_MEANU);
     double v[MAXM] = {0.0, 0.0, 0.0, 0.0};
     if (R.narcs < 1 || !(t1 > t0)) return false;
     Arc a;
@@ -3133,4 +3133,4 @@ int GSolver::switch_times(const GResult& R, double* out, int maxout) const {
     return k;
 }
 
-}  // namespace lqocp
+}  // namespace flatmpc

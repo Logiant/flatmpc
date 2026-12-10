@@ -1,7 +1,7 @@
 // Tier 2: thrust box + first-order state box, energy cost. See include/flatmpc/state.hpp.
-// Compiled out by -DLQOCP_NO_STATE (tier-1-only builds: the tier-1 scratch is then too small for tier 2) and by
-// -DLQOCP_FLOAT (tier 2 is double-only).
-#if !defined(LQOCP_NO_STATE) && !defined(LQOCP_FLOAT)
+// Compiled out by -DFLATMPC_NO_STATE (tier-1-only builds: the tier-1 scratch is then too small for tier 2) and by
+// -DFLATMPC_FLOAT (tier 2 is double-only).
+#if !defined(FLATMPC_NO_STATE) && !defined(FLATMPC_FLOAT)
 #include "../include/flatmpc/state.hpp"
 #include "internal.hpp"
 
@@ -9,7 +9,7 @@
 #include <stdio.h>
 #include <string.h>
 
-namespace lqocp {
+namespace flatmpc {
 
 // Continuation driver: follow a solved problem at s = 0 to the target at s = 1.
 // Step control only; the client owns the unknowns, the residual, its exact Jacobian and the events.
@@ -73,7 +73,7 @@ int proots(const double* a, int len, double L, double* out) {
 }  // namespace
 
 bool StateSolver::setup(const Problem& p, const double* slo, const double* shi) {
-    LQOCP_PROF_SCOPE(S_SETUP);
+    FLATMPC_PROF_SCOPE(S_SETUP);
     nsa_ = 0;
     hs_ = 1.0;
     hS_ = 0xFFFFu;
@@ -233,7 +233,7 @@ bool proj(int m, const double (*a)[MAXM], const double* b, int ne, int nc, const
 // sig[j] the pin multiplier of chain j in w units (R v = w - sig_j e_j - ...). Pv = nullptr: not wanted. false: singular.
 bool StateSolver::kkt(uint16_t S, const double Wc[MAXM][4], double Pv[MAXM][MAXM], double Vv[MAXM][4],
                       double phi[2 * MAXM][4], bool has[2 * MAXM], double sig[MAXM][4]) const {
-    LQOCP_PROF_SCOPE(S_KKT);
+    FLATMPC_PROF_SCOPE(S_KKT);
     const Solver& B = base_;
     const int m = B.m_;
     double rw[MAXM][MAXM], rh[MAXM];
@@ -369,7 +369,7 @@ bool StateSolver::pset(const double Wc[MAXM][4], uint16_t pin, double t, double 
 
 // Event walk (Solver::walk) on each piece between boundary-arc junctions
 bool StateSolver::walk(const double* c, const double* y, Ev& e) const {
-    LQOCP_PROF_SCOPE(S_WALK);
+    FLATMPC_PROF_SCOPE(S_WALK);
     const Solver& B = base_;
     const double T = B.p_->T;
     double bp[2 * MAXSA + 2];
@@ -440,7 +440,7 @@ void StateSolver::vpoly(const uint16_t* S, const double* tau, int n, int a, cons
 
 // F = -grad D (terminal residual, then D_top(t1) - b per arc); H = -Hess D in H_ when wantH (with Qf: after hfin)
 bool StateSolver::evaluate(const double* y, Ev& e, bool wantH) {
-    LQOCP_PROF_SCOPE(S_EVAL);
+    FLATMPC_PROF_SCOPE(S_EVAL);
     double c[MAXN];
     cvec(y, c);
     return walk(c, y, e) && integrate(c, y, e, wantH);
@@ -448,7 +448,7 @@ bool StateSolver::evaluate(const double* y, Ev& e, bool wantH) {
 
 // the integrals of evaluate (own frame: its buffers are not on the stack under walk)
 __attribute__((noinline)) bool StateSolver::integrate(const double* c, const double* y, Ev& e, bool wantH) {
-    LQOCP_PROF_SCOPE(S_INTEG);
+    FLATMPC_PROF_SCOPE(S_INTEG);
     const Solver& B = base_;
     const Problem& p = *B.p_;
     const int n = B.n_, ny = n + nsa_;
@@ -573,7 +573,7 @@ void StateSolver::hfin() {
 
 // Newton on the concave dual for fixed junction times (as tier 1, plus the arcs' Delta)
 bool StateSolver::inner(double* y, int max_its) {
-    LQOCP_PROF_SCOPE(S_INNER);
+    FLATMPC_PROF_SCOPE(S_INNER);
     const int ny = base_.n_ + nsa_;
     int cur = 0;
     double y0 = 1.0;
@@ -637,7 +637,7 @@ double StateSolver::wbasis(int i, double t, double tm) const {
 // polynomial, so F_th is the jump of the integrand at th (thrust events inside a piece keep v continuous)
 // and g_th = v_j'(th). J may point into H_ (written only after H_ is factored).
 bool StateSolver::gres(const double* y, double* g, int* ng, double* vs, double* J, const double* zs, double* dgs) {
-    LQOCP_PROF_SCOPE(S_GRES);
+    FLATMPC_PROF_SCOPE(S_GRES);
     const Solver& B = base_;
     const Problem& p = *B.p_;
     const Ev& e = ev_[0];
@@ -757,7 +757,7 @@ static bool lsq(const double* J, const double* g, int ng, int nu, double* N, dou
 // dth = d(free junction times)/ds and dy = dy/ds by the implicit function theorem through the inner KKT
 // (F(y, th, s) = 0) and the junction conditions (g(y, th) = 0): J dth = -dg/ds|th, dy = -H^-1 (F_s + F_th dth).
 bool StateSolver::tangent(const double* y, double* dth, double* dy) {
-    LQOCP_PROF_SCOPE(S_TANGENT);
+    FLATMPC_PROF_SCOPE(S_TANGENT);
     const int n = base_.n_, ny = n + nsa_;
     double g[2 * MAXSA], dgs[2 * MAXSA], vs;
     int ng;
@@ -780,7 +780,7 @@ bool StateSolver::tangent(const double* y, double* dth, double* dy) {
 // Newton (exact Jacobian, gres) on the free junction times: dJ/dt = 0 at each (see gres).
 // false with collapsed_ = q: arc q collapsed (t2 <= t1).
 bool StateSolver::junctions(double* y, int max_its, int* outer) {
-    LQOCP_PROF_SCOPE(S_JUNCTIONS);
+    FLATMPC_PROF_SCOPE(S_JUNCTIONS);
     const double T = base_.p_->T;
     const int ny = base_.n_ + nsa_;
     for (int it = 0; it < 40; ++it) {
@@ -855,7 +855,7 @@ bool StateSolver::junctions(double* y, int max_its, int* outer) {
 // of v_j). With tw >= 0: the crossings of the bound around tw (entry ta, exit tb).
 double StateSolver::scan(const double* c, const double* y, int j, int side, double tw, double* twout,
                          double* ta, double* tb) const {
-    LQOCP_PROF_SCOPE(S_SCAN);
+    FLATMPC_PROF_SCOPE(S_SCAN);
     const Solver& B = base_;
     const Ev& e = ev_[0];
     const double T = B.p_->T, b = bnd(j, side);
@@ -914,7 +914,7 @@ static double pbound(const double* a, int len, double L, double* lb) {
 // extrema of the states of relative degree > 1 (only verified): hiord_, hiidx_; likewise skipped where pbound shows them
 // inside their box.
 void StateSolver::peaks(const double* c, const double* y, double* pk, double* tk, bool hi) const {
-    LQOCP_PROF_SCOPE(S_SCAN);
+    FLATMPC_PROF_SCOPE(S_SCAN);
     const Solver& B = base_;
     const Ev& e = ev_[0];
     double top[2 * MAXM], x[MAXN], V[MAXM][4], av[4];
@@ -984,7 +984,7 @@ void StateSolver::peaks(const double* c, const double* y, double* pk, double* tk
 
 double StateSolver::check(const double* y, int* wc, int* ws, double* ta, double* tb, double* twout,
                           double* psign, double* ppmp, int* sq, double* st) const {
-    LQOCP_PROF_SCOPE(S_CHECK);
+    FLATMPC_PROF_SCOPE(S_CHECK);
     const Solver& B = base_;
     const Ev& e = ev_[0];
     const double T = B.p_->T;
@@ -1311,7 +1311,7 @@ void StateSolver::drop(int q, double* y, unsigned* gone) {
 }
 
 void StateSolver::fill(StateResult& r) const {
-    LQOCP_PROF_SCOPE(S_FILL);
+    FLATMPC_PROF_SCOPE(S_FILL);
     const Ev& e = ev_[0];
     r.narcs = e.narcs;
     for (int a = 0; a < e.narcs; ++a) r.S[a] = e.S[a];
@@ -1351,7 +1351,7 @@ __attribute__((noinline)) bool StateSolver::cold(StateResult& r) {
 // Junction solver from the arcs and dual iterate in r (the corrector of the continuation). Iterations count
 // into its_ / r.outer; the inner solves stop at the call's total budget cap_.
 bool StateSolver::run(StateResult& r) {
-    LQOCP_PROF_SCOPE(S_RUN);
+    FLATMPC_PROF_SCOPE(S_RUN);
     const Solver& B = base_;
     const int n = B.n_;
     const double T = B.p_->T;
@@ -1459,7 +1459,7 @@ bool StateSolver::run(StateResult& r) {
                     tb = fmax(tb, a.t2);
                 }
             }
-            if (k == MAXSA) { why = "state arc capacity LQOCP_MAXSA exceeded"; break; }
+            if (k == MAXSA) { why = "state arc capacity FLATMPC_MAXSA exceeded"; break; }
             if (gone & (1u << wc)) {                         // the arc collapsed but the violation is back
                 snprintf(why_, sizeof why_, "arc order rejected: %s (boundary arc on %c collapsed, violation remains)", seq, CH[wc]);
                 why = why_;
@@ -1529,7 +1529,7 @@ bool StateSolver::run(StateResult& r) {
 }
 
 bool StateSolver::solve_warm(StateResult& r, int max_its, double dt) {
-    LQOCP_PROF_SCOPE(S_WARM);
+    FLATMPC_PROF_SCOPE(S_WARM);
     if (!isfinite(dt)) { r.converged = false; r.failure = "dt not finite"; return false; }
     const double T = base_.p_->T;
     const int n = base_.n_;
@@ -1619,7 +1619,7 @@ __attribute__((noinline)) void StateSolver::stalled(StateResult& r, double s) { 
     r.failure = why_;
 }
 
-// Continuation client (lqocp_cont.hpp) for the bound homotopy: s = 0 is the arc-free (tier-1)
+// Continuation client (flatmpc_cont.hpp) for the bound homotopy: s = 0 is the arc-free (tier-1)
 // solution in r.y, each violated bound starts at that plan's peak (start), b(s) = s target + (1 - s) peak.
 // correct = the junction solver (run: Newton corrector, arc insertion at new violations = births, collapse /
 // wrong sign = deaths) at b(s1); predict = the exact IFT tangent.
@@ -1681,7 +1681,7 @@ __attribute__((noinline)) bool StateSolver::homotopy(StateResult& r) {
 
 // Cold solve: tier 1, then the bound continuation. The first step is s = 0 -> 1, i.e. the direct solve.
 bool StateSolver::solve(StateResult& r) {
-    LQOCP_PROF_SCOPE(S_SOLVE);
+    FLATMPC_PROF_SCOPE(S_SOLVE);
     hs_ = 1.0;
     its_ = 0;
     cap_ = 1 << 30;
@@ -1736,7 +1736,7 @@ void StateSolver::eval_x(const StateResult& r, double t, double x[MAXN]) const {
 }
 
 bool StateSolver::mean_u(const StateResult& r, double t0, double t1, double u[MAXM]) const {
-    LQOCP_PROF_SCOPE(S_MEANU);
+    FLATMPC_PROF_SCOPE(S_MEANU);
     if (r.narcs < 1 || !(t1 > t0)) return false;
     double c[MAXN], V[MAXM][4], av[4], acc[MAXM] = {0.0, 0.0, 0.0, 0.0};
     cvec(r.y, c);
@@ -1756,6 +1756,6 @@ bool StateSolver::mean_u(const StateResult& r, double t0, double t1, double u[MA
     return true;
 }
 
-}  // namespace lqocp
+}  // namespace flatmpc
 
-#endif  // !LQOCP_NO_STATE && !LQOCP_FLOAT
+#endif  // !FLATMPC_NO_STATE && !FLATMPC_FLOAT

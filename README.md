@@ -15,9 +15,9 @@ sequence of closed-form arcs joined at junctions. The solver finds the junctions
 ## Solver tiers
 | Tier | Problem | C++ class | Status |
 |---|---|---|---|
-| 1 | Energy cost + input box (Q = 0, terminal cost or fixed endpoint) | `lqocp::Solver` | Done. Dual Newton (cold) plus Newton on the switch times (warm MPC steps); double and float |
-| 2 | Tier 1 + first-order state box (rates, z speed) | `lqocp::StateSolver` | Works when it converges (bound homotopy + junction Newton); MPC needs a warm cap of about 100 iterations |
-| 3 | General LQ cost (Q ≠ 0) | `lqocp::GSolver` | Works; every result passes a verification gate or is reported as a failure. Cold solve slower than TinyMPC, warm MPC step faster. On TINY the cold homotopy stalls (a reported failure) for Q ≤ 1e-6 to 1e-8 × TINY's Q and at Q = 0 (a fixed endpoint at Q = 0 is reported as "linear BVP singular"); tier 1 solves Q = 0 |
+| 1 | Energy cost + input box (Q = 0, terminal cost or fixed endpoint) | `flatmpc::Solver` | Done. Dual Newton (cold) plus Newton on the switch times (warm MPC steps); double and float |
+| 2 | Tier 1 + first-order state box (rates, z speed) | `flatmpc::StateSolver` | Works when it converges (bound homotopy + junction Newton); MPC needs a warm cap of about 100 iterations |
+| 3 | General LQ cost (Q ≠ 0) | `flatmpc::GSolver` | Works; every result passes a verification gate or is reported as a failure. Cold solve slower than TinyMPC, warm MPC step faster. On TINY the cold homotopy stalls (a reported failure) for Q ≤ 1e-6 to 1e-8 × TINY's Q and at Q = 0 (a fixed endpoint at Q = 0 is reported as "linear BVP singular"); tier 1 solves Q = 0 |
 
 Tier selection (`flatmpc_cli`): a state box selects tier 2, else Q ≠ 0 selects tier 3, else tier 1. The diagrams below
 show the pipeline; the second one is the tier-3 solver in detail.
@@ -140,10 +140,10 @@ g++ -O2 -std=c++14 -fno-exceptions -Iinclude -o flatmpc_cli cli/flatmpc_cli.cpp 
 g++ -O2 -std=c++14 -fno-exceptions -Iinclude -o my_app my_app.cpp src/common.cpp src/energy.cpp   # tier 1 only
 ```
 In your code, `#include "flatmpc/flatmpc.hpp"` (or `<flatmpc.h>` as a PlatformIO/Arduino library: this repository is
-one, via `library.json`). Build flags: `-DLQOCP_FLOAT` (tier 1 in single precision), `-DLQOCP_NO_STATE` (tier 1
-without tier 2's scratch), `-DLQOCP_FLASH=PROGMEM` (constant tables in flash). The CLI needs all tiers, so build it
-without `-DLQOCP_FLOAT` and `-DLQOCP_NO_STATE` (with them, build just the library you need, e.g.
-`make bin/libflatmpc_energy.a CXXFLAGS="-O2 -std=c++14 -DLQOCP_FLOAT -DLQOCP_NO_STATE"`).
+one, via `library.json`). Build flags: `-DFLATMPC_FLOAT` (tier 1 in single precision), `-DFLATMPC_NO_STATE` (tier 1
+without tier 2's scratch), `-DFLATMPC_FLASH=PROGMEM` (constant tables in flash). The CLI needs all tiers, so build it
+without `-DFLATMPC_FLOAT` and `-DFLATMPC_NO_STATE` (with them, build just the library you need, e.g.
+`make bin/libflatmpc_energy.a CXXFLAGS="-O2 -std=c++14 -DFLATMPC_FLOAT -DFLATMPC_NO_STATE"`).
 
 The CLI prints one JSON line: cost, switch times, iterations, solve time, converged. `out.csv` holds the trajectory
 (t, state, input). A problem file is plain whitespace-separated numbers:

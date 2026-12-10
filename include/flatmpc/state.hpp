@@ -6,18 +6,18 @@
 // continuous). For fixed junction times the problem is tier 1 plus the pin and the interior point
 // condition D_top_j(t1) = b; its concave dual adds one unknown per arc (the step Delta of w_j
 // before t1). The junction times come from Newton on the two control-continuity conditions.
-// Same embedded rules as lqocp.hpp: fixed sizes, no heap, no exceptions.
-#ifndef LQOCP_STATE_HPP
-#define LQOCP_STATE_HPP
+// Same embedded rules as flatmpc.hpp: fixed sizes, no heap, no exceptions.
+#ifndef FLATMPC_STATE_HPP
+#define FLATMPC_STATE_HPP
 
 #include <math.h>
 
 #include "energy.hpp"
 
-namespace lqocp {
+namespace flatmpc {
 
-static_assert(sizeof(real) == sizeof(double), "tier 2 (StateSolver) is double-only: build without LQOCP_FLOAT");
-constexpr int MAXSA = LQOCP_MAXSA;   // max boundary (state) arcs
+static_assert(sizeof(real) == sizeof(double), "tier 2 (StateSolver) is double-only: build without FLATMPC_FLOAT");
+constexpr int MAXSA = FLATMPC_MAXSA;   // max boundary (state) arcs
 constexpr int NY = MAXN + MAXSA;     // dual unknowns: nu (or mu with Qf), then one Delta per arc
 
 struct StateArc {
@@ -59,7 +59,7 @@ public:
     // dt: time the horizon moved since r was computed (r converged or not). Arcs move left by dt (an arc that
     // now starts at or before 0 starts at 0 if x0 is on its bound, else it is dropped; one that ended is
     // dropped); the dual polynomial is Taylor-shifted exactly (as Solver::solve_warm; the Deltas move with
-    // their entries). Update x0 with set_x0 first. MPC policy: see MpcPlan (lqocp.hpp).
+    // their entries). Update x0 with set_x0 first. MPC policy: see MpcPlan (flatmpc.hpp).
     bool solve_warm(StateResult& r, int max_its, double dt);
     bool solve_warm(StateResult&, double, double) = delete;   // a swapped (r, dt, max_its) call: a compile error
     bool set_x0(const double* x0) { return base_.set_x0(x0); }
@@ -107,7 +107,7 @@ private:
     bool cut_ = false;               // run: cut an arc where eta < 0 (fallback after a stalled continuation)
     mutable bool jump_ = false;      // check: lpsign takes every arc (a stalled junction Newton: jump junction?)
 
-    struct Hom;                      // continuation client (lqocp_cont.hpp)
+    struct Hom;                      // continuation client (flatmpc_cont.hpp)
     bool run(StateResult& r);
     bool homotopy(StateResult& r);
     bool cold(StateResult& r);
@@ -148,6 +148,6 @@ private:
                const StateArc* sa, int nsa, double V[MAXM][4]) const;
 };
 
-}  // namespace lqocp
+}  // namespace flatmpc
 
 #endif

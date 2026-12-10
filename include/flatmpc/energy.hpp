@@ -1,10 +1,10 @@
 // Tier 1: energy cost (Q = 0, optional Qf) with an input box: Solver, Result.
-#ifndef LQOCP_ENERGY_HPP
-#define LQOCP_ENERGY_HPP
+#ifndef FLATMPC_ENERGY_HPP
+#define FLATMPC_ENERGY_HPP
 
 #include "core.hpp"
 
-namespace lqocp {
+namespace flatmpc {
 
 // Energy-cost plan: v(t) on arc a is the projection of w(t) (from c) on the face of set S[a]
 // (v = P w + q with P, q = affine(S), recomputed when needed).
@@ -56,7 +56,7 @@ public:
     double horizon() const { return p_->T; }
 
 private:
-    friend class StateSolver;        // tier 2 (lqocp_state.hpp) reuses the setup data
+    friend class StateSolver;        // tier 2 (flatmpc_state.hpp) reuses the setup data
     struct Eval {                    // energy newton: evaluation of one iterate c (its ds(T)/dc is in G_)
         int narcs;
         uint16_t S[MAXARC_E];
@@ -87,13 +87,13 @@ private:
     real Lc_[MAXM][MAXM], Lci_[MAXM][MAXM];       // R = Lc Lc^T; projection in vt = Lc^T v
     real Lm_[MAXN * MAXN], Linv_[MAXN * MAXN];   // energy: c = Lm nu
     real Cf_[MAXN * MAXN], g_[MAXN];             // Qf = Cf^T Cf; g = Cf (xf - e^{AT} x0)
-    // scratch sizes in doubles: tier-1 solve; tier 2 (lqocp_state.hpp: H (NY x NY) and Z (NY x 2 MAXSA))
+    // scratch sizes in doubles: tier-1 solve; tier 2 (flatmpc_state.hpp: H (NY x NY) and Z (NY x 2 MAXSA))
     static constexpr int XS_T1 = (sizeof(EnergyWork) + 2 * MAXN * MAXN * sizeof(real)) / sizeof(double);
-    static constexpr int XS_NY = MAXN + LQOCP_MAXSA;
-#ifdef LQOCP_NO_STATE                // build without StateSolver: no tier-2 scratch (lqocp_state.hpp's static_assert then fails)
+    static constexpr int XS_NY = MAXN + FLATMPC_MAXSA;
+#ifdef FLATMPC_NO_STATE                // build without StateSolver: no tier-2 scratch (flatmpc_state.hpp's static_assert then fails)
     static constexpr int XS_T2 = 0;
 #else
-    static constexpr int XS_T2 = XS_NY * XS_NY + (XS_NY * (XS_NY + 1) / 2 > XS_NY * 2 * LQOCP_MAXSA ? XS_NY * (XS_NY + 1) / 2 : XS_NY * 2 * LQOCP_MAXSA);
+    static constexpr int XS_T2 = XS_NY * XS_NY + (XS_NY * (XS_NY + 1) / 2 > XS_NY * 2 * FLATMPC_MAXSA ? XS_NY * (XS_NY + 1) / 2 : XS_NY * 2 * FLATMPC_MAXSA);
 #endif
     union {                          // tier-1 solve scratch; StateSolver reuses it as xs_ after the tier-1 solve
         struct {
@@ -147,6 +147,6 @@ private:
     real verify(const uint16_t* S, const real* tau, int n, const real* c, real* amp = nullptr) const;
 };
 
-}  // namespace lqocp
+}  // namespace flatmpc
 
 #endif

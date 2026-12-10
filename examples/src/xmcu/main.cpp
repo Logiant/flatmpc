@@ -12,8 +12,8 @@
 volatile double sink;
 
 #if defined(PROG_OURS)
-static lqocp::Solver es;
-static lqocp::Result er;
+static flatmpc::Solver es;
+static flatmpc::Result er;
 
 int main() {
     double u[4], x[12];

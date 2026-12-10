@@ -13,38 +13,38 @@
 //
 // Embedded-friendly core: fixed-size arrays only, no heap allocation, no exceptions, no STL.
 // Declare Solver/Result static/global on a microcontroller.
-#ifndef LQOCP_CORE_HPP
-#define LQOCP_CORE_HPP
+#ifndef FLATMPC_CORE_HPP
+#define FLATMPC_CORE_HPP
 
 #include <stdint.h>
 #include "prof.hpp"
 
-namespace lqocp {
+namespace flatmpc {
 
-// Scalar type (-DLQOCP_FLOAT: float) of the energy-cost solver (tier 1) and of the general-cost
+// Scalar type (-DFLATMPC_FLOAT: float) of the energy-cost solver (tier 1) and of the general-cost
 // solver's junction Jacobian and sensitivities. The general-cost arithmetic, relations and arc
 // coefficients are always double: TINY's R (cond 2e6) amplifies float round-off in the costate
 // beyond the junction tolerance.
-#ifdef LQOCP_FLOAT
+#ifdef FLATMPC_FLOAT
 typedef float real;
 #else
 typedef double real;
 #endif
 
-#ifndef LQOCP_MAXSA
-#define LQOCP_MAXSA 6                // tier 2: max boundary (state) arcs; sizes the shared scratch below
+#ifndef FLATMPC_MAXSA
+#define FLATMPC_MAXSA 6                // tier 2: max boundary (state) arcs; sizes the shared scratch below
 #endif
 constexpr int MAXM = 4;              // inputs / chains
 constexpr int MAXN = 12;             // states = sum of chain orders
 constexpr int MAXK = 4;              // max chain order (energy cost: 4-pt Gauss-Legendre is exact, |v|^2 has degree 2K-2)
 constexpr int MAXARC = 64;           // max switch times printed by the CLI
 constexpr int MAXJ = MAXARC - 1;     // max junctions (switch times)
-#ifndef LQOCP_MAXARC_E
-#define LQOCP_MAXARC_E 32
+#ifndef FLATMPC_MAXARC_E
+#define FLATMPC_MAXARC_E 32
 #endif
-constexpr int MAXARC_E = LQOCP_MAXARC_E;   // energy cost: max arcs (overflow -> Result.failure)
+constexpr int MAXARC_E = FLATMPC_MAXARC_E;   // energy cost: max arcs (overflow -> Result.failure)
 constexpr int MAXJ_E = MAXARC_E - 1;
-static_assert(MAXARC_E >= 2, "LQOCP_MAXARC_E must be >= 2");
+static_assert(MAXARC_E >= 2, "FLATMPC_MAXARC_E must be >= 2");
 constexpr int MAXSETS = 81;          // 3^MAXM candidate active sets
 constexpr int MAX_OUTER = 50;
 constexpr int MAX_NEWTON = 50;
@@ -55,10 +55,10 @@ constexpr double KAP_PLAIN = 3.0;    // violation ratio up to which kappa0 -> 1 
 constexpr int MAX_GEN_ITS = 1000;    // total Newton iterations, general cost (all homotopy steps)
 constexpr double DL_MIN = 1e-3;      // homotopy stall: a step in log kappa below this ends the cold solve
 constexpr int NPOLY = 2 * MAXK + 1;  // terms of an arc's centre polynomial: nilpotency index + 1
-#ifndef LQOCP_NSD
-#define LQOCP_NSD 8
+#ifndef FLATMPC_NSD
+#define FLATMPC_NSD 8
 #endif
-constexpr int NSD = LQOCP_NSD;       // max slow modal dimensions coupled into the centre (general cost;
+constexpr int NSD = FLATMPC_NSD;       // max slow modal dimensions coupled into the centre (general cost;
                                      // TINY at T = 0.45 needs 4, R1 8; 2 x 4 x 10 doubles of stack each)
 
 struct Problem {
@@ -89,7 +89,7 @@ template <class S, class R> struct MpcPlan {
     R it, plan;
     double age = -1.0;                               // < 0: no verified plan
     bool keep(bool ok, double dt) {
-        LQOCP_PROF_SCOPE(M_KEEP);
+        FLATMPC_PROF_SCOPE(M_KEEP);
         if (ok) plan = it, age = 0.0;
         else if (age >= 0.0) age += dt;
         return ok;
@@ -99,11 +99,11 @@ template <class S, class R> struct MpcPlan {
     bool use_it(const S& s, double dt) const { return age < 0.0 || age + dt > s.horizon() * (1.0 + 1e-12); }   // apply it
     // mean input over the next dt (what a zero-order hold applies)
     bool mean_u(const S& s, double dt, double u[MAXM]) const {
-        LQOCP_PROF_SCOPE(M_MEANU);
+        FLATMPC_PROF_SCOPE(M_MEANU);
         return use_it(s, dt) ? s.mean_u(it, 0.0, dt, u) : s.mean_u(plan, age, age + dt, u);
     }
 };
 
-}  // namespace lqocp
+}  // namespace flatmpc
 
 #endif

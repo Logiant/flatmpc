@@ -11,13 +11,13 @@
 #include "case_data.h"
 #include "flatmpc/flatmpc.hpp"
 
-static lqocp::Solver g_solver;   // static storage: no heap, no large stack frame
-static lqocp::Result g_result;
-static lqocp::GSolver g_gsolver; // general cost
-static lqocp::GResult g_gresult;
-static lqocp::BasisBuilder g_basis;
-static lqocp::StateSolver g_ssolver;   // tier 2: state box
-static lqocp::StateResult g_sresult;
+static flatmpc::Solver g_solver;   // static storage: no heap, no large stack frame
+static flatmpc::Result g_result;
+static flatmpc::GSolver g_gsolver; // general cost
+static flatmpc::GResult g_gresult;
+static flatmpc::BasisBuilder g_basis;
+static flatmpc::StateSolver g_ssolver;   // tier 2: state box
+static flatmpc::StateResult g_sresult;
 static bool g_hasx = false;
 static double g_xlo[12], g_xhi[12];   // physical-state box (quad_problem.py order)
 
@@ -31,7 +31,7 @@ static const double PHYS_SCALE[12] = {1, 1, 1, -1 / G2_, 1 / G2_, 1, 1, 1, 1, -1
 //   optional: has_cost, Q (144), R (16), has_Qf, [Qf (144)]
 //   optional (tier 2, needs the cost block): has_xbox, x_lo (12), x_hi (12) on the PHYSICAL state
 //   (px py pz phx phy phz vx vy vz wx wy wz; +-inf: none)
-static bool read_problem_file(const char* path, lqocp::Problem& p) {
+static bool read_problem_file(const char* path, flatmpc::Problem& p) {
     std::ifstream in(path);
     if (!in) return false;
     std::vector<double> v;
@@ -104,11 +104,11 @@ int main(int argc, char** argv) {
         return 2;
     }
     const int n = 12, m = 4;
-    lqocp::Problem p;
+    flatmpc::Problem p;
     std::memset(&p, 0, sizeof(p));
-    const LqocpCaseData* cd = nullptr;
-    for (int i = 0; i < LQOCP_NUM_CASES; ++i)
-        if (std::string(LQOCP_CASES[i].name) == argv[1]) cd = &LQOCP_CASES[i];
+    const FlatmpcCaseData* cd = nullptr;
+    for (int i = 0; i < FLATMPC_NUM_CASES; ++i)
+        if (std::string(FLATMPC_CASES[i].name) == argv[1]) cd = &FLATMPC_CASES[i];
     if (cd) {
         p.m = m;
         for (int j = 0; j < m; ++j) p.orders[j] = cd->orders[j];
@@ -160,7 +160,7 @@ int main(int argc, char** argv) {
         for (int i = 0; i < n; ++i) std::fprintf(f, ",x%d", i);
         for (int j = 0; j < m; ++j) std::fprintf(f, ",u%d", j);
         std::fprintf(f, "\n");
-        double x[lqocp::MAXN], u[lqocp::MAXM];
+        double x[flatmpc::MAXN], u[flatmpc::MAXM];
         for (int k = 0; k < 1001; ++k) {
             const double t = (k == 1000) ? p.T : p.T * k / 1000;
             g_ssolver.eval_x(g_sresult, t, x);
@@ -171,7 +171,7 @@ int main(int argc, char** argv) {
             std::fprintf(f, "\n");
         }
         std::fclose(f);
-        const lqocp::StateResult& r = g_sresult;
+        const flatmpc::StateResult& r = g_sresult;
         char seq[512];
         g_ssolver.sequence(r.S, r.narcs, r.sa, r.nsa, r.tau, seq, sizeof seq);
         if (ok) std::printf("{\"cost\": %.17g, \"switch_times\": [", r.cost);
@@ -190,7 +190,7 @@ int main(int argc, char** argv) {
         return 0;
     }
     if (general) {
-        if (!g_gsolver.setup(p, lqocp::BasisBuilder::fn, &g_basis)) {
+        if (!g_gsolver.setup(p, flatmpc::BasisBuilder::fn, &g_basis)) {
             std::fprintf(stderr, "problem setup failed (%s)\n", g_gsolver.setup_failure);
             std::printf("{\"cost\": null, \"converged\": false, \"failure\": \"setup: %s\"}\n", g_gsolver.setup_failure);
             return 3;
@@ -213,7 +213,7 @@ int main(int argc, char** argv) {
     for (int j = 0; j < m; ++j) std::fprintf(f, ",u%d", j);
     std::fprintf(f, "\n");
     const int K = 1001;
-    double x[lqocp::MAXN], u[lqocp::MAXM] = {0.0, 0.0, 0.0, 0.0};   // (a failed eval_u leaves u)
+    double x[flatmpc::MAXN], u[flatmpc::MAXM] = {0.0, 0.0, 0.0, 0.0};   // (a failed eval_u leaves u)
     for (int k = 0; k < K; ++k) {
         const double t = (k == K - 1) ? p.T : p.T * k / (K - 1);
         if (general) {
@@ -230,9 +230,9 @@ int main(int argc, char** argv) {
     }
     std::fclose(f);
 
-    double st[lqocp::MAXJ];
-    const int ns = general ? g_gsolver.switch_times(g_gresult, st, lqocp::MAXJ)
-                           : g_solver.switch_times(g_result, st, lqocp::MAXJ);
+    double st[flatmpc::MAXJ];
+    const int ns = general ? g_gsolver.switch_times(g_gresult, st, flatmpc::MAXJ)
+                           : g_solver.switch_times(g_result, st, flatmpc::MAXJ);
     const double cost = general ? g_gresult.cost : g_result.cost;
     const int its = general ? g_gresult.iterations : g_result.iterations;
     const bool conv = ok && (general ? g_gresult.converged : g_result.converged);

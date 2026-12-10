@@ -4,7 +4,7 @@ Import("env")
 
 def solver_only(env, node):
     print("MW", node.get_path())
-    if "lqocp_core" in node.get_path():
+    if "flatmpc_core" in node.get_path():
         return env.Object(node, CCFLAGS=env["CCFLAGS"] + ["-fsingle-precision-constant"])
     return node
 

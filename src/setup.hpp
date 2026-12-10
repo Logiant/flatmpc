@@ -1,13 +1,13 @@
 // Setup shared by tier 1 (Solver, energy.cpp) and tier 3 (GSolver, general.cpp): templates on the scalar type
 // (float tier 1 / double tier 3), so each tier instantiates its own. Not part of the API.
-#ifndef LQOCP_SETUP_HPP
-#define LQOCP_SETUP_HPP
+#ifndef FLATMPC_SETUP_HPP
+#define FLATMPC_SETUP_HPP
 
 #include "internal.hpp"
 
 #include <math.h>
 
-namespace lqocp {
+namespace flatmpc {
 namespace pd {
 
 // TS of the scalar type T (a double GSolver in a float build keeps the double tolerances)
@@ -74,7 +74,7 @@ const char* build_rows(const Problem& p, const T (*Mrow)[MAXM], T (*rows)[MAXM],
             const T lo = finite[a > 0.0 ? 2 * r + 1 : 2 * r] ? (a > 0.0 ? -rhs[2 * r + 1] : rhs[2 * r]) / a : -HUGE_VAL;
             if (isfinite(hi) && (!finite[2 * q] || hi < rhs[2 * q])) { rhs[2 * q] = hi; finite[2 * q] = true; }
             if (isfinite(lo) && (!finite[2 * q + 1] || -lo < rhs[2 * q + 1])) { rhs[2 * q + 1] = -lo; finite[2 * q + 1] = true; }
-            if (finite[2 * q] && finite[2 * q + 1] && rhs[2 * q] < -rhs[2 * q + 1]) return LQOCP_STR("bounds: lo > hi");
+            if (finite[2 * q] && finite[2 * q + 1] && rhs[2 * q] < -rhs[2 * q + 1]) return FLATMPC_STR("bounds: lo > hi");
             finite[2 * r] = finite[2 * r + 1] = false;
         }
     T mx = 0.0;
@@ -170,6 +170,6 @@ bool project(const T (*rows)[MAXM], const T* rhs, int m, uint16_t S, bool zfull,
     return true;
 }
 }  // namespace pd
-}  // namespace lqocp
+}  // namespace flatmpc
 
 #endif

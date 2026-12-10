@@ -1,39 +1,39 @@
 // Internal helpers of the solver core, defined in common.cpp and shared by the tiers (energy.cpp, state.cpp,
 // general.cpp, general_basis.cpp). Not part of the API.
-#ifndef LQOCP_PD_HPP
-#define LQOCP_PD_HPP
+#ifndef FLATMPC_PD_HPP
+#define FLATMPC_PD_HPP
 
 #include <float.h>
 #include <math.h>
 
 #include "../include/flatmpc/flatmpc.hpp"
 
-// Failure texts in flash where const data is otherwise copied to RAM (Teensy 4 builds set LQOCP_FLASH; its flash is
+// Failure texts in flash where const data is otherwise copied to RAM (Teensy 4 builds set FLATMPC_FLASH; its flash is
 // memory-mapped, so the pointer reads as usual). One section per text: GCC rejects function-local statics of
 // different functions in one named section ("section type conflict").
-#ifdef LQOCP_FLASH
-#define LQOCP_SN2(k) #k
-#define LQOCP_SN(k) LQOCP_SN2(k)
-#define LQOCP_STR(s) \
-    ({ static const char lqocp_str_[] __attribute__((section(".progmem.lqocp" LQOCP_SN(__COUNTER__)))) = s; &lqocp_str_[0]; })
+#ifdef FLATMPC_FLASH
+#define FLATMPC_SN2(k) #k
+#define FLATMPC_SN(k) FLATMPC_SN2(k)
+#define FLATMPC_STR(s) \
+    ({ static const char flatmpc_str_[] __attribute__((section(".progmem.flatmpc" FLATMPC_SN(__COUNTER__)))) = s; &flatmpc_str_[0]; })
 #else
-#define LQOCP_STR(s) (s)
+#define FLATMPC_STR(s) (s)
 #endif
 
-namespace lqocp {
+namespace flatmpc {
 
-static const char* const CAPFAIL = "arc capacity LQOCP_MAXARC_E exceeded";   // failure texts of tiers 1 and 3
+static const char* const CAPFAIL = "arc capacity FLATMPC_MAXARC_E exceeded";   // failure texts of tiers 1 and 3
 static const char* const INFEAS = "infeasible endpoint (no feasible input)";
 
 namespace pd {
 
 // Round-off tolerances are written for double as k * DBL_EPSILON; TS rescales them to
-// the scalar type (1 in double, LQOCP_FTOL FLT_EPSILON / 1e-12 in float).
+// the scalar type (1 in double, FLATMPC_FTOL FLT_EPSILON / 1e-12 in float).
 constexpr real EPS = sizeof(real) == 4 ? FLT_EPSILON : DBL_EPSILON;
-#ifndef LQOCP_FTOL
-#define LQOCP_FTOL 32
+#ifndef FLATMPC_FTOL
+#define FLATMPC_FTOL 32
 #endif
-constexpr real TS = sizeof(real) == 4 ? LQOCP_FTOL * FLT_EPSILON / 1e-12 : 1.0;
+constexpr real TS = sizeof(real) == 4 ? FLATMPC_FTOL * FLT_EPSILON / 1e-12 : 1.0;
 
 // Box acceptance in input units, relative to R (tier 1's verify): the validator's 1e-6 with a decade of margin
 // (float: its rounding). Also the loosest switching-row tolerance tier 3 accepts.
@@ -139,6 +139,6 @@ bool walk_next(int nev, Ev ev, R s1, double gtol, uint16_t imm, Ok ok, Fb fb, ui
 }
 
 }  // namespace pd
-}  // namespace lqocp
+}  // namespace flatmpc
 
 #endif

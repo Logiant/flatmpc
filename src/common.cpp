@@ -1,4 +1,4 @@
-// Code shared by the solver tiers: profiler storage (-DLQOCP_PROF), polynomial and linear-algebra helpers and the
+// Code shared by the solver tiers: profiler storage (-DFLATMPC_PROF), polynomial and linear-algebra helpers and the
 // problem checks. See internal.hpp and setup.hpp. No heap, no exceptions, no STL.
 #include "../include/flatmpc/flatmpc.hpp"
 #include "internal.hpp"
@@ -7,11 +7,11 @@
 #include <math.h>
 #include <string.h>
 
-namespace lqocp {
-#ifdef LQOCP_PROF
+namespace flatmpc {
+#ifdef FLATMPC_PROF
 namespace prof {
-#define LQOCP_PROF_NAME(x) #x,
-const char* const name[NID] = {"top", LQOCP_PROF_IDS(LQOCP_PROF_NAME)};
+#define FLATMPC_PROF_NAME(x) #x,
+const char* const name[NID] = {"top", FLATMPC_PROF_IDS(FLATMPC_PROF_NAME)};
 uint64_t incl[NID], excl[NID], pincl[NID][NID];
 uint32_t calls[NID], pcalls[NID][NID], depth[NID];
 int cur = NONE;
@@ -20,9 +20,9 @@ uint64_t* cur_child = nullptr;
 uint32_t lo_, hi_;
 #else
 }  // namespace prof
-}  // namespace lqocp
+}  // namespace flatmpc
 #include <chrono>
-namespace lqocp {
+namespace flatmpc {
 namespace prof {
 uint64_t now() {
     return (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -35,7 +35,7 @@ void reset() {
 }  // namespace prof
 #endif
 
-namespace pd {   // polynomial/linear-algebra helpers (lqocp_pd.hpp)
+namespace pd {   // polynomial/linear-algebra helpers (flatmpc_pd.hpp)
 
 const real GL_X[4] = {-0.86113631159405257522, -0.33998104358485626480,
                         0.33998104358485626480, 0.86113631159405257522};
@@ -87,7 +87,7 @@ bool lu_solve(T* A, int n, int ld, T* B, int nrhs, int ldb) {
     return true;
 }
 template bool lu_solve<double>(double*, int, int, double*, int, int);
-#ifdef LQOCP_FLOAT
+#ifdef FLATMPC_FLOAT
 template bool lu_solve<float>(float*, int, int, float*, int, int);   // tier 1's scalar in a float build
 #endif
 
@@ -112,48 +112,48 @@ bool symmetric(const double (*S)[MAXN], int n) {   // relative to |S_ij| <= sqrt
 
 // input checks at the trust boundary (tiers 1 and 3); nullptr if fine
 const char* check_problem(const Problem& p) {
-    if (p.m < 1 || p.m > MAXM) return LQOCP_STR("unsupported number of chains");
+    if (p.m < 1 || p.m > MAXM) return FLATMPC_STR("unsupported number of chains");
     int n = 0;
     for (int j = 0; j < p.m; ++j) {
-        if (p.orders[j] < 1 || p.orders[j] > MAXK) return LQOCP_STR("unsupported chain order");
+        if (p.orders[j] < 1 || p.orders[j] > MAXK) return FLATMPC_STR("unsupported chain order");
         n += p.orders[j];
     }
-    if (n > MAXN) return LQOCP_STR("too many states");
-    if (!(p.T > 0.0) || !isfinite(p.T)) return LQOCP_STR("T must be finite and > 0");
+    if (n > MAXN) return FLATMPC_STR("too many states");
+    if (!(p.T > 0.0) || !isfinite(p.T)) return FLATMPC_STR("T must be finite and > 0");
     for (int i = 0; i < n; ++i)
-        if (!isfinite(p.x0[i])) return LQOCP_STR("x0 not finite");
+        if (!isfinite(p.x0[i])) return FLATMPC_STR("x0 not finite");
     for (int i = 0; i < n; ++i)
-        if (!isfinite(p.xf[i])) return LQOCP_STR("xf not finite");
+        if (!isfinite(p.xf[i])) return FLATMPC_STR("xf not finite");
     if (p.has_bounds) {
         for (int r = 0; r < p.m; ++r) {
             for (int j = 0; j < p.m; ++j)
-                if (!isfinite(p.M[r][j])) return LQOCP_STR("Umap not finite");
+                if (!isfinite(p.M[r][j])) return FLATMPC_STR("Umap not finite");
             // -inf lo / +inf hi disable a side (documented); NaN, +inf lo, -inf hi are errors
             if (isnan(p.lo[r]) || isnan(p.hi[r]) || p.lo[r] == HUGE_VAL || p.hi[r] == -HUGE_VAL)
-                return LQOCP_STR("bounds NaN or infinite on the wrong side");
-            if (p.lo[r] > p.hi[r]) return LQOCP_STR("bounds: lo > hi");
+                return FLATMPC_STR("bounds NaN or infinite on the wrong side");
+            if (p.lo[r] > p.hi[r]) return FLATMPC_STR("bounds: lo > hi");
         }
     }
     if (p.has_cost) {
         for (int i = 0; i < p.m; ++i)
             for (int j = 0; j < p.m; ++j) {
-                if (!isfinite(p.R[i][j])) return LQOCP_STR("R not finite");
+                if (!isfinite(p.R[i][j])) return FLATMPC_STR("R not finite");
                 if (fabs(p.R[i][j] - p.R[j][i]) > 1e-12 * (fabs(p.R[i][j]) + fabs(p.R[j][i])))
-                    return LQOCP_STR("R not symmetric");       // (rounding-level asymmetry is accepted)
+                    return FLATMPC_STR("R not symmetric");       // (rounding-level asymmetry is accepted)
             }
         bool q0 = true;
         for (int i = 0; i < n; ++i)
             for (int j = 0; j < n; ++j) {
-                if (!isfinite(p.Q[i][j])) return LQOCP_STR("Q not finite");
+                if (!isfinite(p.Q[i][j])) return FLATMPC_STR("Q not finite");
                 q0 = q0 && p.Q[i][j] == 0.0;
             }
-        if (!q0 && !symmetric(p.Q, n)) return LQOCP_STR("Q not symmetric");
-        if (!q0 && !psd_ok(p.Q, n)) return LQOCP_STR("Q not PSD");   // (Qf: by each solver's own factor)
+        if (!q0 && !symmetric(p.Q, n)) return FLATMPC_STR("Q not symmetric");
+        if (!q0 && !psd_ok(p.Q, n)) return FLATMPC_STR("Q not PSD");   // (Qf: by each solver's own factor)
         if (p.has_Qf) {
             for (int i = 0; i < n; ++i)
                 for (int j = 0; j < n; ++j)
-                    if (!isfinite(p.Qf[i][j])) return LQOCP_STR("Qf not finite");
-            if (!symmetric(p.Qf, n)) return LQOCP_STR("Qf not symmetric");
+                    if (!isfinite(p.Qf[i][j])) return FLATMPC_STR("Qf not finite");
+            if (!symmetric(p.Qf, n)) return FLATMPC_STR("Qf not symmetric");
         }
     }
     return nullptr;
@@ -286,4 +286,4 @@ bool valid_set(uint16_t S, int m, const bool* finite) {
 
 }  // namespace pd
 
-}  // namespace lqocp
+}  // namespace flatmpc

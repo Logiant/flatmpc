@@ -10,7 +10,7 @@ CORE := $(R)/src/common.cpp $(R)/src/energy.cpp $(R)/src/general.cpp $(R)/src/ge
 
 teensy_table: gen_basis_table.cpp $(CORE) $(R)/cli/case_data.h
 	mkdir -p build
-	$(CXX) $(CXXFLAGS) -DLQOCP_NSD=4 -I$(R)/include -I$(R)/cli -o build/gen_basis_table gen_basis_table.cpp $(CORE)
+	$(CXX) $(CXXFLAGS) -DFLATMPC_NSD=4 -I$(R)/include -I$(R)/cli -o build/gen_basis_table gen_basis_table.cpp $(CORE)
 	build/gen_basis_table $(BENCH_DATA)
 
 case_data:
