@@ -9,6 +9,10 @@
 namespace flatmpc {
 using namespace pd;
 
+namespace {
+const real TEPS = 4 * EPS;   // a time relative to T to rounding (as tier 3: T rounds to eps T / 2; a few sums)
+}
+
 bool Solver::setup(const Problem& p) {
     FLATMPC_PROF_SCOPE(E_SETUP);
     sfail_ = pd::check_problem(p);
@@ -490,7 +494,7 @@ bool Solver::walk(const real* c, Eval& e) {
         bool simplek[2 * MAXM], evk[2 * MAXM];
         uint16_t imm;                                // rows already beyond tolerance at t: not zero there
         const real s1 = first_event(phi, has, 2 * m_, zev, t, L, T, R_, rootk, simplek, evk, &imm);
-        if (s1 == (real)HUGE_VAL || t + s1 >= T * (1 - 1e-14 * TS)) break;
+        if (s1 == (real)HUGE_VAL || t + s1 >= T * (1 - TEPS)) break;
         t += s1;
         if (!walk_next(
                 2 * m_,
@@ -499,7 +503,7 @@ bool Solver::walk(const real* c, Eval& e) {
                     *key = q; *root = rootk[q]; *simple = simplek[q];
                     return true;
                 },
-                s1, 1e-12 * TS * T, imm, [&](uint16_t cand) { return valid_set(cand, m_, finite_); },
+                s1, TEPS * T, imm, [&](uint16_t cand) { return valid_set(cand, m_, finite_); },
                 [&](uint16_t guess, uint16_t zv, uint16_t* out) {   // (b) degenerate event
                     ++e.ndeg;
                     return lex_set(c, t, zv, valid_set(guess, m_, finite_) ? guess : 0xFFFFu, out, phi, has);
@@ -532,7 +536,7 @@ bool Solver::walk_box(const real* c, Eval& e) {
             Cross cr;
             crossings(red, rl, k, T, tol, cr);
             for (int i = 0; i < cr.n; ++i) {
-                if (cr.root[i] >= T * (1 - 1e-14 * TS)) continue;
+                if (cr.root[i] >= T * (1 - TEPS)) continue;
                 bool dup = false;
                 for (int q = 0; q < nt; ++q) if (times[q] == cr.root[i]) dup = true;
                 if (!dup) { if (nt >= MAXARC_E) { capfail_ = true; return false; } times[nt++] = cr.root[i]; }
@@ -703,7 +707,7 @@ void Solver::shift_warm(Result& R, real dt) {
     real nu[MAXN];
     shift_dual(R.c, qf_ ? R.mu : nu, dt);
     int k0 = 0;
-    while (k0 + 1 < R.narcs && R.tau[k0] - dt <= 1e-9 * (real)p_->T) ++k0;
+    while (k0 + 1 < R.narcs && R.tau[k0] - dt <= TEPS * (real)p_->T) ++k0;
     R.narcs -= k0;
     for (int a = 0; a < R.narcs; ++a) R.S[a] = R.S[a + k0];
     for (int a = 0; a + 1 < R.narcs; ++a) R.tau[a] = R.tau[a + k0] - dt;
@@ -989,7 +993,7 @@ bool Solver::solve_reduced(Result& R, int max_its, int* its) {
         const uint16_t X = (uint16_t)(R.S[k] ^ R.S[k + 1]);
         if (!X || (X & (X - 1))) return false;         // a simultaneous switch: walk it
     }
-    const real T = (real)p_->T, gap = 1e-9 * T;
+    const real T = (real)p_->T, gap = TEPS * T;   // an arc shorter than rounding has collapsed: the pattern changed
     const real rtol = sizeof(real) == 4 ? EPS : ROWTOL;
     // scratch: trial c and tau in ev[1]; h in ev[0].F; per switch g_k/gd_k in ev[0].tau and
     // e_k/gd_k in G_ (free once the Newton matrix is built)
