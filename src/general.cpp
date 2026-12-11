@@ -2510,7 +2510,7 @@ bool GSolver::newton_tau(uint16_t* seq, int* Np, double* tau, int* its) {
             double sg = 0.0, *v = rn;                  // rn is free until the line search
             for (int q = k; q < nr; ++q) { v[q] = J_[q][k]; sg += v[q] * v[q]; }
             sg = sqrt(sg);
-            if (sg <= 1e-15 * jmax) { sing = true; break; }
+            if (sg <= nr * EPS * jmax) { sing = true; break; }   // rank: within the QR's rounding (nr >= nj terms)
             const double alpha = (v[k] > 0) ? -sg : sg;
             v[k] -= alpha;
             double vv = 0.0;
