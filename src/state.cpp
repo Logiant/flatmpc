@@ -45,7 +45,7 @@ template <class P> double continuation(P& p, double hmin = 1.0 / 256) {
 using namespace pd;
 
 namespace {
-const double TOL_X = BOXTOL;         // state violation, relative to 1 + |b|: the box acceptance
+const double TOL_X = BOXTOL;         // state violation, relative to max(|b|, xsc): the box acceptance
 const double TOL_SIGN = BOXTOL;      // eta >= 0 on a boundary arc, relative: the box acceptance (tier 3's sign test)
 const char CH[4] = {'x', 'y', 'z', 'p'};
 // rows closer than this (relative) to the span of others count as dependent: their multipliers' rounding EPS / DEP
@@ -524,7 +524,7 @@ __attribute__((noinline)) bool StateSolver::integrate(const double* c, const dou
             Da += wg * sa;
         }
     }
-    double sc = 1.0;
+    double sc = 0.0;                                 // F's terms (all zero: F = 0 exactly)
     for (int i = 0; i < n; ++i) {
         e.F[i] += B.free_[i] - p.xf[i];
         sc = fmax(sc, fmax(fabs(p.xf[i]), fabs(B.free_[i])));
@@ -599,6 +599,8 @@ bool StateSolver::inner(double* y, int max_its) {
     FLATMPC_PROF_SCOPE(S_INNER);
     const int ny = base_.n_ + nsa_;
     int cur = 0;
+    // shortcut: 1 + |y| is in y units (not scale invariant; with 1e6 a policy divergence ratio), upgrade with a
+    // derived infeasibility test (tier 1's infeasible())
     double y0 = 1.0;
     for (int i = 0; i < ny; ++i) y0 = fmax(y0, 1.0 + fabs(y[i]));
     if (!evaluate(y, ev_[cur], true)) { strcpy(why_, "event walk failed"); return false; }
@@ -648,6 +650,15 @@ bool StateSolver::inner(double* y, int max_its) {
     }
 }
 
+// chain j's scale in w units: the terms of w_j on [0, T] (c's coefficients, plus each Delta on j); sigma_j is a part of
+// w_j, so the sign tests are relative to it (an absolute 1 made them depend on the units)
+double StateSolver::wsc(const double* c, const double* y, int j) const {
+    const Solver& B = base_;
+    double s = pscale(c + B.off_[j], B.p_->orders[j], B.p_->T);
+    for (int q = 0; q < nsa_; ++q) if (sa_[q].chain == j && !sa_[q].fix1) s += fabs(y[B.n_ + q]);
+    return s;
+}
+
 // dw_l/dy_i at time t (l the chain of unknown i), raw nu coordinates; tm: a time on the same piece
 double StateSolver::wbasis(int i, double t, double tm) const {
     const Solver& B = base_;
@@ -679,10 +690,10 @@ bool StateSolver::gres(const double* y, double* g, int* ng, double* vs, double* 
         return kkt(e.S[a], Wc, J ? Pv : nullptr, Vv, phi, has, sig);
     };
     int k = 0;
-    *vs = 1.0;
+    *vs = 0.0;                                   // v's rounding scale: the terms of v_j(t0) over the arcs
     for (int a = 0; a < e.narcs; ++a) {
         if (!arc(a)) for (int j = 0; j < MAXM; ++j) for (int p = 0; p < 4; ++p) Vv[j][p] = 0.0;
-        for (int j = 0; j < B.m_; ++j) *vs = fmax(*vs, 1.0 + fabs(pval(Vv[j], 4, t0)));
+        for (int j = 0; j < B.m_; ++j) *vs = fmax(*vs, pscale(Vv[j], 4, t0));
     }
     double* const Fth = Z_;                      // becomes Z = H^-1 F_th (dy/dth = -Z)
     double pg[2 * MAXSA][MAXM], tjk[2 * MAXSA], tmk[2 * MAXSA], gtk[2 * MAXSA];   // g_y row k, compact
@@ -925,7 +936,7 @@ double StateSolver::scan(const double* c, const double* y, int j, int side, doub
                 const double x = t0 + poly_zero(fp, dfp, 5, pts[i - 1], pts[i]);
                 if (f > 0 && x <= tw) *ta = x;
                 // the last monotone piece to T staying within TOL_X of the bound: the state is on it up to T
-                if (f <= 0 && pend && x >= tw) { *tb = (a + 1 == e.narcs && i + 1 == np && f >= -TOL_X * (1.0 + fabs(b))) ? T : x; pend = false; }
+                if (f <= 0 && pend && x >= tw) { *tb = (a + 1 == e.narcs && i + 1 == np && f >= -TOL_X * fmax(fabs(b), xsc(B.off_[j] + B.p_->orders[j] - 1))) ? T : x; pend = false; }
             }
             fprev = f;
         }
@@ -1003,13 +1014,14 @@ void StateSolver::peaks(const double* c, const double* y, double* pk, double* tk
                 const double bm = fmax(isfinite(xlo_[o + rr]) ? fabs(xlo_[o + rr]) : 0.0, isfinite(xhi_[o + rr]) ? fabs(xhi_[o + rr]) : 0.0);
                 double lo;
                 const double up = pbound(P, 8, h, &lo);
-                if (fmax(up - xhi_[o + rr], xlo_[o + rr] - lo) / (1.0 + bm) <= TOL_X) continue;   // inside: vv <= TOL_X
+                const double xs = fmax(bm, xsc(o + rr));
+                if (fmax(up - xhi_[o + rr], xlo_[o + rr] - lo) / xs <= TOL_X) continue;   // inside: vv <= TOL_X
                 double d[8], rt[8];
                 for (int i = 1; i < 8; ++i) d[i - 1] = i * P[i];
                 const int nr = proots(d, 7, h, rt);
                 double mx = fmax(P[0], sn[rr]), mn = fmin(P[0], sn[rr]);
                 for (int i = 0; i < nr; ++i) { const double f = pval(P, 8, rt[i]); mx = fmax(mx, f); mn = fmin(mn, f); }
-                const double vv = fmax(mx - xhi_[o + rr], xlo_[o + rr] - mn) / (1.0 + bm);
+                const double vv = fmax(mx - xhi_[o + rr], xlo_[o + rr] - mn) / xs;
                 if (vv > TOL_X && vv > hiord_) { hiord_ = vv; hiidx_ = o + rr; }
             }
             for (int rr = 0; rr < k; ++rr) x[o + rr] = sn[rr];
@@ -1035,7 +1047,7 @@ double StateSolver::check(const double* y, int* wc, int* ws, double* ta, double*
         for (int side = -1; side <= 1; side += 2) {
             const double b = bnd(j, side);
             if (!isfinite(b)) continue;
-            const double v = pk[2 * j + (side > 0)] / (1.0 + fabs(b));
+            const double v = pk[2 * j + (side > 0)] / fmax(fabs(b), xsc(B.off_[j] + B.p_->orders[j] - 1));
             if (v > worst) { worst = v; *wc = j; *ws = side; tw = tk[2 * j + (side > 0)]; }
         }
     if (*wc >= 0) scan(c, y, *wc, *ws, tw, &xx, ta, tb);
@@ -1084,7 +1096,7 @@ double StateSolver::check(const double* y, int* wc, int* ws, double* ta, double*
             const int j = sa_[q].chain;
             if (!(e.S[a] & (1u << (8 + j))) || !(sa_[q].t1 <= tm && tm < sa_[q].t2)) continue;
             shift(sig[j], 4, t0, bb);
-            const double nrm = (1.0 + fmax(fabs(bb[0]), fabs(pval(bb, 4, L)))) / T;
+            const double nrm = (wsc(c, y, j) + fmax(fabs(bb[0]), fabs(pval(bb, 4, L)))) / T;
             const double dd[3] = {bb[1], 2 * bb[2], 3 * bb[3]};
             double mx = fmax(pval(dd, 3, 0.0), pval(dd, 3, L)), mn = fmin(pval(dd, 3, 0.0), pval(dd, 3, L));
             double tx = pval(dd, 3, 0.0) >= pval(dd, 3, L) ? 0.0 : L, tn = L - tx;
@@ -1126,7 +1138,7 @@ double StateSolver::check(const double* y, int* wc, int* ws, double* ta, double*
     // terminal touch: its multiplier is the whole jump Delta, side * Delta <= 0 (as on every entry), to TOL_SIGN
     // relative as the terminal atom sigma_j(T) of an arc riding to T above
     for (int q = 0; q < nsa_; ++q)
-        if (touch(sa_[q]) && sa_[q].side * y[B.n_ + q] > TOL_SIGN * (1.0 + fabs(y[B.n_ + q]))) release_ = q;
+        if (touch(sa_[q]) && sa_[q].side * y[B.n_ + q] > TOL_SIGN * (wsc(c, y, sa_[q].chain) + fabs(y[B.n_ + q]))) release_ = q;
     *psign = ps;
     *ppmp = pp / B.R_;
     *sq = wps.q;
@@ -1254,7 +1266,7 @@ __attribute__((noinline)) bool StateSolver::lpsign(const double* c, const double
             if (vix[a][j] < 0 || vix[a][j] == vie[a][j]) continue;
             for (int l = 0; l < nv; ++l) g[l] = 0.0;
             g[vie[a][j]] = sa_side(a, j); g[vix[a][j]] = -sa_side(a, j);
-            if (!row(0.0, TOL_SIGN)) return false;
+            if (!row(0.0, TOL_SIGN * wsc(c, y, j))) return false;
             // and a nonincreasing f = side * sigma between the lower bands (side alpha_k < 0) and the upper ones exists:
             // lower_k(tau) <= upper_l(t) for all t <= tau. Exact maximum over the triangle (separable: corners,
             // critical points of each, and the diagonal)
@@ -1278,7 +1290,7 @@ __attribute__((noinline)) bool StateSolver::lpsign(const double* c, const double
         if (!(arcs >> q & 1u)) continue;
         const StateArc& s = sa_[q];
         const int j = s.chain;
-        const double D = s.fix1 ? 0.0 : y[n + q];
+        const double D = s.fix1 ? 0.0 : y[n + q], ws = wsc(c, y, j);   // sigma_j's scale (w units) replaces an absolute 1
         double pk = 0.0;                                 // previous piece's end: pk (+ unknown pv)
         int pv = -1;
         bool first = true;
@@ -1300,12 +1312,12 @@ __attribute__((noinline)) bool StateSolver::lpsign(const double* c, const double
             double k0 = s.side * ks;
             if (!first) { if (pv >= 0) g[pv] -= s.side; k0 -= s.side * pk; }
             else k0 += s.side * D;                       // entry atom -side (Delta + sigma(t1+)) >= 0
-            if (!(first && s.fix1) && !row(k0, TOL_SIGN * (1.0 + fabs(D) + fabs(ks) + fabs(pk)))) return false;
+            if (!(first && s.fix1) && !row(k0, TOL_SIGN * (ws + fabs(D) + fabs(ks) + fabs(pk)))) return false;
             first = false; pv = vie[a][j]; pk = ke;
         }
         for (int l = 0; l < nv; ++l) g[l] = 0.0;      // exit / terminal atom side * sigma(t2-) >= 0
         if (pv >= 0) g[pv] = -s.side;
-        if (!row(-s.side * pk, TOL_SIGN * (1.0 + fabs(D) + fabs(pk)))) return false;
+        if (!row(-s.side * pk, TOL_SIGN * (ws + fabs(D) + fabs(pk)))) return false;
     }
     double x[MAXM], u[MAXM], z0[MAXM] = {0.0, 0.0, 0.0, 0.0};
     int W[MAXM], nw;
@@ -1591,7 +1603,7 @@ bool StateSolver::solve_warm(StateResult& r, int max_its, double dt) {
             // starts at 0: only valid with x0 on the bound (no entry condition); otherwise drop it and
             // let the violation check re-insert it with a free entry
             const double top = base_.x0_[base_.off_[a.chain] + base_.p_->orders[a.chain] - 1];
-            if (fabs(top - a.b) > TOL_X * (1.0 + fabs(a.b))) continue;
+            if (fabs(top - a.b) > TOL_X * fmax(fabs(a.b), xsc(base_.off_[a.chain] + base_.p_->orders[a.chain] - 1))) continue;
             a.t1 = 0.0; a.fix1 = true; d = 0.0;
         }
         r.sa[k] = a;

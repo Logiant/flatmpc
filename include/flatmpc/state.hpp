@@ -123,6 +123,13 @@ private:
     void hfin();
     bool inner(double* y, int max_its);
     double wbasis(int i, double t, double tm) const;
+    // state i's own scale (state units): its finite bounds and its data x0, xf (the reference of TOL_X)
+    double xsc(int i) const {
+        double s = fmax(fabs(base_.x0_[i]), fabs(base_.p_->xf[i]));
+        if (isfinite(xlo_[i])) s = fmax(s, fabs(xlo_[i]));
+        return isfinite(xhi_[i]) ? fmax(s, fabs(xhi_[i])) : s;
+    }
+    double wsc(const double* c, const double* y, int j) const;
     bool gres(const double* y, double* g, int* ng, double* vs, double* J = nullptr, const double* zs = nullptr,
               double* dgs = nullptr);
     bool tangent(const double* y, double* dth, double* dy);
