@@ -47,6 +47,7 @@ namespace {
 const double TOL_X = 1e-9;           // state violation, relative to 1 + |b|
 const double TOL_SIGN = 1e-7;        // eta >= 0 on a boundary arc, relative
 const char CH[4] = {'x', 'y', 'z', 'p'};
+const double TEPS = 4 * EPS;        // a time relative to T to rounding (as tiers 1 and 3: T rounds to eps T / 2; a few sums)
 const double DEP = 1e-9;            // rows closer than this (relative) to the span of others count as dependent
 const int ZC = 2 * MAXSA;            // columns of Z_: one per free junction time
 static_assert(MAXARC_E <= 32, "check: dependent pieces are a 32-bit mask");
@@ -406,16 +407,29 @@ bool StateSolver::walk(const double* c, const double* y, Ev& e) const {
             bool simplek[2 * MAXM], evk[2 * MAXM];
             uint16_t imm;                                // rows already beyond tolerance at t: not zero there
             const double s1 = first_event(phi, has, 2 * B.m_, zev, t, L, T, B.R_, rootk, simplek, evk, &imm);
-            if (s1 == HUGE_VAL || t + s1 >= tb - 1e-14 * T) break;
+            if (s1 == HUGE_VAL || t + s1 >= tb - TEPS * T) break;
+            // a simple event's time is known to its row's tolerance (first_event's) over the row's slope there: events
+            // whose uncertainty overlaps the earliest one's cannot be ordered, so they are one (degenerate) event
+            double u[2 * MAXM], u0 = 0.0;
+            for (int q = 0; q < 2 * B.m_; ++q) {
+                u[q] = 0.0;
+                if (!evk[q] || !simplek[q]) continue;
+                double b[4];
+                shift(phi[q], 4, t, b);
+                if ((zev >> q) & 1u) b[0] = 0.0;
+                const double r = rootk[q];
+                u[q] = ROWTOL * (pscale(b, 4, T) + B.R_) / fabs((3 * b[3] * r + 2 * b[2]) * r + b[1]);
+                if (r == s1) u0 = fmax(u0, u[q]);
+            }
             t += s1;
             if (!walk_next(
                     2 * B.m_,
                     [&](int q, int* key, double* root, bool* simple) {
-                        if (!evk[q]) return false;
+                        if (!evk[q] || rootk[q] > s1 + TEPS * T + u0 + u[q]) return false;
                         *key = q; *root = rootk[q]; *simple = simplek[q];
                         return true;
                     },
-                    s1, 1e-12 * T, imm,
+                    s1, HUGE_VAL, imm,
                     [&](uint16_t cand) { return valid_set(cand, B.m_, B.finite_) && kkt(cand, Wc, nullptr, Vv, phi, has, sig); },
                     [&](uint16_t, uint16_t zv, uint16_t* out) { return pset(Wc, pin, t, tb - t, zv, out); },
                     &zev, S, e.S, e.tau, t, ns, MAXARC_E, nullptr, stall))
@@ -672,7 +686,7 @@ bool StateSolver::gres(const double* y, double* g, int* ng, double* vs, double* 
                 const double dd = fabs(e.tau[a] - tj);
                 if (dd < bd) { bd = dd; ab = a; }
             }
-            if (ab < 0 || bd > 1e-12 * T) return false;
+            if (ab < 0 || bd > TEPS * T) return false;
             // control continuity: v_j(t1-) = 0, v_j(t2+) = 0 (v_j = 0 on the arc). This is dJ/dtj = 0
             // when the thrust rows active at the junction do not change.
             if (!J) {
@@ -814,12 +828,12 @@ bool StateSolver::junctions(double* y, int max_its, int* outer) {
             bool bad = false;
             for (int q = 0; q < nsa_; ++q) {
                 StateArc& s = sa_[q];
-                if (!s.fix2 && s.t2 >= T * (1 - 1e-9)) { s.t2 = T; s.fix2 = true; }
-                if (s.fix2 && !s.fix1 && s.t1 >= T * (1 - 1e-9)) s.t1 = T;   // entry at T: terminal touch
-                if (!s.fix1 && s.t1 <= 1e-9 * T) bad = true;
+                if (!s.fix2 && s.t2 >= T * (1 - TEPS)) { s.t2 = T; s.fix2 = true; }
+                if (s.fix2 && !s.fix1 && s.t1 >= T * (1 - TEPS)) s.t1 = T;   // entry at T: terminal touch
+                if (!s.fix1 && s.t1 <= TEPS * T) bad = true;
                 for (int o = 0; o < q; ++o)
                     if (sa_[o].chain == s.chain && s.t1 < sa_[o].t2 && sa_[o].t1 < s.t2) bad = true;
-                if (!touch(s) && s.t2 - s.t1 <= 1e-9 * T) {   // collapse only if no shorter step avoids it
+                if (!touch(s) && s.t2 - s.t1 <= TEPS * T) {   // collapse only if no shorter step avoids it
                     if (al <= 1.0 / 256) { collapsed_ = q; return false; }
                     bad = true;
                 }
@@ -890,7 +904,8 @@ double StateSolver::scan(const double* c, const double* y, int j, int side, doub
             if (i > 0 && (fprev > 0) != (f > 0)) {           // monotone piece: one crossing
                 const double x = t0 + poly_zero(fp, dfp, 5, pts[i - 1], pts[i]);
                 if (f > 0 && x <= tw) *ta = x;
-                if (f <= 0 && pend && x >= tw) { *tb = x; pend = false; }
+                // the last monotone piece to T staying within TOL_X of the bound: the state is on it up to T
+                if (f <= 0 && pend && x >= tw) { *tb = (a + 1 == e.narcs && i + 1 == np && f >= -TOL_X * (1.0 + fabs(b))) ? T : x; pend = false; }
             }
             fprev = f;
         }
@@ -1294,7 +1309,7 @@ const char* StateSolver::sequence(const uint16_t* S, int narcs, const StateArc* 
             if (S[a] & (1u << (8 + j))) {
                 int side = 1;
                 for (int q = 0; q < nsa; ++q)
-                    if (sa[q].chain == j && sa[q].t1 <= tm + 1e-12 && tm < sa[q].t2) side = sa[q].side;
+                    if (sa[q].chain == j && sa[q].t1 <= tm + TEPS * base_.p_->T && tm < sa[q].t2) side = sa[q].side;
                 k += snprintf(buf + k, len - k, "|%c%c", CH[j], side > 0 ? '+' : '-');
                 any = true;
             }
@@ -1414,7 +1429,7 @@ bool StateSolver::run(StateResult& r) {
         if (release_ >= 0) {                                 // exit before T: free t2 just below T
             StateArc& s = sa_[release_];
             s.fix2 = false;
-            s.t2 = T - 1e-2 * (T - s.t1);
+            s.t2 = T - 1e-2 * (T - s.t1);   // shortcut: 1 % start for the exit Newton, not derived; upgrade: first-order exit estimate
             if (!inner(y, cap)) {
                 strncpy(det, why_, sizeof det - 1); det[sizeof det - 1] = 0;
                 snprintf(why_, sizeof why_, "arc order rejected: release before T on %c (%s)", CH[s.chain], det);
@@ -1429,7 +1444,7 @@ bool StateSolver::run(StateResult& r) {
             // Cut it there on that side and solve the junctions again: they have more than one root, and the cut
             // starts Newton next to the one with eta >= 0
             StateArc& s = sa_[sq];
-            const double mid = 0.5 * (s.t1 + s.t2), eps = 1e-9 * T;
+            const double mid = 0.5 * (s.t1 + s.t2), eps = TEPS * T;
             if (late) s.t2 = st < s.t2 - eps ? st : 0.5 * (mid + s.t2);
             else s.t1 = st > s.t1 + eps ? st : 0.5 * (mid + s.t1);
             if (!inner(y, cap)) {
@@ -1547,11 +1562,11 @@ bool StateSolver::solve_warm(StateResult& r, int max_its, double dt) {
     for (int q = 0; q < r.nsa && q < MAXSA; ++q) {
         StateArc a = r.sa[q];
         if (!a.fix2) a.t2 -= dt;
-        if (a.t2 <= 1e-9 * T) continue;                  // ended: drop
+        if (a.t2 <= TEPS * T) continue;                  // ended: drop
         if (!touch(a)) a.t1 -= dt;
         a.b = bnd(a.chain, a.side);                      // the target (a stalled continuation leaves b(s < 1))
         double d = r.y[n + q];
-        if (a.fix1 || a.t1 <= 1e-9 * T) {
+        if (a.fix1 || a.t1 <= TEPS * T) {
             // starts at 0: only valid with x0 on the bound (no entry condition); otherwise drop it and
             // let the violation check re-insert it with a free entry
             const double top = base_.x0_[base_.off_[a.chain] + base_.p_->orders[a.chain] - 1];
@@ -1602,9 +1617,9 @@ __attribute__((noinline)) void StateSolver::predict(StateResult& r, double h) {
     for (int q = 0, k = 0; q < nsa_; ++q) {
         if (!a[q].fix1 && !touch(a[q])) a[q].t1 += dth[k++] * h;
         if (!a[q].fix2) a[q].t2 += dth[k++] * h;
-        if (a[q].fix2 && a[q].t1 >= T * (1 - 1e-9)) a[q].t1 = T;   // entry reached T: terminal touch
-        if ((!a[q].fix1 && a[q].t1 <= 1e-9 * T) || (!touch(a[q]) && a[q].t2 - a[q].t1 <= 1e-9 * T) ||
-            (!a[q].fix2 && a[q].t2 >= T * (1 - 1e-9))) return;
+        if (a[q].fix2 && a[q].t1 >= T * (1 - TEPS)) a[q].t1 = T;   // entry reached T: terminal touch
+        if ((!a[q].fix1 && a[q].t1 <= TEPS * T) || (!touch(a[q]) && a[q].t2 - a[q].t1 <= TEPS * T) ||
+            (!a[q].fix2 && a[q].t2 >= T * (1 - TEPS))) return;
         for (int o = 0; o < q; ++o)
             if (a[o].chain == a[q].chain && a[q].t1 < a[o].t2 && a[o].t1 < a[q].t2) return;
     }
