@@ -28,11 +28,15 @@ void mmul(const double* A, const double* B, double* C, int n) {
         }
 }
 
-// matrix sign function (scaled Newton); S in/out (n x n), W1, W2 scratch. Converged at a relative
-// step <= 1e-14, or at the round-off floor (a step <= 1e-10 that no longer halves: ill-conditioned)
+// matrix sign function (norm-scaled Newton); S in/out (n x n), W1, W2 scratch. Converged when the next iterate is at
+// rounding (Higham, Functions of Matrices (5.44): step <= sqrt(n eps |S| / |S^-1|), quadratic convergence), or once a
+// step stops shrinking after the previous one reached sqrt(fl), fl = n eps cond_1(S) the round-off floor of the step's
+// inverse (noise of an ill-conditioned S: the checks after it decide). Iterations: unscaled Newton halves
+// |lambda| down to 1 in at most DBL_MANT_DIG steps (cond < 1/eps, else the LU fails), then doubles the correct bits
+// (6 > log2 53 steps)
 bool sign_fn(double* S, int n, double* W1, double* W2) {
-    double prev = HUGE_VAL;
-    for (int it = 0; it < 60; ++it) {
+    double pr = HUGE_VAL, pf = 0.0;                    // previous relative step, sqrt of its floor
+    for (int it = 0; it < DBL_MANT_DIG + 6; ++it) {
         for (int i = 0; i < n * n; ++i) W1[i] = S[i];
         for (int i = 0; i < n * n; ++i) W2[i] = 0.0;
         for (int i = 0; i < n; ++i) W2[i * n + i] = 1.0;
@@ -44,7 +48,7 @@ bool sign_fn(double* S, int n, double* W1, double* W2) {
             ns = fmax(ns, a);
             ni = fmax(ni, b);
         }
-        const double mu = (it < 20) ? sqrt(ni / ns) : 1.0;
+        const double mu = sqrt(ni / ns);
         double dn = 0.0, sn = 0.0;
         for (int j = 0; j < n; ++j) {
             double a = 0.0, b = 0.0;
@@ -57,8 +61,10 @@ bool sign_fn(double* S, int n, double* W1, double* W2) {
             dn = fmax(dn, a);
             sn = fmax(sn, b);
         }
-        if (dn <= 1e-14 * sn || (it >= 20 && dn <= 1e-10 * sn && dn > 0.5 * prev)) return true;
-        prev = dn;
+        const double r = dn / sn, fl = n * DBL_EPSILON * ns * ni;
+        if (dn <= sqrt(n * DBL_EPSILON * sn / ni) || (pr <= pf && r >= pr)) return true;
+        pr = r;
+        pf = sqrt(fl);
     }
     return false;
 }
