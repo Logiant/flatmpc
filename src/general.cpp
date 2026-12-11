@@ -2343,7 +2343,7 @@ void GSolver::collapse(uint16_t* seq, int* N, double* tau, int j) const {
     if (Mn != 0xFFFFu) {
         seq[j] = Mn;
         tau[j - 1] = mid;
-        tau[j] = mid + 1e-9 * p_->T;
+        tau[j] = mid + 2 * TEPS * p_->T;   // just above the gap: Newton sizes the swapped arc
         return;
     }
     for (int k = j; k + 1 < n; ++k) seq[k] = seq[k + 1];
