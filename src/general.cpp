@@ -24,7 +24,6 @@ namespace {
 const double CHORD = 0.1;           // Newton: reuse the factored J while the residual contracts by this
 const double GTOL = 1e-12;           // junction residual tolerance (relative to R)
 const double TEPS = 4 * DBL_EPSILON;   // a time relative to T to rounding (T rounds to eps T / 2; a few sums)
-const double STOL = 1e-9;            // warm start: an arc shorter than this (relative to T) has ended
 // shortcut: WRESET is tuned (not derivable from the tolerances: a policy on stale plans). Measured, closed loops caps
 // 100 / 5 (nominal + 20 x0): never reset 1963 / 941, always reset 1956 / 1602, 0.3 R 1966 / 1603 (nominal cap 5
 // 85), one box scale R 1966 / 1610 (nominal cap 5 85 -> 80, J_cl +2 %). Upgrade: a warm-start success model.
@@ -2798,7 +2797,7 @@ bool GSolver::solve_warm(GResult& R, int max_its, double dt) {
     for (int k = 0; k < R.narcs; ++k) {
         const bool last = (k == R.narcs - 1);
         const double t1 = last ? T : R.t1[k] - dt;
-        if (!last && t1 <= STOL * T) continue;         // this arc has ended (to the junction-time tolerance)
+        if (!last && t1 <= TEPS * T) continue;         // this arc has ended (to rounding; Newton collapses the rest)
         aseq_[an_] = R.S[k];
         if (!last) atau_[an_] = t1;
         ++an_;
