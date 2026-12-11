@@ -1679,7 +1679,8 @@ double GSolver::gmax_ratio(const uint16_t* seq, int N, const double* tau) {
                 g0 += rows_[k][j] * a.q[j] / rhs0_[k];
             }
             rowfn(F, G, g0, f);
-            const double v = bb(f, 0.0, a.L, -HUGE_VAL, 1e-6, false, nullptr, nullptr);
+            // (to the box acceptance BOXTOL, in bound units: it only decides ratio <= 1 and seeds kappa)
+            const double v = bb(f, 0.0, a.L, -HUGE_VAL, BOXTOL, false, nullptr, nullptr);
             if (v != v) return HUGE_VAL;
             r = fmax(r, v);
         }
