@@ -826,6 +826,7 @@ bool BasisBuilder::build(uint16_t S, int slot, bool slow) {
     // centre columns, coupled to the chains, T), within BOXTOL of the row's own size. Row scaling (the balancing D)
     // cancels: a norm-wise check let a row 1e8 below the largest be 1 % off. (State rows: xgap checks each plan.)
     // shortcut: |W_i| stands for |z_i| (no cancellation in W y), upgrade: weigh by the plan's coefficients as xgap does
+    double cerr = 0.0;
     for (int i = n / 2; i < n; ++i) {
         double e = 0.0, w = 0.0;
         for (int j = 0; j < n; ++j) {
@@ -836,6 +837,7 @@ bool BasisBuilder::build(uint16_t S, int slot, bool slow) {
             w = fmax(w, fabs(W[i * n + j] / dsc[i]));
         }
         if (!(e <= pd::BOXTOL * w)) return false;
+        cerr = fmax(cerr, e / w);
     }
     double* cs = cs_[slot];                            // column norms: stored x is scaled by them
     for (int j = 0; j < n; ++j) {
@@ -859,6 +861,7 @@ bool BasisBuilder::build(uint16_t S, int slot, bool slow) {
     b.nz = (uint8_t)p;
     b.ni = (uint8_t)ni;
     b.tcn = tcn;
+    b.cerr = cerr;
     b.W = W;
     b.pj = pj_[slot];
     b.Gi = Gi_[slot];

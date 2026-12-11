@@ -1346,10 +1346,12 @@ double GSolver::jbound(const uint16_t* seq, int N, const double* tau) const {
 }
 
 // max over the trajectory of the switching rows of each arc's own set (<= 0 at a PMP point). Returns the largest ratio
-// of a row's max to its tolerance vt = GTOL (amplitude + R) + D (tier 1's vtol(amp), the walk's event tolerance,
-// plus D = jbound: a row is not determined better than the BVP's rounding, nor than the tau stop left it at its
-// junction); a box row (inactive: a gap in input units) is also held to BOXTOL R - D, so its true value is within the
-// box acceptance. bb's max is within its level of the true one, a tenth of vt. *worst = the largest row max
+// of a row's max to its tolerance vt = GTOL (amplitude + R) + cerr amplitude + D (tier 1's vtol(amp), the walk's event
+// tolerance, plus the basis's costate-row error the builder measured (cerr: its terms carry it; a nilpotent block's
+// dropped 2e-12 entries are 2e-9 of a small costate row), plus D = jbound: a row is not determined better than the
+// BVP's rounding, nor than the tau stop left it at its junction); a box row (inactive: a gap in input units) is also
+// held to BOXTOL R - D, so its true value is within the box acceptance (the applied input is the plan's: cerr is not
+// a box error). bb's max is within its level of the true one, a tenth of vt. *worst = the largest row max
 double GSolver::gverify(const uint16_t* seq, int N, const double* tau, double D, double* worst) {
     FLATMPC_PROF_SCOPE(G_GVERIFY);
     double q = 0.0;
@@ -1369,7 +1371,7 @@ double GSolver::gverify(const uint16_t* seq, int N, const double* tau, double D,
         if (!chan(a, F)) return HUGE_VAL;
         for (int r = 0; r < nk; ++r) {
             rowfn(F, G[r], g0[r], f);
-            const double vt = GTOL * (f.scale + R_) + D;
+            const double vt = GTOL * (f.scale + R_) + a.b->cerr * f.scale + D;
             const double v = bb(f, 0.0, a.L, 0.1 * vt, 0.1 * vt, false, nullptr, nullptr);
             if (v != v) return HUGE_VAL;
             w = fmax(w, v);

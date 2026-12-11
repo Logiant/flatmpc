@@ -52,6 +52,7 @@ struct SetBasis {
     uint16_t S;                      // basis_key of the sets it serves
     uint8_t ns, nc, nz, ni;          // nu = 2n - ns - nc; nz: size of N; ni: index of N (<= 2 MAXK)
     double tcn;                      // ||Tc||_inf
+    double cerr;                     // costate rows' error over the horizon relative to their size (builder's check)
     const double* W;                 // 2n x 2n, row-major
     const int8_t* pj;                // J-partner of each column: +-(p + 1) (eta_i = +-(W^T J z)_p), 0: group
     const double* Gi;                // ng x ng (ng: columns with pj = 0, in order): inverse of Om on the group
