@@ -44,11 +44,13 @@ template <class P> double continuation(P& p, double hmin = 1.0 / 256) {
 using namespace pd;
 
 namespace {
-const double TOL_X = 1e-9;           // state violation, relative to 1 + |b|
-const double TOL_SIGN = 1e-7;        // eta >= 0 on a boundary arc, relative
+const double TOL_X = BOXTOL;         // state violation, relative to 1 + |b|: the box acceptance
+const double TOL_SIGN = BOXTOL;      // eta >= 0 on a boundary arc, relative: the box acceptance (tier 3's sign test)
 const char CH[4] = {'x', 'y', 'z', 'p'};
 const double TEPS = 4 * EPS;        // a time relative to T to rounding (as tiers 1 and 3: T rounds to eps T / 2; a few sums)
-const double DEP = 1e-9;            // rows closer than this (relative) to the span of others count as dependent
+// rows closer than this (relative) to the span of others count as dependent: their multipliers' rounding EPS / DEP
+// would pass the acceptance BOXTOL
+const double DEP = EPS / BOXTOL;
 const int ZC = 2 * MAXSA;            // columns of Z_: one per free junction time
 static_assert(MAXARC_E <= 32, "check: dependent pieces are a 32-bit mask");
 
@@ -597,7 +599,7 @@ bool StateSolver::inner(double* y, int max_its) {
         for (int i = 0; i < ny; ++i) { Fn = fmax(Fn, fabs(E.F[i])); ym = fmax(ym, fabs(y[i])); }
         // dual unbounded (infeasible): y diverges and scale (the size of F's terms) with it; tested before the stop
         if (ym > 1e6 * y0) { strcpy(why_, "dual diverges (infeasible)"); return false; }
-        if (Fn <= 1e-12 * E.scale) { if (cur) ev_[0] = ev_[1]; return true; }
+        if (Fn <= ROWTOL * E.scale) { if (cur) ev_[0] = ev_[1]; return true; }
         if (it >= max_its || its_ >= cap_) { if (cur) ev_[0] = ev_[1]; strcpy(why_, "iteration cap"); return false; }
         ++its_;
         double d[NY], yn[NY], hmax = 0.0;
@@ -761,6 +763,8 @@ static bool lsq(const double* J, const double* g, int ng, int nu, double* N, dou
         }
         dm = fmax(dm, N[a * nu + a]);
     }
+    // shortcut: Levenberg damping 1e-10 relative (a rank cut near 1e-5 of the largest singular value of J); at J^T J's
+    // rounding ng EPS dm two of the tier-2 cases stall (steps along weak junction columns). Upgrade: J's own error bound.
     for (int a = 0; a < nu; ++a) N[a * nu + a] += 1e-10 * dm;
     return lu_solve(N, nu, nu, d, 1, 1);
 }
@@ -1048,7 +1052,7 @@ double StateSolver::check(const double* y, int* wc, int* ws, double* ta, double*
             for (int i = 1; i < 4; ++i) d[i - 1] = i * bb[i];
             const int nc = roots_le2(d, 3, cr);
             for (int i = 0; i < nc; ++i) if (cr[i] > 0.0 && cr[i] < L) pk = fmax(pk, pval(bb, 4, cr[i]));
-            if (!(e.S[a] >> key & 1u) && pscale(bb, 4, L) <= 1e-9 * B.R_) tch |= (uint16_t)(1u << key);
+            if (!(e.S[a] >> key & 1u) && pscale(bb, 4, L) <= BOXTOL * B.R_) tch |= (uint16_t)(1u << key);
         }
         // rank check: S plus the touching rows independent = unique multipliers (the common case: no LP)
         const bool dp = (e.S[a] >> 8) && tch && !kkt((uint16_t)(e.S[a] | tch), Wc, nullptr, Vv, phi, has, sig);
@@ -1086,7 +1090,7 @@ double StateSolver::check(const double* y, int* wc, int* ws, double* ta, double*
         }
         if (dp) { dall |= 1u << a; tchs[a] = tch; }
         // a dependent piece whose computed multipliers fail: lpsign looks for others
-        if (dp && (pz > TOL_SIGN || ppa > 1e-9 * B.R_ || rq >= 0)) {
+        if (dp && (pz > TOL_SIGN || ppa > BOXTOL * B.R_ || rq >= 0)) {
             dbad |= 1u << a;
             psd = fmax(psd, pz); ppd = fmax(ppd, ppa);
             up(wpd, wpz);
@@ -1228,7 +1232,7 @@ __attribute__((noinline)) bool StateSolver::lpsign(const double* c, const double
             // alpha_j sigma_j <= mu_k: one pin (side * sigma monotone) binds at its end if side * alpha_j > 0, else its start
             for (int j = 0; j < m; ++j)
                 if (vix[a][j] >= 0) g[sa_side(a, j) * al[j][i] > 0 ? vie[a][j] : vix[a][j]] = al[j][i];
-            if (!row(mx / B.rownorm2_[k], 1e-9 * B.R_ / B.rownorm2_[k])) return false;
+            if (!row(mx / B.rownorm2_[k], BOXTOL * B.R_ / B.rownorm2_[k])) return false;
         }
         for (int j = 0; j < m; ++j) {                // one pin: side * (sigma(t1-) - sigma(t0+)) <= 0
             if (vix[a][j] < 0 || vix[a][j] == vie[a][j]) continue;
@@ -1250,7 +1254,7 @@ __attribute__((noinline)) bool StateSolver::lpsign(const double* c, const double
                     for (int p = 0; p < 4; ++p) df[p] = band[k][p] - band[l][p];
                     const int nd = crit3(df, L, pd);
                     for (int u = 0; u < nd; ++u) wv = fmax(wv, pval(df, 4, pd[u]));
-                    if (wv > 1e-9 * B.R_ * (1.0 / (B.rownorm2_[key[k]] * -sk) + 1.0 / (B.rownorm2_[key[l]] * sl))) return false;
+                    if (wv > BOXTOL * B.R_ * (1.0 / (B.rownorm2_[key[k]] * -sk) + 1.0 / (B.rownorm2_[key[l]] * sl))) return false;
                 }
         }
     }
@@ -1419,7 +1423,7 @@ bool StateSolver::run(StateResult& r) {
             // the endpoint and entry rows of F are not in check(): the plan must meet the inner 1e-12 stop
             double Fn = 0.0;
             for (int i = 0; i < n + nsa_; ++i) Fn = fmax(Fn, fabs(ev_[0].F[i]));
-            if (!(viol <= TOL_X && ps <= TOL_SIGN && pp <= 1e-9 && release_ < 0 && Fn <= 1e-12 * ev_[0].scale)) break;
+            if (!(viol <= TOL_X && ps <= TOL_SIGN && pp <= BOXTOL && release_ < 0 && Fn <= ROWTOL * ev_[0].scale)) break;
             why = nullptr;
         }
         if (release_ >= 0 && touch(sa_[release_])) {         // touch with the wrong sign: the bound is not active
@@ -1500,7 +1504,7 @@ bool StateSolver::run(StateResult& r) {
             }
             continue;
         }
-        if (pp > 1e-9) { why = "PMP verification failed"; break; }
+        if (pp > BOXTOL) { why = "PMP verification failed"; break; }
         if (hiidx_ >= 0 && hs_ >= 1.0) {                    // homotopy: only the target problem must hold
             snprintf(why_, sizeof why_, "unsupported constraint order: flat state %d violates its bound (relative degree > 1)", hiidx_);
             why = why_;
