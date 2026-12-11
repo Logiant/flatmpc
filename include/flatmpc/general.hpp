@@ -69,7 +69,7 @@ struct GResult {
     double t1[NA];                   // arc end times (t1[narcs-1] = T)
     double x[NA][N2];                // arc coefficients (a, c, b) in the set's basis, times cs
     double cost;
-    double residual;                 // terminal condition residual relative to its terms (converged: <= 1e-12)
+    double residual;                 // terminal condition residual relative to its terms (converged: <= 1e-12 or its rounding)
     double pmp_violation;
     int iterations;                  // Newton iterations on the junction times (all homotopy steps)
     int outer_iterations;            // homotopy steps
@@ -255,7 +255,7 @@ private:
     double gverify(const uint16_t* seq, int N, const double* tau, double D, double* worst);
     __attribute__((noinline)) double gends(const uint16_t* seq, int N, const double* tau) const;
     double gcost(const uint16_t* seq, int N, const double* tau, double ends);
-    __attribute__((noinline)) double gterm(double* jf) const;
+    __attribute__((noinline)) double gterm(const uint16_t* seq, int N, const double* tau, double* jf, double tol, double* q) const;
     double gmax_ratio(const uint16_t* seq, int N, const double* tau);
     void init_rel();
     bool fstep(const Arc& a, int nb);

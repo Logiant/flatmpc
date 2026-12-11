@@ -2139,6 +2139,17 @@ bool GSolver::bvp(const uint16_t* seq, int N, const double* tau) {
     }
     for (int i = 0; i < 2 * n_; ++i)
         if (!isfinite(zT_[i])) return false;
+    if (hx_) return true;                              // (bvp1's map columns: the map's affine part is refined)
+    // the BVP's conditioning shows in the arcs: defect corrections while the terminal residual is above its tolerance
+    // and its own rounding (gterm) and they lower it (each one a BVP, from the iteration budget). Here, not on the
+    // final plan only: Newton must zero the junction rows of the refined arcs (g1 ww: refining only the final plan
+    // fixed a 2e-11 residual and moved a junction row from 5e-8 to 5e-7, unrefined its state missed xgap)
+    double jf, q, r = gterm(seq, N, tau, &jf, fmax(GTOL, (n_ + 2) * DBL_EPSILON), &q);
+    for (double r0 = HUGE_VAL; budget_ > 0 && !(q <= 1.0) && r < r0; --budget_) {
+        r0 = r;
+        if (!refine(seq, N, tau)) return false;
+        r = gterm(seq, N, tau, &jf, fmax(GTOL, (n_ + 2) * DBL_EPSILON), &q);
+    }
     return true;
 }
 
@@ -2823,18 +2834,30 @@ bool GSolver::solve_warm(GResult& R, int max_its, double dt) {
 // pivot of the semidefinite Cf leaves lambda_i - (Cf^T mu)_i (lambda units), terms zl_i + sum_k |Cf_ki| a_k.
 // sig_i = max(sig_, |free_i|, zs_i) (free = e^{AT} x0; zs, zl: the modal terms of s_i(T), lambda_i(T), as tier 1's
 // terms of s(T)). Returns max_i |F_i| / a_i; *jf = 1/2 |Cf (s(T) - xf)|^2 at
-// zT_ (factored: e'Qf e cancels below 0 for an ill-conditioned Qf).
-double GSolver::gterm(double* jf) const {
+// zT_ (factored: e'Qf e cancels below 0 for an ill-conditioned Qf). *q = max_i |F_i| / max(tol a_i, gamma_{N 2n} m_i):
+// F_i's own rounding as jbound's (a): z(T) comes through N recoveries of 2n terms, m_i is a_i with each z_j's terms
+// taken at their largest over the arc ends (an honest stiff plan's terms exceed z(T)'s by up to 1e5 there).
+// shortcut: the BVP's conditioning is not charged (as jbound), upgrade with it.
+double GSolver::gterm(const uint16_t* seq, int N, const double* tau, double* jf, double tol, double* q) const {
     FLATMPC_PROF_SCOPE(G_GTERM);
-    const GResult& R = *R_out;
     const int n = n_;
-    double z[N2 + 1], za[N2], sg[MAXN], r = 0.0;
+    double z[N2 + 1], za[N2], zm[N2], sg[MAXN], r = 0.0;
     Arc a;
-    if (R.narcs < 1 || !arc(R.narcs - 1, R.S, R.narcs, R.t1, a)) return HUGE_VAL;
-    a.x = R.x[R.narcs - 1];
-    zat(a, a.L, z, za);
-    for (int i = 0; i < 2 * n; ++i)
+    *q = HUGE_VAL;
+    for (int i = 0; i < 2 * n; ++i) zm[i] = 0.0;
+    if (N < 1) return HUGE_VAL;
+    for (int k = 0; k < N; ++k) {                     // zm: each z_j's largest terms over the arc ends
+        if (!arc(k, seq, N, tau, a)) return HUGE_VAL;
+        a.x = R_out->x[k];
+        for (int e = 0; e < 2; ++e) {
+            zat(a, e ? a.L : 0.0, z, za);
+            for (int i = 0; i < 2 * n; ++i) zm[i] = fmax(zm[i], za[i]);
+        }
+    }
+    for (int i = 0; i < 2 * n; ++i)                   // (z, za: the last arc's end, from the loop)
         if (!isfinite(za[i])) return HUGE_VAL;
+    const double gam = N * 2 * n * DBL_EPSILON;
+    double qq = 0.0;
     for (int j = 0; j < m_; ++j)
         for (int i = off_[j]; i <= end_[j]; ++i) {   // e^{AT} x0 on chain j
             double f = 0.0;
@@ -2846,31 +2869,42 @@ double GSolver::gterm(double* jf) const {
         for (int i = 0; i < n; ++i) {
             const double d = fabs(z[i] - p_->xf[i]);
             if (d > 0.0) r = fmax(r, d / sg[i]);       // (d > 0: sg_i >= |s_i| or |xf_i| > 0)
+            if (d > 0.0) qq = fmax(qq, d / fmax(tol * sg[i], gam * zm[i]));
         }
+        *q = qq;
         return r;
     }
     const double* Cf = Cf_;
-    double mu[MAXN], am[MAXN];
+    double mu[MAXN], am[MAXN], mm[MAXN];
     for (int i = 0; i < n; ++i) {                     // Cf^T mu = lambda (lower triangular), mu_i = 0 on a zero pivot
-        double s = z[n + i], b = za[n + i];
-        for (int k = 0; k < i; ++k) { s -= Cf[k * MAXN + i] * mu[k]; b += fabs(Cf[k * MAXN + i]) * am[k]; }
-        double ce = 0.0, ct = 0.0, cm = 0.0;
+        double s = z[n + i], b = za[n + i], bm = zm[n + i];
+        for (int k = 0; k < i; ++k) {
+            s -= Cf[k * MAXN + i] * mu[k];
+            b += fabs(Cf[k * MAXN + i]) * am[k];
+            bm += fabs(Cf[k * MAXN + i]) * mm[k];
+        }
+        double ce = 0.0, ct = 0.0, cm = 0.0, cmm = 0.0;
         for (int j = i; j < n; ++j) {
             ce += Cf[i * MAXN + j] * (z[j] - p_->xf[j]);
             ct += Cf[i * MAXN + j] * (zT_[j] - p_->xf[j]);
             cm += fabs(Cf[i * MAXN + j]) * sg[j];
+            cmm += fabs(Cf[i * MAXN + j]) * fmax(sg[j], zm[j]);
         }
         *jf += 0.5 * ct * ct;
         if (Cf[i * MAXN + i] > 0.0) {
             mu[i] = s / Cf[i * MAXN + i];
             am[i] = fabs(mu[i]) + cm;
+            mm[i] = bm / Cf[i * MAXN + i] + cmm;
             const double d = fabs(ce - mu[i]);
             if (d > 0.0) r = fmax(r, d / am[i]);
+            if (d > 0.0) qq = fmax(qq, d / fmax(tol * am[i], gam * mm[i]));
         } else {
-            mu[i] = am[i] = 0.0;
+            mu[i] = am[i] = mm[i] = 0.0;
             if (s != 0.0) r = fmax(r, fabs(s) / b);   // (b >= |lambda_i|)
+            if (s != 0.0) qq = fmax(qq, fabs(s) / fmax(tol * b, gam * bm));
         }
     }
+    *q = qq;
     return r;
 }
 
@@ -3031,29 +3065,16 @@ bool GSolver::finish(GResult& R, bool conv, const char* why, int its, int nsteps
         R.S[k] = aseq_[k];
         R.t1[k] = (k == an_ - 1) ? p_->T : atau_[k];
     }
-    double jf = 0.0;
-    R.residual = gterm(&jf);
-    const double rtol = fmax(GTOL, (n_ + 2) * DBL_EPSILON);
-    // the BVP's rounding shows in the arcs: defect corrections while they lower the residual (each one a BVP, from
-    // the iteration budget)
-    const bool ref = conv && !(R.residual <= rtol);
-    for (double r0 = HUGE_VAL; conv && budget_ > 0 && !(R.residual <= rtol) && R.residual < r0; --budget_) {
-        r0 = R.residual;
-        if (!refine(R.S, R.narcs, R.t1)) {
-            if (!bvp(aseq_, an_, atau_)) { R.narcs = 0; R.failure = FLATMPC_STR("linear BVP failed"); return false; }
-            R.residual = gterm(&jf);
-            break;
-        }
-        R.residual = gterm(&jf);
-    }
+    double jf = 0.0, q;
+    R.residual = gterm(R.S, R.narcs, R.t1, &jf, fmax(GTOL, (n_ + 2) * DBL_EPSILON), &q);
     // the walk's certificate suffices when each row's level was its verification tolerance without noise (levels up to
     // BOXTOL R are not a verification: G1 ww' s = 2 was accepted with J off by 1.8e-6)
     double rat = wrat_;
     R.pmp_violation = wthr_;
-    if (!(cert && !ref && wrat_ <= 1.0 && wthr_ <= BOXTOL * R_))
+    if (!(cert && wrat_ <= 1.0 && wthr_ <= BOXTOL * R_))
         rat = gverify(R.S, R.narcs, R.t1, jbound(R.S, R.narcs, R.t1), &R.pmp_violation);
     if (conv && !(rat <= 1.0)) { conv = false; why = FLATMPC_STR("optimality check failed"); }   // NaN fails
-    if (conv && !(R.residual <= rtol)) { conv = false; why = FLATMPC_STR("terminal condition check failed"); }
+    if (conv && !(q <= 1.0)) { conv = false; why = FLATMPC_STR("terminal condition check failed"); }
     // the state the applied input drives is the plan's to the box spec (BOXTOL: a decade below the 1e-6 acceptance of
     // the exact re-simulation; GTOL is not reachable here: an honest stiff plan's gap is EPS |H| times its terms)
     if (conv && !(xgap(R) <= BOXTOL)) { conv = false; why = FLATMPC_STR("plan state does not follow its input"); }
