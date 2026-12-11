@@ -1242,6 +1242,8 @@ bool GSolver::gwalk(const uint16_t* seq, int N, const double* tau, int* ndeg) {
     }
     uint16_t S = 0xFFFFu, zev = 0;                   // zev: rows of the last event (at zt), zero there by construction
     double zt = -1.0, zdt = 0.0;                     // zdt: that event's time uncertainty (wdt_)
+    const double jd = jdefect(seq, N, tau);           // (the walk reads the left arc, Newton's rres_ the right)
+    if (jd != jd) return false;
     ArcFn F;
     wthr_ = wrat_ = 0.0;
     for (int ka = 0; ka < N; ++ka) {
@@ -1288,15 +1290,16 @@ bool GSolver::gwalk(const uint16_t* seq, int N, const double* tau, int* ndeg) {
                     &zev, S, wseq_, wtau_, t0 + s1, ns, NA, &capfail_, stall))
                 return false;
             // the event's time uncertainty: the walk's grouping plus the time its rows take to move by their event
-            // level and the junction residual Newton left (a row the plan zeroes at tau is within rres_ of zero there)
-            zdt = 1e-12 * T;   // shortcut: not derived (TEPS here loses 8/720); an unaccounted junction-time error, likely the last Newton step
+            // level, the junction residual Newton left (a row the plan zeroes at tau is within rres_ of zero there) and
+            // the continuity defect jd (the walk reads the left arc)
+            zdt = TEPS * T;
             int keys[2 * MAXM];
             double G[2 * MAXM][MAXM], g0[2 * MAXM];
             const int nk = gphi(S0, keys, G, g0);
             for (int q = 0; q < nc; ++q)
                 if (rootk[q] <= s1 + TEPS * T)
                     for (int r = 0; r < nk; ++r)
-                        if (keys[r] == keyk[q]) zdt = fmax(zdt, 1e-12 * T + tleave(F, G[r], g0[r], s1, h, thrk[q] + rres_));
+                        if (keys[r] == keyk[q]) zdt = fmax(zdt, TEPS * T + tleave(F, G[r], g0[r], s1, h, thrk[q] + rres_ + jd));
             if (ns > ns0) wdt_[ns - 2] = zdt;
             zt = t0 + s1;
             sig = s1;
@@ -1306,11 +1309,43 @@ bool GSolver::gwalk(const uint16_t* seq, int N, const double* tau, int* ndeg) {
     return true;
 }
 
+// The BVP's continuity defect at the junctions in row units: max |row on the left arc's end - row on the right arc's
+// start| over each junction's switching rows (inactive side, as jrows). Newton's junction residual reads the right side;
+// a row is not determined better than this (measured: 1e-11..1e-8, above rres_, where the plan's and the walk's junction
+// times differed beyond TEPS T + tleave(rres_) and where gverify's rows exceeded its tolerance near a junction)
+double GSolver::jdefect(const uint16_t* seq, int N, const double* tau) const {
+    double jd = 0.0;
+    for (int j = 1; j < N; ++j) {
+        double zl[N2 + 1], zr[N2 + 1], wl[MAXM], wr[MAXM], G[2 * MAXM][MAXM], g0[2 * MAXM];
+        int keys[2 * MAXM];
+        Arc& a = ac_;
+        if (!arc(j - 1, seq, N, tau, a)) return NAN;
+        a.x = R_out->x[j - 1];
+        zat(a, a.L, zl);
+        zstart(seq, N, tau, j, zr);
+        wt_of(zl + n_, wl);
+        wt_of(zr + n_, wr);
+        const uint16_t X = (uint16_t)(seq[j - 1] ^ seq[j]);
+        for (int key = 0; key < 2 * m_; ++key) {
+            if (!(X >> key & 1u)) continue;
+            const int nk = gphi((seq[j] >> key & 1u) ? seq[j - 1] : seq[j], keys, G, g0);   // (jrows' side)
+            for (int q = 0; q < nk; ++q) {
+                if (keys[q] != key) continue;
+                double d = 0.0;
+                for (int c = 0; c < m_; ++c) d += G[q][c] * (wl[c] - wr[c]);
+                if (d != d) return NAN;
+                jd = fmax(jd, fabs(d));
+            }
+        }
+    }
+    return jd;
+}
+
 // How well the plan's switching rows are determined, in row units: the sum of (a) the BVP's rounding bound
 // gamma_{N 2n} S (gamma_k = k EPS) with S the largest term magnitude of a switching row at an arc end, |g0| + |G| |LiT| za
 // (za: the terms of lambda, zat; z at an arc end comes through at most N recoveries, each an inner product of 2n terms)
 // and (b) the junction residuals the tau stop left (newton_tau's resid: a row's value at its own junction, zero at the
-// exact junction time; Newton's exit bounds it by GTOL R, or BOXTOL R at a stall). (a) depends on the plan's magnitudes,
+// exact junction time; Newton's exit bounds it by GTOL R, or BOXTOL R at a stall), (c) jdefect. (a) depends on the plan's magnitudes,
 // not on its noise: a plan converged better gets the same test.
 // shortcut: (a) does not charge the BVP's conditioning (kappa(W) of the arcs would put it above BOXTOL R on most stiff
 // accepts); a plan noisier than (a) fails. Upgrade when a dichotomy-constant bound is cheap to compute.
@@ -1342,7 +1377,8 @@ double GSolver::jbound(const uint16_t* seq, int N, const double* tau) const {
             }
         }
     }
-    return N * 2 * n_ * DBL_EPSILON * S + r;      // (two error sources: a row at its junction is r plus its rounding)
+    // (three error sources: a row at its junction is r plus its rounding, and the left arc's row differs by jdefect)
+    return N * 2 * n_ * DBL_EPSILON * S + r + jdefect(seq, N, tau);
 }
 
 // max over the trajectory of the switching rows of each arc's own set (<= 0 at a PMP point). Returns the largest ratio

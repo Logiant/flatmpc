@@ -256,6 +256,7 @@ private:
     double gverify(const uint16_t* seq, int N, const double* tau, double D, double* worst);
     __attribute__((noinline)) double gends(const uint16_t* seq, int N, const double* tau) const;
     double gcost(const uint16_t* seq, int N, const double* tau, double ends);
+    double jdefect(const uint16_t* seq, int N, const double* tau) const;
     __attribute__((noinline)) double gterm(const uint16_t* seq, int N, const double* tau, double* jf, double tol, double* q) const;
     double gmax_ratio(const uint16_t* seq, int N, const double* tau);
     void init_rel();
