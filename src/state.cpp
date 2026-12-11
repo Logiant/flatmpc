@@ -898,7 +898,8 @@ double StateSolver::scan(const double* c, const double* y, int j, int side, doub
         if (e.S[a] & (1u << (8 + j))) { top = topn; continue; }   // pinned: on the bound
         int np = 0, k;
         pts[np++] = 0.0;
-        const double tol = ROWTOL * (pscale(av, 4, L) + 1.0);
+        // av = shift(V_j, t0): its terms sum to pscale(V_j, t1) (>= pscale(av, L)), in v units; v known to ROWTOL of them
+        const double tol = ROWTOL * pscale(V[j], 4, t1);
         const int rl = strip(av, 4, L, tol, red, &k);
         if (rl > 0) {
             Cross cr;
@@ -963,7 +964,7 @@ void StateSolver::peaks(const double* c, const double* y, double* pk, double* tk
                 if ((e.S[a] & (1u << (8 + j))) || pbound(fp, 5, L, &lb) <= 0.0) { top[i] = topn; continue; }
                 int np = 0, k;
                 pts[np++] = 0.0;
-                const double tol = ROWTOL * (pscale(av, 4, L) + 1.0);
+                const double tol = ROWTOL * pscale(V[j], 4, t1);   // as scan: the rounding scale of av = shift(V_j, t0)
                 const int rl = strip(av, 4, L, tol, red, &k);
                 if (rl > 0) {
                     Cross cr;
