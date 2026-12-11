@@ -78,7 +78,7 @@ private:
         uint16_t S[MAXARC_E];
         double tau[MAXJ_E];
         double F[NY];
-        double scale, D;
+        double scale, D, Dn;         // Dn: D's rounding bound
     };
     Solver base_;                    // tier 1 and the setup data
     const char* sfail_ = nullptr;

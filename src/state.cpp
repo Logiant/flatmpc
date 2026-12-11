@@ -480,7 +480,7 @@ __attribute__((noinline)) bool StateSolver::integrate(const double* c, const dou
     for (int l = 0; l < B.m_; ++l)
         for (int r = 0; r < p.orders[l]; ++r) li[B.off_[l] + r] = l;
     for (int q = 0; q < nsa_; ++q) li[n + q] = sa_[q].chain;
-    double D = 0.0;
+    double D = 0.0, Da = 0.0;                            // Da: the sum of |D's terms|
     for (int a = 0; a < e.narcs; ++a) {
         double t0, t1, Wc[MAXM][4], Pv[MAXM][MAXM], Vv[MAXM][4], phi[2 * MAXM][4], sig[MAXM][4];
         bool has[2 * MAXM];
@@ -514,9 +514,14 @@ __attribute__((noinline)) bool StateSolver::integrate(const double* c, const dou
                     if (ci[i] == 0.0) continue;
                     for (int k = 0; k < ny; ++k) H_[i * NY + k] += wg * ci[i] * ci[k] * Pv[li[i]][li[k]];
                 }
-            double s = 0.0;
-            for (int j = 0; j < B.m_; ++j) s += 0.5 * v[j] * (B.rI_ ? v[j] : B.vR(j, v)) - w[j] * v[j];
+            double s = 0.0, sa = 0.0;
+            for (int j = 0; j < B.m_; ++j) {
+                const double h = 0.5 * v[j] * (B.rI_ ? v[j] : B.vR(j, v)), u = w[j] * v[j];
+                s += h - u;
+                sa += fabs(h) + fabs(u);
+            }
             D += wg * s;
+            Da += wg * sa;
         }
     }
     double sc = 1.0;
@@ -531,10 +536,12 @@ __attribute__((noinline)) bool StateSolver::integrate(const double* c, const dou
         if (sa_[q].fix1) {                               // no entry: Delta_q = 0
             e.F[n + q] = y[n + q];
             D -= 0.5 * y[n + q] * y[n + q];
+            Da += 0.5 * y[n + q] * y[n + q];
             if (wantH) H_[(n + q) * NY + n + q] = 1.0;
         } else {
             e.F[n + q] += x0t - sa_[q].b;
             D += y[n + q] * (sa_[q].b - x0t);
+            Da += fabs(y[n + q] * (sa_[q].b - x0t));
             sc = fmax(sc, fmax(fabs(sa_[q].b), ab[n + q] + fabs(x0t)));
         }
     }
@@ -547,14 +554,16 @@ __attribute__((noinline)) bool StateSolver::integrate(const double* c, const dou
             e.F[i] = f;
             sq = fmax(sq, a);
             D += y[i] * (B.g_[i] - 0.5 * y[i]);
+            Da += fabs(y[i] * B.g_[i]) + 0.5 * y[i] * y[i];
         }
         sc = fmax(sc, sq);
         if (wantH) hny_ = ny;                            // the congruence: hfin, where H_ is used
     } else {
-        for (int i = 0; i < n; ++i) D += y[i] * (p.xf[i] - B.free_[i]);
+        for (int i = 0; i < n; ++i) { D += y[i] * (p.xf[i] - B.free_[i]); Da += fabs(y[i] * (p.xf[i] - B.free_[i])); }
     }
     e.scale = sc;
     e.D = D;
+    e.Dn = (4 * B.m_ * e.narcs + 2 * ny) * EPS * Da;  // gamma_k |terms|, k: D's summands (4 Gauss points x m per arc, 2 per unknown)
     return true;
 }
 
@@ -621,9 +630,9 @@ bool StateSolver::inner(double* y, int max_its) {
         for (int i = 0; i < ny; ++i) { slope -= E.F[i] * d[i]; F2 += E.F[i] * E.F[i]; }
         const int nxt = 1 - cur;
         bool acc = false;
-        // shortcut: alpha >= 1e-3 is not derived. Stopping instead when the step no longer moves y (tier 1's rule) kept the
-        // converged set but took 2.5-3.5x the Newton steps on the c13 cases (tiny accepted steps where a fast failure
-        // halves the junction step); revisit with the junction step control
+        // shortcut: alpha >= 1e-3 is fail-fast policy, not a noise floor: halving to D's rounding (al slope <= 2 Dn) kept the
+        // converged set but took 3.6x the Newton steps on c13 (T0.999 464 -> 1658: from bad junction-predictor starts that
+        // the floor fails fast, halving the junction step); revisit with the junction step control
         for (double al = 1.0; al >= 1e-3; al *= 0.5) {
             for (int i = 0; i < ny; ++i) yn[i] = y[i] + al * d[i];
             if (!evaluate(yn, ev_[nxt], true)) continue;
@@ -631,7 +640,7 @@ bool StateSolver::inner(double* y, int max_its) {
             if (N.D >= E.D + 1e-4 * al * slope) { acc = true; break; }   // shortcut: Armijo 1e-4 is policy (as tier 1)
             double nF2 = 0.0;
             for (int i = 0; i < ny; ++i) nF2 += N.F[i] * N.F[i];
-            if (al * slope <= 1e3 * EPS * (1.0 + fabs(E.D)) && nF2 < F2) { acc = true; break; }
+            if (al * slope <= 2 * E.Dn && nF2 < F2) { acc = true; break; }   // D cannot tell: judged by |F|
         }
         if (!acc) { strcpy(why_, "line search failed"); if (cur) ev_[0] = ev_[1]; return false; }
         for (int i = 0; i < ny; ++i) y[i] = yn[i];
@@ -830,7 +839,8 @@ bool StateSolver::junctions(double* y, int max_its, int* outer) {
         }
         bool acc = false, fix2s[MAXSA];
         for (int q = 0; q < nsa_; ++q) fix2s[q] = sa_[q].fix2;
-        // shortcut: 1/256 (8 halvings, also the collapse test below) is policy, as the continuation's hmin
+        // shortcut: 1/256 (8 halvings, also the collapse test below) is fail-fast policy, as the continuation's hmin: halving
+        // instead to the noise of |g| (al gn <= 2 ROWTOL vs) kept the converged set but took 2.2x the Newton steps
         for (double al = 1.0; al >= 1.0 / 256; al *= 0.5) {
             for (int q = 0; q < nsa_; ++q) sa_[q].fix2 = fix2s[q];
             for (int k = 0; k < nu; ++k) *tv[k] = tau0[k] + al * d[k];
