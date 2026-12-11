@@ -450,7 +450,7 @@ bool Solver::lex_ok(uint16_t S, const real* c, real t, uint16_t ev, real phi[2 *
         if (!has[key]) continue;
         shift(phi[key], 4, t, b);
         if ((ev >> key) & 1u) b[0] = 0.0;
-        const real tol = 1e-12 * TS * (pscale(b, 4, T) + R_);
+        const real tol = ROWTOL * (pscale(b, 4, T) + R_);
         for (int i = 0; i < 4; ++i) {
             if (fabs(b[i]) * ipow(T, i) > tol) {
                 if (b[i] > 0) return false;
@@ -525,7 +525,7 @@ bool Solver::walk_box(const real* c, Eval& e) {
             real b[4], red[4];
             for (int p = 0; p < 4; ++p) b[p] = (p < p_->orders[j]) ? sgn * c[off_[j] + p] : 0.0;
             b[0] -= rhs_[key];                       // rhs_ = hi (upper) or -lo (lower)
-            const real tol = 1e-12 * TS * (pscale(b, 4, T) + R_);
+            const real tol = ROWTOL * (pscale(b, 4, T) + R_);
             int k;
             const int rl = strip(b, 4, T, tol, red, &k);
             if (rl == 0) continue;
@@ -748,7 +748,7 @@ bool Solver::solve_newton(Result& R, int warm_its) {
     bool ok = evaluate(c, mu, ew_.ev[cur]);
     bool conv = false;
     // float: stop at the round-off level of F's terms (scale); double: 1e-12 of it
-    const real rtol = sizeof(real) == 4 ? EPS : 1e-12;
+    const real rtol = sizeof(real) == 4 ? EPS : ROWTOL;
     int its = 0;
     real pv = HUGE_VAL, amp = 0.0, Fst = HUGE_VAL;
     while (ok) {
@@ -878,7 +878,7 @@ bool Solver::solve_newton(Result& R, int warm_its) {
 
 // the walk's own event tolerance (the Newton stop's relative accuracy times the row amplitude): the walk ignores
 // sign changes below it, so it is the accuracy the plan's rows have. Box rows are also held to 1e-7 R_ in verify.
-real Solver::vtol(real amp) const { return 1e-12 * TS * (amp + R_); }
+real Solver::vtol(real amp) const { return ROWTOL * (amp + R_); }
 
 // Switch between arcs SL and SR (one row toggles): the row's gap on the side where it is
 // inactive, g(t) = e^T w(t) + g0. Control continuity at the switch <=> g = 0. gd = dg/dt,
@@ -990,7 +990,7 @@ bool Solver::solve_reduced(Result& R, int max_its, int* its) {
         if (!X || (X & (X - 1))) return false;         // a simultaneous switch: walk it
     }
     const real T = (real)p_->T, gap = 1e-9 * T;
-    const real rtol = sizeof(real) == 4 ? EPS : 1e-12;
+    const real rtol = sizeof(real) == 4 ? EPS : ROWTOL;
     // scratch: trial c and tau in ev[1]; h in ev[0].F; per switch g_k/gd_k in ev[0].tau and
     // e_k/gd_k in G_ (free once the Newton matrix is built)
     real* const tau = ew_.ev[1].tau, * const c = ew_.ev[1].F, * const h = ew_.ev[0].F;
@@ -1024,7 +1024,7 @@ bool Solver::solve_reduced(Result& R, int max_its, int* its) {
         for (int k = 0; k < nj && conv; ++k) {
             const real g = gapk(R.S[k], R.S[k + 1], tau[k], c, e, &gd, &gs);
             Gn = fmax(Gn, fabs(g));
-            conv = fabs(g) <= 1e-12 * TS * (gs + R_);
+            conv = fabs(g) <= ROWTOL * (gs + R_);
         }
         if (conv) {
             for (int i = 0; i < n_ && qf_; ++i) {       // dual iterate mu = Cf (xf - s(T)) (h is dead)
@@ -1047,7 +1047,7 @@ bool Solver::solve_reduced(Result& R, int max_its, int* its) {
         }
         for (int k = 0; k < nj; ++k) {
             const real g = gapk(R.S[k], R.S[k + 1], tau[k], c, e, &gd, &gs);
-            if (!(fabs(gd) * T > 1e-12 * TS * (gs + R_))) return false;   // tangential switch
+            if (!(fabs(gd) * T > ROWTOL * (gs + R_))) return false;   // tangential switch
             swjac(R.S[k], R.S[k + 1], tau[k], c, g, gd, e, d);
             for (int j = 0; j < m_; ++j) ek[k * MAXM + j] = e[j] / gd;
             sk[k] = g / gd;
