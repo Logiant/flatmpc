@@ -48,10 +48,11 @@ bool psd_factor(const double (*S)[MAXN], int n, T* C) {
 }
 // Box rows on vt (Mrow = M Lc^-T): rows[2r] = Mrow[r] <= hi_r, rows[2r+1] = -Mrow[r] <= -lo_r. Parallel rows
 // (duplicate, opposing, multiple: row r = a row q) make the active-row Gram singular: row r's bounds tighten
-// row q's, row r is dropped. rownorm2 = |rows|^2; R = 1 + the largest finite bound. nullptr if fine
+// row q's, row r is dropped. Ma = the product's terms sum_k |M_rk| |Lc^-T_kj| (= |M| without Lc). rownorm2 = |rows|^2;
+// R = 1 + the largest finite bound. nullptr if fine
 template <class T>
-const char* build_rows(const Problem& p, const T (*Mrow)[MAXM], T (*rows)[MAXM], T* rhs, bool* finite, T* rownorm2,
-                       T* R) {
+const char* build_rows(const Problem& p, const T (*Mrow)[MAXM], const T (*Ma)[MAXM], T (*rows)[MAXM], T* rhs,
+                       bool* finite, T* rownorm2, T* R) {
     const int m = p.m;
     for (int r = 0; r < m; ++r) {
         for (int j = 0; j < m; ++j) {
@@ -65,12 +66,17 @@ const char* build_rows(const Problem& p, const T (*Mrow)[MAXM], T (*rows)[MAXM],
     }
     for (int r = 1; r < m; ++r)
         for (int q = 0; q < r && (finite[2 * r] || finite[2 * r + 1]); ++q) {
-            T dot = 0.0, n2 = 0.0, dev = 0.0, rm = 0.0;
+            T dot = 0.0, n2 = 0.0;
+            bool par = true;
             for (int j = 0; j < m; ++j) { dot += Mrow[q][j] * Mrow[r][j]; n2 += Mrow[q][j] * Mrow[q][j]; }
             if (!(n2 > 0.0)) continue;
             const T a = dot / n2;
-            for (int j = 0; j < m; ++j) { dev = fmax(dev, fabs(Mrow[r][j] - a * Mrow[q][j])); rm = fmax(rm, fabs(Mrow[r][j])); }
-            if (!(dev <= 1e-12 * ts_of<T>() * rm) || a == 0.0) continue;
+            // M's rows parallel to their own rounding (eps per entry): Mrow_r - a Mrow_q is then within the rounding of
+            // both products (gamma_m Ma), of a (dot / n2: (2m + 1) eps) and of the difference: (3m + 3) eps (Ma_r + |a| Ma_q).
+            // Lc^-T's own error is common to both rows and cancels
+            const T ge = (3 * m + 3) * (sizeof(T) == 4 ? FLT_EPSILON : DBL_EPSILON);
+            for (int j = 0; j < m; ++j) par = par && fabs(Mrow[r][j] - a * Mrow[q][j]) <= ge * (Ma[r][j] + fabs(a) * Ma[q][j]);
+            if (!par || a == 0.0) continue;
             const T hi = finite[a > 0.0 ? 2 * r : 2 * r + 1] ? (a > 0.0 ? rhs[2 * r] : -rhs[2 * r + 1]) / a : HUGE_VAL;
             const T lo = finite[a > 0.0 ? 2 * r + 1 : 2 * r] ? (a > 0.0 ? -rhs[2 * r + 1] : rhs[2 * r]) / a : -HUGE_VAL;
             if (isfinite(hi) && (!finite[2 * q] || hi < rhs[2 * q])) { rhs[2 * q] = hi; finite[2 * q] = true; }
@@ -85,6 +91,8 @@ const char* build_rows(const Problem& p, const T (*Mrow)[MAXM], T (*rows)[MAXM],
         rownorm2[k] = s;
         if (finite[k]) mx = fmax(mx, fabs(rhs[k]));
     }
+    // shortcut: the absolute 1 is in input units (not scale invariant); tiers 1/3 need it as margin for their unbounded
+    // BVP noise (without it tier 3 quick 317 -> 215; tier 2 uses its own Ru_); upgrade with a BVP conditioning bound
     *R = 1.0 + mx;
     return nullptr;
 }
