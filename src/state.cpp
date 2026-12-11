@@ -48,7 +48,6 @@ namespace {
 const double TOL_X = BOXTOL;         // state violation, relative to 1 + |b|: the box acceptance
 const double TOL_SIGN = BOXTOL;      // eta >= 0 on a boundary arc, relative: the box acceptance (tier 3's sign test)
 const char CH[4] = {'x', 'y', 'z', 'p'};
-const double TEPS = 4 * EPS;        // a time relative to T to rounding (as tiers 1 and 3: T rounds to eps T / 2; a few sums)
 // rows closer than this (relative) to the span of others count as dependent: their multipliers' rounding EPS / DEP
 // would pass the acceptance BOXTOL
 const double DEP = EPS / BOXTOL;

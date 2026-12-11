@@ -30,6 +30,8 @@ namespace pd {
 // Round-off tolerances are written for double as k * DBL_EPSILON; TS rescales them to
 // the scalar type (1 in double, FLATMPC_FTOL FLT_EPSILON / 1e-12 in float).
 constexpr real EPS = sizeof(real) == 4 ? FLT_EPSILON : DBL_EPSILON;
+// a time relative to T to rounding in double (tiers 2, 3): T rounds to eps T / 2; a few sums
+constexpr double TEPS = 4 * DBL_EPSILON;
 #ifndef FLATMPC_FTOL
 #define FLATMPC_FTOL 32
 #endif

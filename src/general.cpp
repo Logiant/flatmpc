@@ -24,7 +24,6 @@ namespace {
 const double CHORD = 0.1;           // Newton: reuse the factored J while the residual contracts by this
                                      // shortcut: policy (a contraction rate, no tolerance behind it), tune by timing
 const double GTOL = 1e-12;           // junction residual tolerance (relative to R)
-const double TEPS = 4 * DBL_EPSILON;   // a time relative to T to rounding (T rounds to eps T / 2; a few sums)
 // shortcut: WRESET is tuned (not derivable from the tolerances: a policy on stale plans). Measured, closed loops caps
 // 100 / 5 (nominal + 20 x0): never reset 1963 / 941, always reset 1956 / 1602, 0.3 R 1966 / 1603 (nominal cap 5
 // 85), one box scale R 1966 / 1610 (nominal cap 5 85 -> 80, J_cl +2 %). Upgrade: a warm-start success model.
