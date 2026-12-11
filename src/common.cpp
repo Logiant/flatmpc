@@ -103,7 +103,9 @@ __attribute__((noinline)) bool psd_ok(const double (*S)[MAXN], int n) {
     return psd_factor(S, n, C);
 }
 
-bool symmetric(const double (*S)[MAXN], int n) {   // relative to |S_ij| <= sqrt(S_ii S_jj) of a PSD S
+// relative to |S_ij| <= sqrt(S_ii S_jj) of a PSD S. Input check (trust boundary): 1e-12 is policy, the asymmetry a
+// caller's own rounding may leave (no rounding of ours enters). Same for R below.
+bool symmetric(const double (*S)[MAXN], int n) {
     for (int i = 0; i < n; ++i)
         for (int j = 0; j < n; ++j)
             if (fabs(S[i][j] - S[j][i]) > 1e-12 * (fabs(S[i][j]) + fabs(S[j][i]) + sqrt(fabs(S[i][i] * S[j][j]))))
@@ -207,7 +209,8 @@ int roots_le2(const real* d0, int len, real* out) {
     const real c0 = d[0], b1 = d[1], a2 = d[2];
     const real disc = b1 * b1 - 4 * a2 * c0;
     if (disc < 0) {
-        if (disc > -1e-14 * TS * (b1 * b1 + fabs(4 * a2 * c0))) { out[0] = -b1 / (2 * a2); return 1; }
+        // a double root within disc's rounding (two products and a difference: 3 EPS of their magnitudes)
+        if (disc > -3 * EPS * (b1 * b1 + fabs(4 * a2 * c0))) { out[0] = -b1 / (2 * a2); return 1; }
         return 0;
     }
     const real sq = sqrt(disc);

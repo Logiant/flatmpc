@@ -24,11 +24,12 @@ bool psd_factor(const double (*S)[MAXN], int n, T* C) {
             if (S[i][i] < 0.0 || (S[i][i] == 0.0 && S[i][k] != 0.0)) return false;
         D[i] = S[i][i] > 0.0 ? 1.0 / sqrt((T)S[i][i]) : 0.0;
     }
-    const T tol = 1e-14 * ts_of<T>();
+    // a pivot of the unit-diagonal Ss is 1 - sum of j squares <= 1: rounding 2 n eps; zero within it
+    const T tol = 2 * n * (sizeof(T) == 4 ? FLT_EPSILON : DBL_EPSILON);
     for (int j = 0; j < n; ++j) {
         T d = D[j] > 0.0 ? 1.0 : 0.0;
         for (int k = 0; k < j; ++k) d -= C[k * MAXN + j] * C[k * MAXN + j];
-        if (d < -1e2 * tol) return false;
+        if (d < -1e2 * tol) return false;   // shortcut: x100 is policy, a caller's own rounding of a singular S; no derivation
         const bool zero = d <= tol;
         if (!zero) C[j * MAXN + j] = sqrt(d);
         for (int i = j + 1; i < n; ++i) {
