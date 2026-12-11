@@ -22,6 +22,7 @@ namespace flatmpc {
 //   void restart();                     the direct step 0 -> 1 failed (e.g. rebase the s = 0 problem)
 // The first step is 0 -> 1 (the direct solve). A failed step is halved (stop below hmin), an accepted
 // one doubles the next. Returns 1 when the target is solved, else the last accepted s (< 1).
+// shortcut: hmin 1/256 (8 halvings) is policy, not derived
 template <class P> double continuation(P& p, double hmin = 1.0 / 256) {
     double s = 0.0, ds = 1.0;
     for (;;) {
@@ -609,22 +610,26 @@ bool StateSolver::inner(double* y, int max_its) {
         double rho = 0.0;
         double* const Hs = Z_;                           // upper triangle of H_ (symmetric): H_ is factored in place
         for (int i = 0, q = 0; i < ny; ++i) for (int k = i; k < ny; ++k) Hs[q++] = H_[i * NY + k];
+        // shortcut: x10 per try and 20 tries are policy (as tier 1), revisit if a singular H ever needs more
         for (int att = 0; att < 20 && !solved; ++att) {
             if (att) for (int i = 0, q = 0; i < ny; ++i) for (int k = i; k < ny; ++k, ++q) H_[i * NY + k] = H_[k * NY + i] = Hs[q];
             for (int i = 0; i < ny; ++i) { H_[i * NY + i] += rho; d[i] = -E.F[i]; }
             solved = lu_solve(H_, ny, NY, d, 1, 1);
-            rho = (rho == 0.0) ? 1e-12 * hmax : 10.0 * rho;
+            rho = (rho == 0.0) ? ny * EPS * hmax : 10.0 * rho;   // first shift at the LU's backward error n EPS |H|
         }
         if (!solved) { strcpy(why_, "singular Newton matrix"); return false; }
         double slope = 0.0, F2 = 0.0;
         for (int i = 0; i < ny; ++i) { slope -= E.F[i] * d[i]; F2 += E.F[i] * E.F[i]; }
         const int nxt = 1 - cur;
         bool acc = false;
+        // shortcut: alpha >= 1e-3 is not derived. Stopping instead when the step no longer moves y (tier 1's rule) kept the
+        // converged set but took 2.5-3.5x the Newton steps on the c13 cases (tiny accepted steps where a fast failure
+        // halves the junction step); revisit with the junction step control
         for (double al = 1.0; al >= 1e-3; al *= 0.5) {
             for (int i = 0; i < ny; ++i) yn[i] = y[i] + al * d[i];
             if (!evaluate(yn, ev_[nxt], true)) continue;
             const Ev& N = ev_[nxt];
-            if (N.D >= E.D + 1e-4 * al * slope) { acc = true; break; }
+            if (N.D >= E.D + 1e-4 * al * slope) { acc = true; break; }   // shortcut: Armijo 1e-4 is policy (as tier 1)
             double nF2 = 0.0;
             for (int i = 0; i < ny; ++i) nF2 += N.F[i] * N.F[i];
             if (al * slope <= 1e3 * EPS * (1.0 + fabs(E.D)) && nF2 < F2) { acc = true; break; }
@@ -826,6 +831,7 @@ bool StateSolver::junctions(double* y, int max_its, int* outer) {
         }
         bool acc = false, fix2s[MAXSA];
         for (int q = 0; q < nsa_; ++q) fix2s[q] = sa_[q].fix2;
+        // shortcut: 1/256 (8 halvings, also the collapse test below) is policy, as the continuation's hmin
         for (double al = 1.0; al >= 1.0 / 256; al *= 0.5) {
             for (int q = 0; q < nsa_; ++q) sa_[q].fix2 = fix2s[q];
             for (int k = 0; k < nu; ++k) *tv[k] = tau0[k] + al * d[k];
