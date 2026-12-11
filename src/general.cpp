@@ -2657,6 +2657,9 @@ bool GSolver::propose(const uint16_t* seq, int N, const double* tau, int* ndeg) 
     if (!gwalk(seq, N, tau, ndeg)) return false;
     for (int i = 1; i + 1 < wn_;) {
         const double len = wtau_[i] - wtau_[i - 1];
+        // shortcut: 1e-10 T not derived. The ends' time uncertainty wdt (event level at kappa > 1 is BOXTOL R: up to 1e-4 T)
+        // removed arcs being born (lost 13/720); TEPS T is a no-op (the walk groups events at TEPS T). Upgrade: the time
+        // the rows' own rounding (not their event level) gives.
         if (len < 1e-10 * p_->T && wseq_[i - 1] == wseq_[i + 1]) {
             for (int k = i; k + 2 < wn_; ++k) wseq_[k] = wseq_[k + 2];
             for (int k = i - 1; k + 2 < wn_ - 1; ++k) { wtau_[k] = wtau_[k + 2]; wdt_[k] = wdt_[k + 2]; }
