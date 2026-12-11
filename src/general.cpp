@@ -2535,9 +2535,11 @@ bool GSolver::newton_tau(uint16_t* seq, int* Np, double* tau, int* its) {
         }
         FLATMPC_PROF_END(N_SOLVE);
         // the line searches' floor on alpha: a step shorter than the junction times' rounding (gap = TEPS T) cannot change
-        // the iterate. shortcut: alpha > 1e-3 kept: the floor must sit where the predicted decrease alpha |r| leaves the
-        // residual's noise (BVP conditioning, not computed: see jbound); floors at TEPS T or GTOL R alone accepted noise as
-        // decrease (g1 ww: plan rejected by gverify, J off by 8e-7). Upgrade with a residual noise estimate.
+        // the iterate. shortcut: alpha > 1e-3 kept, as fail-fast policy: no computable noise of |r| fits. Measured jitter of
+        // |r| along d vs its rounding bound nu (jbound's (a)): 0.003..2.4 nu on ordinary cases, up to 2e6 nu on g1 ww (BVP
+        // conditioning). Stopping at alpha |r| <= 2 nu lost 35 of 317 quick cases (tiny accepted steps spend the budget);
+        // with 1e-3 kept and the stop added, 5 gained 10 lost (nu 10..300x above the jitter stops real decreases); nu +
+        // jdefect (smooth in tau, cancels in the comparison) lost 48. Upgrade with a dichotomy-constant bound.
         double dmax = 0.0, rn0 = 0.0;                  // (rn0: |r|, the merit's start)
         for (int j = 0; j < nj; ++j) dmax = fmax(dmax, fabs(d[j]));
         for (int q = 0; q < nr; ++q) rn0 += r[q] * r[q];
