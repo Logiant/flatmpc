@@ -23,6 +23,7 @@ namespace {
 
 const double CHORD = 0.1;           // Newton: reuse the factored J while the residual contracts by this
 const double GTOL = 1e-12;           // junction residual tolerance (relative to R)
+const double TEPS = 4 * DBL_EPSILON;   // a time relative to T to rounding (T rounds to eps T / 2; a few sums)
 const double STOL = 1e-9;            // warm start: an arc shorter than this (relative to T) has ended
 // shortcut: WRESET is tuned (not derivable from the tolerances: a policy on stale plans). Measured, closed loops caps
 // 100 / 5 (nominal + 20 x0): never reset 1963 / 941, always reset 1956 / 1602, 0.3 R 1966 / 1603 (nominal cap 5
@@ -990,7 +991,7 @@ double GSolver::bb(const RowFn& f, double a, double b, double thr, double atol, 
     FLATMPC_PROF_SCOPE(G_BB);
     const SetBasis& sb = *f.F->b;
     if (sb.nc == 2 * n_ && !f.F->nsb) return pbb(f, a, b, thr, first, root, simple);
-    const double minw = 1e-14 * p_->T;
+    const double minw = TEPS * p_->T;
     double best = -HUGE_VAL;
     int level = 0;
     uint64_t k = 0;
@@ -1271,7 +1272,7 @@ bool GSolver::gwalk(const uint16_t* seq, int N, const double* tau, int* ndeg) {
             lexed = false;
             if (nc < 0) return false;
             if (nc == 0) break;
-            if (t0 + s1 >= T * (1 - 1e-14)) break;
+            if (t0 + s1 >= T * (1 - TEPS)) break;
             const uint16_t S0 = S;
             const int ns0 = ns;
             if (!walk_next(
@@ -1280,7 +1281,7 @@ bool GSolver::gwalk(const uint16_t* seq, int N, const double* tau, int* ndeg) {
                         *key = keyk[q]; *root = rootk[q]; *simple = simplek[q];
                         return true;
                     },
-                    s1, 1e-12 * T, imm, [&](uint16_t cand) { return valid_set(cand, m_, finite_); },
+                    s1, TEPS * T, imm, [&](uint16_t cand) { return valid_set(cand, m_, finite_); },
                     [&](uint16_t guess, uint16_t zv, uint16_t* out) {
                         ++*ndeg;
                         return lexed = glex_set(F, s1, h, valid_set(guess, m_, finite_) ? guess : 0xFFFFu, out, ltol, zv);
@@ -1289,12 +1290,12 @@ bool GSolver::gwalk(const uint16_t* seq, int N, const double* tau, int* ndeg) {
                 return false;
             // the event's time uncertainty: the walk's grouping plus the time its rows take to move by their event
             // level and the junction residual Newton left (a row the plan zeroes at tau is within rres_ of zero there)
-            zdt = 1e-12 * T;
+            zdt = 1e-12 * T;   // shortcut: not derived (TEPS here loses 8/720); an unaccounted junction-time error, likely the last Newton step
             int keys[2 * MAXM];
             double G[2 * MAXM][MAXM], g0[2 * MAXM];
             const int nk = gphi(S0, keys, G, g0);
             for (int q = 0; q < nc; ++q)
-                if (rootk[q] <= s1 + 1e-12 * T)
+                if (rootk[q] <= s1 + TEPS * T)
                     for (int r = 0; r < nk; ++r)
                         if (keys[r] == keyk[q]) zdt = fmax(zdt, 1e-12 * T + tleave(F, G[r], g0[r], s1, h, thrk[q] + rres_));
             if (ns > ns0) wdt_[ns - 2] = zdt;
