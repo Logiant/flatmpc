@@ -582,7 +582,8 @@ bool BasisBuilder::build(uint16_t S, int slot) {
     int p = 0, ni = 0, blk[N2 + 1];
     blk[0] = 0;
     while (p < n) {
-        const int k = n - p, r = null_basis(A + p * n + p, k, n, 1e-11 * hn, Qk, Wk);
+        // a pivot is zero when within the staircase's own round-off (n-term sums of orthogonal transforms of all of Hb)
+        const int k = n - p, r = null_basis(A + p * n + p, k, n, n * DBL_EPSILON * hn, Qk, Wk);
         if (r == k) break;
         for (int i = 0; i < k; ++i)                    // G: null vectors first
             for (int j = 0; j < k; ++j) M4[i * k + j] = Qk[i * k + ((j < k - r) ? r + j : j - (k - r))];
@@ -616,7 +617,7 @@ bool BasisBuilder::build(uint16_t S, int slot) {
     for (int b = 0; b < ni; ++b)                       // round-off (block b's own and later rows)
         for (int j = blk[b]; j < blk[b + 1]; ++j)
             for (int i = blk[b]; i < n; ++i) { err = fmax(err, fabs(A[i * n + j])); A[i * n + j] = 0.0; }
-    if (err > 1e-9 * hn) return false;
+    if (err > n * DBL_EPSILON * hn) return false;
     // H22 = A[p.., p..]: stable / unstable by the sign function
     const int k = n - p;
     for (int i = 0; i < k; ++i)
@@ -772,13 +773,26 @@ bool BasisBuilder::build(uint16_t S, int slot) {
     {   // check Hb (Q Wa) = (Q Wa) T
         mmul(H, Wb, M5, n);
         mmul(Wb, V, M4, n);
-        double wn = 0.0;
-        for (int i = 0; i < n * n; ++i) { res = fmax(res, fabs(M5[i] - M4[i])); wn = fmax(wn, fabs(Wb[i])); }
-        if (res > 1e-9 * hn * wn) return false;
+        for (int i = 0; i < n * n; ++i) res = fmax(res, fabs(M5[i] - M4[i]));
     }
     for (int i = 0; i < n; ++i)
         for (int j = 0; j < n; ++j) W[i * n + j] = dsc[i] * Wb[i * n + j];
     if (!jstruct(W, V, n, nsd, nc, p, ni, blk, re, im, H, dsc, res, pj_[slot], Gi_[slot])) return false;
+    // costate rows: H W - W T, integrated over the time it acts (decoupled columns min(T, 1/|Re lambda|) as xgap;
+    // centre columns, coupled to the chains, T), within BOXTOL of the row's own size. Row scaling (the balancing D)
+    // cancels: a norm-wise check let a row 1e8 below the largest be 1 % off. (State rows: xgap checks each plan.)
+    // shortcut: |W_i| stands for |z_i| (no cancellation in W y), upgrade: weigh by the plan's coefficients as xgap does
+    for (int i = n / 2; i < n; ++i) {
+        double e = 0.0, w = 0.0;
+        for (int j = 0; j < n; ++j) {
+            double r = 0.0;
+            for (int l = 0; l < n; ++l) r += H[i * n + l] * W[l * n + j] / dsc[l] - W[i * n + l] * V[l * n + j] / dsc[i];
+            const bool centre = j >= nsd && j < nsd + nc;
+            e = fmax(e, fabs(r) * (centre ? g_->horizon() : fmin(g_->horizon(), 1.0 / fabs(re[j]))));
+            w = fmax(w, fabs(W[i * n + j] / dsc[i]));
+        }
+        if (!(e <= pd::BOXTOL * w)) return false;
+    }
     double* cs = cs_[slot];                            // column norms: stored x is scaled by them
     for (int j = 0; j < n; ++j) {
         double q = 0.0;
