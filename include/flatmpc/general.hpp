@@ -248,7 +248,8 @@ private:
     __attribute__((noinline)) int events(const ArcFn& F, uint16_t S, double sig, double h, double* rootk,
                                          bool* simplek, int* keyk, double* thrk, double* s1, const double* lexed,
                                          uint16_t ev, uint16_t* imm);
-    double tleave(const ArcFn& F, const double* G, double g0, double sig, double E) const;
+    double tleave(const ArcFn& F, const double* G, double g0, double sig, double h, double E) const;
+    double majorant(const ArcFn& F, const RowFn& f, double sig, double h) const;
     bool gwalk(const uint16_t* seq, int N, const double* tau, int* ndeg);
     double jbound(const uint16_t* seq, int N, const double* tau) const;
     double gverify(const uint16_t* seq, int N, const double* tau, double D, double* worst);

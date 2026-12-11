@@ -1116,6 +1116,24 @@ bool GSolver::glex_set(const ArcFn& F, double sig, double h, uint16_t guess, uin
     });
 }
 
+// R + a majorant of the row f's Taylor series at sig with radius h: sum_k |c_k| h^k <= it
+double GSolver::majorant(const ArcFn& F, const RowFn& f, double sig, double h) const {
+    const SetBasis& b = *F.b;
+    const int n2 = 2 * n_, ns = b.ns, s1 = ns + b.nc;
+    double B = fabs(f.c0) + R_, x = 1.0;
+    mtab(F, sig, h, 1);
+    for (int i = 0; i < n2;) {
+        if (i == ns && s1 > ns) { i = s1; continue; }
+        const double om = b.im[i];
+        const double A = (om == 0.0) ? fabs(f.u(i)) : sqrt(f.u(i) * f.u(i) + f.u(i + 1) * f.u(i + 1));
+        B += A * mc_->bnd[i];
+        i += (om == 0.0) ? 1 : 2;
+    }
+    for (int k = 0; k < F.np; ++k) { B += fabs(f.p(k)) * x; x *= fabs(sig) + h; }
+    if (F.nsb) B += sbound(f, 0, fabs(sig) + h, true);
+    return B;
+}
+
 // Leading Taylor coefficient at sig of the row g0 + G wt (coefficients that matter at scale h;
 // 0 if none), its order and the tolerance used; ev: the row is zero at sig by construction (a walk event), its
 // value there (a root's rounding, amplified by nearly dependent rows) is not used
@@ -1125,19 +1143,8 @@ double GSolver::lead(const ArcFn& F, const double* G, double g0, double sig, dou
     if (!ev) {   // cheap case: f(sig) above a bound of the tolerance (sum_k |c_k| h^k <= this sum)
         RowFn f;
         rowfn(F, G, g0, f);
-        const SetBasis& b = *F.b;
-        const int n2 = 2 * n_, ns = b.ns, s1 = ns + b.nc;
-        double B = fabs(f.c0) + R_, d0, x = 1.0;
-        mtab(F, sig, h, 1);
-        for (int i = 0; i < n2;) {
-            if (i == ns && s1 > ns) { i = s1; continue; }
-            const double om = b.im[i];
-            const double A = (om == 0.0) ? fabs(f.u(i)) : sqrt(f.u(i) * f.u(i) + f.u(i + 1) * f.u(i + 1));
-            B += A * mc_->bnd[i];
-            i += (om == 0.0) ? 1 : 2;
-        }
-        for (int k = 0; k < F.np; ++k) { B += fabs(f.p(k)) * x; x *= fabs(sig) + h; }
-        if (F.nsb) B += sbound(f, 0, fabs(sig) + h, true);
+        const double B = majorant(F, f, sig, h);
+        double d0;
         feval(f, sig, 0, &d0);
         if (fabs(d0) > 1e-12 * B) { *tolp = 1e-12 * B; *ilead = 0; return d0; }
     }
@@ -1191,14 +1198,33 @@ int GSolver::events(const ArcFn& F, uint16_t S, double sig, double h, double* ro
     return nc;
 }
 
-// Time from sig in which the row g0 + G wt can move by E: min_k (E / |c_k|)^(1/k) over its Taylor terms (k >= 1),
-// the first time one term alone reaches E (no credit for cancellation)
-double GSolver::tleave(const ArcFn& F, const double* G, double g0, double sig, double E) const {
-    double cs[GN], t = HUGE_VAL;
-    rtaylor(F, G, g0, sig, cs);
-    for (int k = 1; k < GN; ++k)
-        if (cs[k] != 0.0) t = fmin(t, k == 1 ? E / fabs(cs[1]) : xexp(xlog(E / fabs(cs[k])) / k));
-    return t;
+// Time from sig after which the row g0 + G wt has surely moved by more than E: the smallest d < h with
+// |c_K| d^K - sum_{0<k<K} |c_k| d^k - B (d/h)^(K+1) >= E (Taylor terms c_k at sig; B >= sum_k |c_k| h^k, so the
+// terms past K are at most B (d/h)^(K+1)), for the lowest order K that has one. h if none (the row may stay within E for the whole window).
+double GSolver::tleave(const ArcFn& F, const double* G, double g0, double sig, double h, double E) const {
+    RowFn f;
+    rowfn(F, G, g0, f);
+    const double B = majorant(F, f, sig, h);
+    double c[GN];
+    feval(f, sig, 1, c);                              // a clear slope (the usual crossing) needs c_1 only
+    int nk = 2;
+    for (int K = 1; K < GN; ++K) {
+        if (K == nk) { rtaylor(F, G, g0, sig, c); nk = GN; }
+        if (c[K] == 0.0) continue;
+        const double cK = fabs(c[K]);
+        double d = 0.0;
+        for (int it = 0; it < GN; ++it) {             // increasing fixed point: d stays below the smallest root
+            double s = E, dk = d;
+            for (int k = 1; k < K; ++k, dk *= d) s += fabs(c[k]) * dk;
+            const double q = d / h, tail = (K == 1) ? B * q * q : (q > 0.0 ? B * xexp((K + 1) * xlog(q)) : 0.0);
+            const double dn = (K == 1) ? (s + tail) / cK : xexp(xlog((s + tail) / cK) / K);
+            if (!(dn < h)) { d = HUGE_VAL; break; }
+            if (dn <= d) break;                       // the bound holds at d (else d is below the root: tighter)
+            d = dn;
+        }
+        if (d < h) return d;
+    }
+    return h;
 }
 
 // Exact event walk of the pointwise H-minimiser along the current BVP solution -> wseq_/wtau_.
@@ -1270,7 +1296,7 @@ bool GSolver::gwalk(const uint16_t* seq, int N, const double* tau, int* ndeg) {
             for (int q = 0; q < nc; ++q)
                 if (rootk[q] <= s1 + 1e-12 * T)
                     for (int r = 0; r < nk; ++r)
-                        if (keys[r] == keyk[q]) zdt = fmax(zdt, 1e-12 * T + tleave(F, G[r], g0[r], s1, thrk[q] + rres_));
+                        if (keys[r] == keyk[q]) zdt = fmax(zdt, 1e-12 * T + tleave(F, G[r], g0[r], s1, h, thrk[q] + rres_));
             if (ns > ns0) wdt_[ns - 2] = zdt;
             zt = t0 + s1;
             sig = s1;
