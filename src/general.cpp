@@ -2370,7 +2370,7 @@ bool GSolver::cross(const uint16_t* seq, int N, const double* tn, uint16_t* sq, 
         t[j - 1] = t[j];
         t[j] = x;
     }
-    const double gap = 1e-12 * p_->T;
+    const double gap = TEPS * p_->T;
     double pv = 0.0;
     for (int j = 0; j + 1 < N; ++j) {
         if (!(t[j] - pv > gap)) return false;
@@ -2416,7 +2416,7 @@ bool GSolver::newton_tau(uint16_t* seq, int* Np, double* tau, int* its) {
     // a homotopy step inside the true bounds only hands the walk its structure and the next step its start: the walk
     // certifies a plan whose rows are within BOXTOL R (the loosest row tolerance the verification accepts, and the
     // walk's junction times carry rres_). Only the plan at the true bounds is solved to GTOL.
-    const double tol = (bkap_ > 1.0 ? BOXTOL : GTOL) * R_, gap = 1e-12 * p_->T;
+    const double tol = (bkap_ > 1.0 ? BOXTOL : GTOL) * R_, gap = TEPS * p_->T;
     double prev = HUGE_VAL, hv[NJ], hvv[NJ];
     int bad = 0;
     bool fact = false;                                // J_ holds the QR of the current structure's J
