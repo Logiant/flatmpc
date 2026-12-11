@@ -2788,7 +2788,8 @@ bool GSolver::cold(GResult& R, int max_its) {
                 if (kap == 1.0) { conv = true; break; }
                 if (infeas_ || diverged(true)) { why = infeas_ ? FLATMPC_STR("infeasible endpoint (no feasible input)") : FLATMPC_STR("costate diverged (ill-conditioned: |x0| too large?)"); break; }
                 if (budget_ <= 0) { why = FLATMPC_STR("iteration cap reached"); break; }
-                if (dl < DL_MIN) { why = capped ? FLATMPC_STR("arc capacity NA exceeded")
+                // a step below BOXTOL moves every bound by less than the box acceptance (relative): no progress it can certify
+                if (dl < BOXTOL) { why = capped ? FLATMPC_STR("arc capacity NA exceeded")
                                          : p_->has_Qf ? FLATMPC_STR("homotopy stalled at bound scale > 1 (ill-conditioned: |x0| too large?)")
                                                       : FLATMPC_STR("homotopy stalled at bound scale > 1 (bounds infeasible?)"); break; }
                 const int sn = an_;
