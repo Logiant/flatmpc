@@ -804,7 +804,7 @@ bool StateSolver::junctions(double* y, int max_its, int* outer) {
     FLATMPC_PROF_SCOPE(S_JUNCTIONS);
     const double T = base_.p_->T;
     const int ny = base_.n_ + nsa_;
-    for (int it = 0; it < 40; ++it) {
+    for (int it = 0; it < 40; ++it) {                    // shortcut: 40 iterations is policy, not derived
         double* tv[2 * MAXSA];
         int nu = 0;
         for (int q = 0; q < nsa_; ++q) {
@@ -818,7 +818,7 @@ bool StateSolver::junctions(double* y, int max_its, int* outer) {
         if (!gres(y, g, &ng, &vs, J)) { strcpy(why_, "junction not found in the walk"); return false; }
         double gn = 0.0;
         for (int i = 0; i < ng; ++i) gn = fmax(gn, fabs(g[i]));
-        if (gn <= 1e-10 * vs) return true;
+        if (gn <= ROWTOL * vs) return true;               // v is known to the inner solve's ROWTOL (relative)
         ++*outer;
         for (int i = 0; i < ny; ++i) y0[i] = y[i];
         for (int k = 0; k < nu; ++k) tau0[k] = *tv[k];
@@ -863,7 +863,7 @@ bool StateSolver::junctions(double* y, int max_its, int* outer) {
             for (int i = 0; i < ny; ++i) y[i] = y0[i];
             // no step lowers |g|: its rounding floor (inner y at its floor, amplified); accept if small
             const bool ok = inner(y, max_its);
-            if (ok && gn <= 1e-6 * vs) return true;
+            if (ok && gn <= BOXTOL * vs) return true;      // the box acceptance, in input units as v
             if (ok) collapsed_ = -2;                    // a solved plan, its junction residual not zero
             strcpy(why_, "junction Newton stalled");
             return false;
