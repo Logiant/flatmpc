@@ -1103,9 +1103,10 @@ double StateSolver::check(const double* y, int* wc, int* ws, double* ta, double*
         if (reld >= 0) release_ = reld;
         if (jump_) ps = HUGE_VAL;
     }
-    // terminal touch: its multiplier is the whole jump Delta, side * Delta <= 0 (as on every entry)
+    // terminal touch: its multiplier is the whole jump Delta, side * Delta <= 0 (as on every entry), to TOL_SIGN
+    // relative as the terminal atom sigma_j(T) of an arc riding to T above
     for (int q = 0; q < nsa_; ++q)
-        if (touch(sa_[q]) && sa_[q].side * y[B.n_ + q] > 1e-12) release_ = q;
+        if (touch(sa_[q]) && sa_[q].side * y[B.n_ + q] > TOL_SIGN * (1.0 + fabs(y[B.n_ + q]))) release_ = q;
     *psign = ps;
     *ppmp = pp / B.R_;
     *sq = wps.q;
