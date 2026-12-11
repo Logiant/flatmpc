@@ -338,7 +338,7 @@ bool StateSolver::pset(const double Wc[MAXM][4], uint16_t pin, double t, double 
                 if (((pass ? in : eq) >> k) & 1u) {
                     for (int i = 0; i < m; ++i) a[nc][i] = B.rows_[k][i];
                     b[nc] = q ? 0.0 : B.rhs_[k];
-                    tol[nc] = 1e-12 * (sqrt(B.rownorm2_[k]) * sc + B.R_) / ipow(L, q);   // the walk's tolerance
+                    tol[nc] = ROWTOL * (sqrt(B.rownorm2_[k]) * sc + B.R_) / ipow(L, q);   // the walk's tolerance
                     key[nc++] = k;
                 }
         }
@@ -875,7 +875,7 @@ double StateSolver::scan(const double* c, const double* y, int j, int side, doub
         if (e.S[a] & (1u << (8 + j))) { top = topn; continue; }   // pinned: on the bound
         int np = 0, k;
         pts[np++] = 0.0;
-        const double tol = 1e-12 * (pscale(av, 4, L) + 1.0);
+        const double tol = ROWTOL * (pscale(av, 4, L) + 1.0);
         const int rl = strip(av, 4, L, tol, red, &k);
         if (rl > 0) {
             Cross cr;
@@ -939,7 +939,7 @@ void StateSolver::peaks(const double* c, const double* y, double* pk, double* tk
                 if ((e.S[a] & (1u << (8 + j))) || pbound(fp, 5, L, &lb) <= 0.0) { top[i] = topn; continue; }
                 int np = 0, k;
                 pts[np++] = 0.0;
-                const double tol = 1e-12 * (pscale(av, 4, L) + 1.0);
+                const double tol = ROWTOL * (pscale(av, 4, L) + 1.0);
                 const int rl = strip(av, 4, L, tol, red, &k);
                 if (rl > 0) {
                     Cross cr;
