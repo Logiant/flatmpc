@@ -1230,7 +1230,7 @@ double GSolver::tleave(const ArcFn& F, const double* G, double g0, double sig, d
 // Exact event walk of the pointwise H-minimiser along the current BVP solution -> wseq_/wtau_.
 // Per arc of the iterate, the switching rows are exponential-polynomials: the first crossing is
 // found by bb() (certified, no grid), the set after it by the Taylor sign tests at the event.
-bool GSolver::gwalk(const uint16_t* seq, int N, const double* tau, int* ndeg) {
+bool GSolver::gwalk(const uint16_t* seq, int N, const double* tau, double jd, int* ndeg) {
     FLATMPC_PROF_SCOPE(G_GWALK);
     const double T = p_->T;
     *ndeg = 0;
@@ -1242,8 +1242,6 @@ bool GSolver::gwalk(const uint16_t* seq, int N, const double* tau, int* ndeg) {
     }
     uint16_t S = 0xFFFFu, zev = 0;                   // zev: rows of the last event (at zt), zero there by construction
     double zt = -1.0, zdt = 0.0;                     // zdt: that event's time uncertainty (wdt_)
-    const double jd = jdefect(seq, N, tau);           // (the walk reads the left arc, Newton's rres_ the right)
-    if (jd != jd) return false;
     ArcFn F;
     wthr_ = wrat_ = 0.0;
     for (int ka = 0; ka < N; ++ka) {
@@ -2654,7 +2652,9 @@ bool GSolver::newton_tau(uint16_t* seq, int* Np, double* tau, int* its) {
 // Exact event walk along the current BVP solution -> wseq_/wtau_ (round-off chatter removed)
 bool GSolver::propose(const uint16_t* seq, int N, const double* tau, int* ndeg) {
     FLATMPC_PROF_SCOPE(G_PROPOSE);
-    if (!gwalk(seq, N, tau, ndeg)) return false;
+    // jd: the walk reads the left arc, Newton's rres_ the right (here, not in gwalk: its frame would stack on gwalk's)
+    const double jd = p_->has_bounds ? jdefect(seq, N, tau) : 0.0;
+    if (jd != jd || !gwalk(seq, N, tau, jd, ndeg)) return false;
     for (int i = 1; i + 1 < wn_;) {
         const double len = wtau_[i] - wtau_[i - 1];
         // shortcut: 1e-10 T not derived. The ends' time uncertainty wdt (event level at kappa > 1 is BOXTOL R: up to 1e-4 T)

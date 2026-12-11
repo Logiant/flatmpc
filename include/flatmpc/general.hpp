@@ -251,7 +251,7 @@ private:
                                          uint16_t ev, uint16_t* imm);
     double tleave(const ArcFn& F, const double* G, double g0, double sig, double h, double E) const;
     double majorant(const ArcFn& F, const RowFn& f, double sig, double h) const;
-    bool gwalk(const uint16_t* seq, int N, const double* tau, int* ndeg);
+    bool gwalk(const uint16_t* seq, int N, const double* tau, double jd, int* ndeg);
     double jbound(const uint16_t* seq, int N, const double* tau) const;
     double gverify(const uint16_t* seq, int N, const double* tau, double D, double* worst);
     __attribute__((noinline)) double gends(const uint16_t* seq, int N, const double* tau) const;
