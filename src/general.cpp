@@ -2898,67 +2898,76 @@ double GSolver::gterm(const uint16_t* seq, int N, const double* tau, double* jf,
     Arc a;
     *q = HUGE_VAL;
     for (int i = 0; i < 2 * n; ++i) zm[i] = 0.0;
-    if (N < 1) return HUGE_VAL;
-    for (int k = 0; k < N; ++k) {                     // zm: each z_j's largest terms over the arc ends
-        if (!arc(k, seq, N, tau, a)) return HUGE_VAL;
-        a.x = R_out->x[k];
-        for (int e = 0; e < 2; ++e) {
-            zat(a, e ? a.L : 0.0, z, za);
-            for (int i = 0; i < 2 * n; ++i) zm[i] = fmax(zm[i], za[i]);
+    if (N < 1 || !arc(N - 1, seq, N, tau, a)) return HUGE_VAL;
+    a.x = R_out->x[N - 1];
+    zat(a, a.L, z, za);
+    // q only falls as zm grows, so zm = 0 first (the residual against tol alone); the arc-end scan only when q > 1 there
+    for (int pass = 0;; ++pass) {
+        if (pass) {
+            for (int k = 0; k < N; ++k) {                 // zm: each z_j's largest terms over the arc ends
+                if (!arc(k, seq, N, tau, a)) return HUGE_VAL;
+                a.x = R_out->x[k];
+                for (int e = 0; e < 2; ++e) {
+                    zat(a, e ? a.L : 0.0, z, za);
+                    for (int i = 0; i < 2 * n; ++i) zm[i] = fmax(zm[i], za[i]);
+                }
+            }
+            r = 0.0;
         }
-    }
-    for (int i = 0; i < 2 * n; ++i)                   // (z, za: the last arc's end, from the loop)
-        if (!isfinite(za[i])) return HUGE_VAL;
-    const double gam = N * 2 * n * DBL_EPSILON;
-    double qq = 0.0;
-    for (int j = 0; j < m_; ++j)
-        for (int i = off_[j]; i <= end_[j]; ++i) {   // e^{AT} x0 on chain j
-            double f = 0.0;
-            for (int l = i; l <= end_[j]; ++l) f += ipow(p_->T, l - i) / fact(l - i) * x0_[l];
-            sg[i] = fmax(sig_[i], fmax(fabs(f), za[i]));
+        for (int i = 0; i < 2 * n; ++i)                   // (z, za: the last arc's end)
+            if (!isfinite(za[i])) return HUGE_VAL;
+        const double gam = N * 2 * n * DBL_EPSILON;
+        double qq = 0.0;
+        for (int j = 0; j < m_; ++j)
+            for (int i = off_[j]; i <= end_[j]; ++i) {   // e^{AT} x0 on chain j
+                double f = 0.0;
+                for (int l = i; l <= end_[j]; ++l) f += ipow(p_->T, l - i) / fact(l - i) * x0_[l];
+                sg[i] = fmax(sig_[i], fmax(fabs(f), za[i]));
+            }
+        *jf = 0.0;
+        if (!p_->has_Qf) {
+            for (int i = 0; i < n; ++i) {
+                const double d = fabs(z[i] - p_->xf[i]);
+                if (d > 0.0) r = fmax(r, d / sg[i]);       // (d > 0: sg_i >= |s_i| or |xf_i| > 0)
+                if (d > 0.0) qq = fmax(qq, d / fmax(tol * sg[i], gam * zm[i]));
+            }
+            *q = qq;
+            if (pass || qq <= 1.0) return r;
+            continue;
         }
-    *jf = 0.0;
-    if (!p_->has_Qf) {
-        for (int i = 0; i < n; ++i) {
-            const double d = fabs(z[i] - p_->xf[i]);
-            if (d > 0.0) r = fmax(r, d / sg[i]);       // (d > 0: sg_i >= |s_i| or |xf_i| > 0)
-            if (d > 0.0) qq = fmax(qq, d / fmax(tol * sg[i], gam * zm[i]));
+        const double* Cf = Cf_;
+        double mu[MAXN], am[MAXN], mm[MAXN];
+        for (int i = 0; i < n; ++i) {                     // Cf^T mu = lambda (lower triangular), mu_i = 0 on a zero pivot
+            double s = z[n + i], b = za[n + i], bm = zm[n + i];
+            for (int k = 0; k < i; ++k) {
+                s -= Cf[k * MAXN + i] * mu[k];
+                b += fabs(Cf[k * MAXN + i]) * am[k];
+                bm += fabs(Cf[k * MAXN + i]) * mm[k];
+            }
+            double ce = 0.0, ct = 0.0, cm = 0.0, cmm = 0.0;
+            for (int j = i; j < n; ++j) {
+                ce += Cf[i * MAXN + j] * (z[j] - p_->xf[j]);
+                ct += Cf[i * MAXN + j] * (zT_[j] - p_->xf[j]);
+                cm += fabs(Cf[i * MAXN + j]) * sg[j];
+                cmm += fabs(Cf[i * MAXN + j]) * fmax(sg[j], zm[j]);
+            }
+            *jf += 0.5 * ct * ct;
+            if (Cf[i * MAXN + i] > 0.0) {
+                mu[i] = s / Cf[i * MAXN + i];
+                am[i] = fabs(mu[i]) + cm;
+                mm[i] = bm / Cf[i * MAXN + i] + cmm;
+                const double d = fabs(ce - mu[i]);
+                if (d > 0.0) r = fmax(r, d / am[i]);
+                if (d > 0.0) qq = fmax(qq, d / fmax(tol * am[i], gam * mm[i]));
+            } else {
+                mu[i] = am[i] = mm[i] = 0.0;
+                if (s != 0.0) r = fmax(r, fabs(s) / b);   // (b >= |lambda_i|)
+                if (s != 0.0) qq = fmax(qq, fabs(s) / fmax(tol * b, gam * bm));
+            }
         }
         *q = qq;
-        return r;
+        if (pass || qq <= 1.0) return r;
     }
-    const double* Cf = Cf_;
-    double mu[MAXN], am[MAXN], mm[MAXN];
-    for (int i = 0; i < n; ++i) {                     // Cf^T mu = lambda (lower triangular), mu_i = 0 on a zero pivot
-        double s = z[n + i], b = za[n + i], bm = zm[n + i];
-        for (int k = 0; k < i; ++k) {
-            s -= Cf[k * MAXN + i] * mu[k];
-            b += fabs(Cf[k * MAXN + i]) * am[k];
-            bm += fabs(Cf[k * MAXN + i]) * mm[k];
-        }
-        double ce = 0.0, ct = 0.0, cm = 0.0, cmm = 0.0;
-        for (int j = i; j < n; ++j) {
-            ce += Cf[i * MAXN + j] * (z[j] - p_->xf[j]);
-            ct += Cf[i * MAXN + j] * (zT_[j] - p_->xf[j]);
-            cm += fabs(Cf[i * MAXN + j]) * sg[j];
-            cmm += fabs(Cf[i * MAXN + j]) * fmax(sg[j], zm[j]);
-        }
-        *jf += 0.5 * ct * ct;
-        if (Cf[i * MAXN + i] > 0.0) {
-            mu[i] = s / Cf[i * MAXN + i];
-            am[i] = fabs(mu[i]) + cm;
-            mm[i] = bm / Cf[i * MAXN + i] + cmm;
-            const double d = fabs(ce - mu[i]);
-            if (d > 0.0) r = fmax(r, d / am[i]);
-            if (d > 0.0) qq = fmax(qq, d / fmax(tol * am[i], gam * mm[i]));
-        } else {
-            mu[i] = am[i] = mm[i] = 0.0;
-            if (s != 0.0) r = fmax(r, fabs(s) / b);   // (b >= |lambda_i|)
-            if (s != 0.0) qq = fmax(qq, fabs(s) / fmax(tol * b, gam * bm));
-        }
-    }
-    *q = qq;
-    return r;
 }
 
 // Weak-duality infeasibility certificate for a fixed endpoint: tier 1's, on the same chains with Q ignored (the input
