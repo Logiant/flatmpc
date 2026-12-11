@@ -83,6 +83,7 @@ private:
     Solver base_;                    // tier 1 and the setup data
     const char* sfail_ = nullptr;
     double lo_[MAXM], hi_[MAXM];     // bound on the top state of chain j at s = 0 (start; target until the first solve)
+    double Ru_;                      // the controls' scale: the largest finite bound (box tolerances in input units)
     double xlo_[MAXN], xhi_[MAXN];   // all flat-state bounds (relative degree > 1: verified only)
     mutable double hiord_;
     mutable int hiidx_, release_;    // release_: fix2 arc whose terminal multiplier has the wrong sign

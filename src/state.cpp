@@ -95,6 +95,12 @@ bool StateSolver::setup(const Problem& p, const double* slo, const double* shi) 
         lo_[j] = slo[o + k - 1];
         hi_[j] = shi[o + k - 1];
     }
+    // the controls' scale (input units): the largest finite bound. Tier 1's R_ = 1 + that keeps an absolute 1, which
+    // tiers 1 and 3 still need as margin for unbounded BVP noise (tier 3 quick 317 -> 215 without it).
+    // shortcut: no nonzero finite bound falls back to 1 (input units); upgrade: the plan's control scale
+    Ru_ = 0.0;
+    for (int k = 0; k < 2 * base_.m_; ++k) if (base_.finite_[k]) Ru_ = fmax(Ru_, fabs((double)base_.rhs_[k]));
+    if (!(Ru_ > 0.0)) Ru_ = 1.0;
     return true;
 }
 
@@ -341,7 +347,7 @@ bool StateSolver::pset(const double Wc[MAXM][4], uint16_t pin, double t, double 
                 if (((pass ? in : eq) >> k) & 1u) {
                     for (int i = 0; i < m; ++i) a[nc][i] = B.rows_[k][i];
                     b[nc] = q ? 0.0 : B.rhs_[k];
-                    tol[nc] = ROWTOL * (sqrt(B.rownorm2_[k]) * sc + B.R_) / ipow(L, q);   // the walk's tolerance
+                    tol[nc] = ROWTOL * (sqrt(B.rownorm2_[k]) * sc + Ru_) / ipow(L, q);   // the walk's tolerance
                     key[nc++] = k;
                 }
         }
@@ -408,7 +414,7 @@ bool StateSolver::walk(const double* c, const double* y, Ev& e) const {
             double rootk[2 * MAXM];
             bool simplek[2 * MAXM], evk[2 * MAXM];
             uint16_t imm;                                // rows already beyond tolerance at t: not zero there
-            const double s1 = first_event(phi, has, 2 * B.m_, zev, t, L, T, B.R_, rootk, simplek, evk, &imm);
+            const double s1 = first_event(phi, has, 2 * B.m_, zev, t, L, T, Ru_, rootk, simplek, evk, &imm);
             if (s1 == HUGE_VAL || t + s1 >= tb - TEPS * T) break;
             // a simple event's time is known to its row's tolerance (first_event's) over the row's slope there: events
             // whose uncertainty overlaps the earliest one's cannot be ordered, so they are one (degenerate) event
@@ -420,7 +426,7 @@ bool StateSolver::walk(const double* c, const double* y, Ev& e) const {
                 shift(phi[q], 4, t, b);
                 if ((zev >> q) & 1u) b[0] = 0.0;
                 const double r = rootk[q];
-                u[q] = ROWTOL * (pscale(b, 4, T) + B.R_) / fabs((3 * b[3] * r + 2 * b[2]) * r + b[1]);
+                u[q] = ROWTOL * (pscale(b, 4, T) + Ru_) / fabs((3 * b[3] * r + 2 * b[2]) * r + b[1]);
                 if (r == s1) u0 = fmax(u0, u[q]);
             }
             t += s1;
@@ -1080,7 +1086,7 @@ double StateSolver::check(const double* y, int* wc, int* ws, double* ta, double*
             for (int i = 1; i < 4; ++i) d[i - 1] = i * bb[i];
             const int nc = roots_le2(d, 3, cr);
             for (int i = 0; i < nc; ++i) if (cr[i] > 0.0 && cr[i] < L) pk = fmax(pk, pval(bb, 4, cr[i]));
-            if (!(e.S[a] >> key & 1u) && pscale(bb, 4, L) <= BOXTOL * B.R_) tch |= (uint16_t)(1u << key);
+            if (!(e.S[a] >> key & 1u) && pscale(bb, 4, L) <= BOXTOL * Ru_) tch |= (uint16_t)(1u << key);
         }
         // rank check: S plus the touching rows independent = unique multipliers (the common case: no LP)
         const bool dp = (e.S[a] >> 8) && tch && !kkt((uint16_t)(e.S[a] | tch), Wc, nullptr, Vv, phi, has, sig);
@@ -1118,7 +1124,7 @@ double StateSolver::check(const double* y, int* wc, int* ws, double* ta, double*
         }
         if (dp) { dall |= 1u << a; tchs[a] = tch; }
         // a dependent piece whose computed multipliers fail: lpsign looks for others
-        if (dp && (pz > TOL_SIGN || ppa > BOXTOL * B.R_ || rq >= 0)) {
+        if (dp && (pz > TOL_SIGN || ppa > BOXTOL * Ru_ || rq >= 0)) {
             dbad |= 1u << a;
             psd = fmax(psd, pz); ppd = fmax(ppd, ppa);
             up(wpd, wpz);
@@ -1140,7 +1146,7 @@ double StateSolver::check(const double* y, int* wc, int* ws, double* ta, double*
     for (int q = 0; q < nsa_; ++q)
         if (touch(sa_[q]) && sa_[q].side * y[B.n_ + q] > TOL_SIGN * (wsc(c, y, sa_[q].chain) + fabs(y[B.n_ + q]))) release_ = q;
     *psign = ps;
-    *ppmp = pp / B.R_;
+    *ppmp = pp / Ru_;
     *sq = wps.q;
     *st = wps.t;
     return worst;
@@ -1260,7 +1266,7 @@ __attribute__((noinline)) bool StateSolver::lpsign(const double* c, const double
             // alpha_j sigma_j <= mu_k: one pin (side * sigma monotone) binds at its end if side * alpha_j > 0, else its start
             for (int j = 0; j < m; ++j)
                 if (vix[a][j] >= 0) g[sa_side(a, j) * al[j][i] > 0 ? vie[a][j] : vix[a][j]] = al[j][i];
-            if (!row(mx / B.rownorm2_[k], BOXTOL * B.R_ / B.rownorm2_[k])) return false;
+            if (!row(mx / B.rownorm2_[k], BOXTOL * Ru_ / B.rownorm2_[k])) return false;
         }
         for (int j = 0; j < m; ++j) {                // one pin: side * (sigma(t1-) - sigma(t0+)) <= 0
             if (vix[a][j] < 0 || vix[a][j] == vie[a][j]) continue;
@@ -1282,7 +1288,7 @@ __attribute__((noinline)) bool StateSolver::lpsign(const double* c, const double
                     for (int p = 0; p < 4; ++p) df[p] = band[k][p] - band[l][p];
                     const int nd = crit3(df, L, pd);
                     for (int u = 0; u < nd; ++u) wv = fmax(wv, pval(df, 4, pd[u]));
-                    if (wv > BOXTOL * B.R_ * (1.0 / (B.rownorm2_[key[k]] * -sk) + 1.0 / (B.rownorm2_[key[l]] * sl))) return false;
+                    if (wv > BOXTOL * Ru_ * (1.0 / (B.rownorm2_[key[k]] * -sk) + 1.0 / (B.rownorm2_[key[l]] * sl))) return false;
                 }
         }
     }
