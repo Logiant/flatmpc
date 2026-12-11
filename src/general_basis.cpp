@@ -231,20 +231,29 @@ bool modal(const double* A, int k, double* V, double* re, double* im) {
     if (k == 0) return true;
     cd H[MAXN * MAXN], Q[MAXN * MAXN], y[MAXN];
     if (!schur(A, k, H, Q)) return false;
-    double sc = 0.0;
-    for (int i = 0; i < k; ++i) sc = fmax(sc, std::abs(H[i * k + i]));
+    double sc = 0.0, an = 0.0;                         // max |lambda|, ||A||_inf
+    for (int i = 0; i < k; ++i) {
+        double r = 0.0;
+        for (int j = 0; j < k; ++j) r += fabs(A[i * k + j]);
+        an = fmax(an, r);
+        sc = fmax(sc, std::abs(H[i * k + i]));
+    }
     int col = 0;
     for (int e = 0; e < k; ++e) {
         const cd lam = H[e * k + e];
-        const double thr = 1e-9 * fmax(1.0, std::abs(lam));
-        if (lam.imag() < -thr) continue;               // the conjugate's partner is used
+        // real unless another eigenvalue is nearer conj(lam) than lam itself is (a real matrix's pairs are conjugate
+        // to rounding; a real eigenvalue's imaginary part is rounding of any size)
+        bool real = true;
+        for (int j = 0; j < k && real; ++j)
+            real = j == e || !(std::abs(H[j * k + j] - std::conj(lam)) < 2.0 * fabs(lam.imag()));
+        if (!real && lam.imag() < 0.0) continue;       // the conjugate's partner is used
         for (int i = 0; i < k; ++i) y[i] = 0.0;
         y[e] = 1.0;
         for (int i = e - 1; i >= 0; --i) {
             cd s = 0.0;
             for (int j = i + 1; j <= e; ++j) s += H[i * k + j] * y[j];
             cd den = H[i * k + i] - lam;
-            if (std::abs(den) < 1e-14 * sc) den = 1e-14 * sc;
+            if (std::abs(den) < DBL_EPSILON * sc) den = DBL_EPSILON * sc;   // (LAPACK trevc: ulp |T|)
             y[i] = -s / den;
         }
         cd v[MAXN], s2 = 0.0;
@@ -256,7 +265,7 @@ bool modal(const double* A, int k, double* V, double* re, double* im) {
         }
         vn = sqrt(vn);
         for (int i = 0; i < k; ++i) { v[i] /= vn; s2 += v[i] * v[i]; }
-        if (lam.imag() <= thr) {                       // real: rotate onto the real axis
+        if (real) {                                    // real: rotate onto the real axis
             int im0 = 0;
             for (int i = 1; i < k; ++i) if (std::abs(v[i]) > std::abs(v[im0])) im0 = i;
             const cd ph = std::conj(v[im0]) / std::abs(v[im0]);
@@ -281,8 +290,7 @@ bool modal(const double* A, int k, double* V, double* re, double* im) {
     }
     if (col != k) return false;
     // check A V = V L
-    double res = 0.0, an = 0.0;
-    for (int i = 0; i < k * k; ++i) an = fmax(an, fabs(A[i]));
+    double res = 0.0;
     for (int i = 0; i < k; ++i)
         for (int c = 0; c < k;) {
             const bool pair = im[c] != 0.0;
@@ -297,7 +305,8 @@ bool modal(const double* A, int k, double* V, double* re, double* im) {
             }
             c += pair ? 2 : 1;
         }
-    return res <= 1e-9 * fmax(an, 1e-300);
+    // unit columns: the Schur form's backward error and the residual's k-term sums, gamma_k (||A|| + |lambda|) each
+    return res <= 2 * k * DBL_EPSILON * (an + sc);
 }
 
 // Om = W^T J W (n x n), J = [[0, I], [-I, 0]]
@@ -660,7 +669,8 @@ bool BasisBuilder::build(uint16_t S, int slot, bool slow) {
         double tu = 0.0, ts = 0.0;                     // Pu = (I + sign(H - cI)) / 2, Ps = (I - sign(H + cI)) / 2
         for (int i = 0; i < k * k; ++i) { Pw[i] = 0.5 * (Ps[i] - Pu[i]); Pu[i] *= 0.5; Ps[i] *= -0.5; }
         for (int i = 0; i < k; ++i) { Pu[i * k + i] += 0.5; Ps[i * k + i] += 0.5; tu += Pu[i * k + i]; ts += Ps[i * k + i]; }
-        if (fabs(tu - floor(tu + 0.5)) > 1e-6 || fabs(ts - floor(ts + 0.5)) > 1e-6) return false;
+        // ranks: the nearest integers (unambiguous within 1/2; the invariance and final checks decide the rest)
+        if (!(fabs(tu - floor(tu + 0.5)) < 0.5 && fabs(ts - floor(ts + 0.5)) < 0.5)) return false;
         nu = (int)floor(tu + 0.5);
         ns = (int)floor(ts + 0.5);
         if (ns + nu + nw != k) return false;
@@ -677,8 +687,8 @@ bool BasisBuilder::build(uint16_t S, int slot, bool slow) {
                 for (int j = 0; j < k; ++j) r += fabs(P[i * k + j]);
                 pn = fmax(pn, r);
             }
-            // round-off in P grows with its norm (nearly parallel subspaces): ||P||^2 eps ||H||
-            if (res > 1e-10 * h2 * pn * pn) return false;
+            // the two k-term products' round-off: gamma_k |H| |P| + gamma_k |P| |H P|, |H| <= k h2 (rows), |P| <= pn
+            if (res > 2 * k * k * DBL_EPSILON * h2 * pn * pn) return false;
         }
         range_basis(Ps, k, ns, Wb, 0, Wk);
         range_basis(Pw, k, nw, Wb, ns, Wk);
