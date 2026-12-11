@@ -814,12 +814,13 @@ bool Solver::solve_newton(Result& R, int warm_its) {
         for (int i = 0; i < n_ * MAXN; ++i) hmax = fmax(hmax, fabs(H[i]));
         real rho = 0.0;
         bool solved = false;
+        // shortcut: x10 per try and 20 tries are policy (20 tries reach a shift >> hmax: a scaled gradient step), revisit if a singular H ever needs more
         for (int attempt = 0; attempt < 20 && !solved; ++attempt) {
             real* const A = G_;
             for (int i = 0; i < MAXN * MAXN; ++i) A[i] = H[i];
             for (int i = 0; i < n_; ++i) { A[i * MAXN + i] += rho; dnu[i] = -E.F[i]; }
             solved = lu_solve(A, n_, MAXN, dnu, 1, 1);
-            rho = (rho == 0.0) ? 1e-12 * TS * hmax : 10.0 * rho;
+            rho = (rho == 0.0) ? n_ * EPS * hmax : 10.0 * rho;   // first shift at the LU's backward error n EPS |H|
         }
         if (!solved) { why = FLATMPC_STR("singular Newton matrix"); break; }
         // H is dead: the step and the trial point live in W_
@@ -842,12 +843,14 @@ bool Solver::solve_newton(Result& R, int warm_its) {
         real alpha = 1.0;
         bool accepted = false;
         const int nxt = 1 - cur;
-        while (alpha >= 1e-10) {
-            for (int i = 0; i < n_; ++i) cn[i] = c[i] + alpha * d[i];
-            for (int i = 0; i < n_ && qf_; ++i) mun[i] = mu[i] + alpha * dmu[i];
+        for (;;) {
+            bool moved = false;   // stop once the step no longer changes the iterate in working precision
+            for (int i = 0; i < n_; ++i) { cn[i] = c[i] + alpha * d[i]; moved |= cn[i] != c[i]; }
+            for (int i = 0; i < n_ && qf_; ++i) { mun[i] = mu[i] + alpha * dmu[i]; moved |= mun[i] != mu[i]; }
+            if (!moved || !(alpha > 0)) break;   // (alpha > 0: termination on a non-finite step)
             if (evaluate(cn, mun, ew_.ev[nxt])) {
                 const Eval& N = ew_.ev[nxt];
-                if (N.D >= E.D + 1e-4 * alpha * slope) { accepted = true; break; }
+                if (N.D >= E.D + 1e-4 * alpha * slope) { accepted = true; break; }   // shortcut: Armijo 1e-4 is policy (any c in (0, 1/2) converges), revisit if a cost-decrease derivation exists
                 real nF2 = 0.0;
                 for (int i = 0; i < n_; ++i) nF2 += N.F[i] * N.F[i];
                 if (alpha * slope <= 1e3 * EPS * (1.0 + fabs(E.D)) && nF2 < F2) { accepted = true; break; }
