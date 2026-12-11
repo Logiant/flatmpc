@@ -22,6 +22,7 @@ using namespace pd;
 namespace {
 
 const double CHORD = 0.1;           // Newton: reuse the factored J while the residual contracts by this
+                                     // shortcut: policy (a contraction rate, no tolerance behind it), tune by timing
 const double GTOL = 1e-12;           // junction residual tolerance (relative to R)
 const double TEPS = 4 * DBL_EPSILON;   // a time relative to T to rounding (T rounds to eps T / 2; a few sums)
 // shortcut: WRESET is tuned (not derivable from the tolerances: a policy on stale plans). Measured, closed loops caps
@@ -2535,6 +2536,15 @@ bool GSolver::newton_tau(uint16_t* seq, int* Np, double* tau, int* its) {
             d[i] = s / J_[i][i];
         }
         FLATMPC_PROF_END(N_SOLVE);
+        // the line searches' floor on alpha: a step shorter than the junction times' rounding (gap = TEPS T) cannot change
+        // the iterate. shortcut: alpha > 1e-3 kept: the floor must sit where the predicted decrease alpha |r| leaves the
+        // residual's noise (BVP conditioning, not computed: see jbound); floors at TEPS T or GTOL R alone accepted noise as
+        // decrease (g1 ww: plan rejected by gverify, J off by 8e-7). Upgrade with a residual noise estimate.
+        double dmax = 0.0, rn0 = 0.0;                  // (rn0: |r|, the merit's start)
+        for (int j = 0; j < nj; ++j) dmax = fmax(dmax, fabs(d[j]));
+        for (int q = 0; q < nr; ++q) rn0 += r[q] * r[q];
+        rn0 = sqrt(rn0);
+        auto steps = [&](double alpha) { return alpha * dmax > gap && alpha > 1e-3; };
         // exact arc-collapse event along the full step
         double amax = 1.0;
         int jc = -1;
@@ -2555,20 +2565,18 @@ bool GSolver::newton_tau(uint16_t* seq, int* Np, double* tau, int* its) {
                 const double dL = ((j == nj) ? 0.0 : d[j]) - ((j == 0) ? 0.0 : d[j - 1]);
                 if (dL < 0 && L + dL <= gap && L / -dL < ad && swapset(seq, N, j) == 0xFFFFu) ad = L / -dL;
             }
-            double nr0 = 0.0;
-            for (int q = 0; q < nr; ++q) nr0 += r[q] * r[q];
-            nr0 = sqrt(nr0);
             uint16_t sq[NA];
             double t2[NA];
             bool acc = false;
-            for (double alpha = 1.0; alpha > 1e-3 && !acc; alpha *= 0.5) {
+            for (double alpha = 1.0; steps(alpha) && !acc; alpha *= 0.5) {
                 if (alpha >= ad) continue;
                 for (int j = 0; j < nj; ++j) tn[j] = tau[j] + alpha * d[j];
                 if (!cross(seq, N, tn, sq, t2) || jrows(sq, N) != nr || !bvp(sq, N, t2)) continue;
                 const double mx = resid(sq, N, t2, rn);
                 double nn = 0.0;
                 for (int q = 0; q < nr; ++q) nn += rn[q] * rn[q];
-                if (sqrt(nn) <= (1 - 1e-4 * alpha) * nr0 || mx <= tol) { acc = true; rmax = mx; }
+                // (Armijo 1e-4: shortcut: the textbook sufficient-decrease policy, not a tolerance)
+                if (sqrt(nn) <= (1 - 1e-4 * alpha) * rn0 || mx <= tol) { acc = true; rmax = mx; }
             }
             if (acc) {
                 bool same = true;
@@ -2610,19 +2618,16 @@ bool GSolver::newton_tau(uint16_t* seq, int* Np, double* tau, int* its) {
             bad = 0;
             continue;
         }
-        double nr0 = 0.0;
-        for (int q = 0; q < nr; ++q) nr0 += r[q] * r[q];
-        nr0 = sqrt(nr0);
         FLATMPC_PROF_SCOPE(N_LSEARCH);
         double alpha = 1.0;
         bool acc = false;
-        while (alpha > 1e-3) {
+        while (steps(alpha)) {
             for (int j = 0; j < nj; ++j) tn[j] = tau[j] + alpha * d[j];
             if (bvp(seq, N, tn)) {
                 const double mx = resid(seq, N, tn, rn);
                 double nn = 0.0;
                 for (int q = 0; q < nr; ++q) nn += rn[q] * rn[q];
-                if (sqrt(nn) <= (1 - 1e-4 * alpha) * nr0 || mx <= tol) { acc = true; rmax = mx; break; }
+                if (sqrt(nn) <= (1 - 1e-4 * alpha) * rn0 || mx <= tol) { acc = true; rmax = mx; break; }
             }
             alpha *= 0.5;
         }
