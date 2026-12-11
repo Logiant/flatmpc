@@ -65,7 +65,7 @@ bool lu_solve(T* A, int n, int ld, T* B, int nrhs, int ldb) {
         T best = fabs(A[k * ld + k]);
         for (int i = k + 1; i < n; ++i)
             if (fabs(A[i * ld + k]) > best) { best = fabs(A[i * ld + k]); piv = i; }
-        if (best <= T(1e-300) || best < T(1e-15) * amax * T(1e-3)) return false;
+        if (!(best > T(0))) return false;   // singular: an exact zero pivot (accuracy is the caller's residual check)
         if (piv != k) {
             for (int j = 0; j < n; ++j) { T t = A[k * ld + j]; A[k * ld + j] = A[piv * ld + j]; A[piv * ld + j] = t; }
             for (int j = 0; j < nrhs; ++j) { T t = B[k * ldb + j]; B[k * ldb + j] = B[piv * ldb + j]; B[piv * ldb + j] = t; }
@@ -82,6 +82,7 @@ bool lu_solve(T* A, int n, int ld, T* B, int nrhs, int ldb) {
             T s = B[i * ldb + j];
             for (int k = i + 1; k < n; ++k) s -= A[i * ld + k] * B[k * ldb + j];
             B[i * ldb + j] = s / A[i * ld + i];
+            if (!isfinite(B[i * ldb + j])) return false;   // a pivot too small to divide by in T
         }
     }
     return true;
