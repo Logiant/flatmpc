@@ -312,7 +312,7 @@ private:
     double W_[MAXSETS][N2 * N2], Gi_[MAXSETS][N2 * N2], re_[MAXSETS][N2], im_[MAXSETS][N2],
         Tc_[MAXSETS][N2 * N2], cs_[MAXSETS][N2];
     int8_t pj_[MAXSETS][N2];
-    bool build(uint16_t S, int slot);
+    bool build(uint16_t S, int slot, bool slow);
 };
 
 }  // namespace flatmpc

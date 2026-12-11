@@ -135,12 +135,9 @@ void range_basis(const double* P, int n, int r, double* Wb, int c0, double* Wk) 
 
 typedef std::complex<double> cd;
 
-// Real modal form of A (k x k): A V = V L, L block diagonal with 1x1 blocks re[i] or 2x2 blocks
-// [[re, im], [-im, re]] (im[i] = b, im[i+1] = -b). Complex Schur form by shifted QR on the
-// Hessenberg matrix, eigenvectors by back substitution.
-bool modal(const double* A, int k, double* V, double* re, double* im) {
-    if (k == 0) return true;
-    cd H[MAXN * MAXN], Q[MAXN * MAXN], y[MAXN], cs[MAXN], sn[MAXN];
+// Complex Schur form A = Q H Q^* (k <= N2): Householder Hessenberg reduction, shifted QR
+bool schur(const double* A, int k, cd* H, cd* Q) {
+    cd cs[N2], sn[N2];
     for (int i = 0; i < k * k; ++i) H[i] = A[i];
     for (int i = 0; i < k; ++i)
         for (int j = 0; j < k; ++j) Q[i * k + j] = (i == j) ? 1.0 : 0.0;
@@ -149,7 +146,7 @@ bool modal(const double* A, int k, double* V, double* re, double* im) {
         for (int r = c + 1; r < k; ++r) nrm += std::norm(H[r * k + c]);
         nrm = sqrt(nrm);
         if (nrm == 0.0) continue;
-        cd v[MAXN];
+        cd v[N2];
         const cd x0 = H[(c + 1) * k + c];
         const cd alpha = -(std::abs(x0) > 0 ? x0 / std::abs(x0) : cd(1.0)) * nrm;
         double vv = 0.0;
@@ -218,6 +215,16 @@ bool modal(const double* A, int k, double* V, double* re, double* im) {
         }
         for (int i = l; i <= hi; ++i) H[i * k + i] += mu;
     }
+    return true;
+}
+
+// Real modal form of A (k x k): A V = V L, L block diagonal with 1x1 blocks re[i] or 2x2 blocks
+// [[re, im], [-im, re]] (im[i] = b, im[i+1] = -b). Complex Schur form by shifted QR on the
+// Hessenberg matrix, eigenvectors by back substitution.
+bool modal(const double* A, int k, double* V, double* re, double* im) {
+    if (k == 0) return true;
+    cd H[MAXN * MAXN], Q[MAXN * MAXN], y[MAXN];
+    if (!schur(A, k, H, Q)) return false;
     double sc = 0.0;
     for (int i = 0; i < k; ++i) sc = fmax(sc, std::abs(H[i * k + i]));
     int col = 0;
@@ -534,19 +541,20 @@ const SetBasis* BasisBuilder::get(uint16_t S) {
         if (sb_[i].S == S) return &sb_[i];
     for (int i = 0; i < nbad_; ++i)                    // failed builds are not retried
         if (bad_[i] == S) return nullptr;
-    if (g_ && n_ < MAXSETS && build(S, n_)) return &sb_[n_++];
+    // slow: only when the plain stable | unstable split fails (eigenvalues the sign function cannot part from the axis)
+    if (g_ && n_ < MAXSETS && (build(S, n_, false) || build(S, n_, true))) return &sb_[n_++];
     if (nbad_ < MAXSETS) bad_[nbad_++] = S;
     return nullptr;
 }
 
 // H_S (balanced) = Q [[N, X], [0, H22]] Q^T: the staircase (repeated null spaces) splits off the
-// exactly nilpotent part N of the zero eigenvalues (saturated channels: index <= 2 MAXK). H22 has no
-// eigenvalue on the imaginary axis: the sign function splits it into stable and unstable parts,
+// exactly nilpotent part N of the zero eigenvalues (saturated channels: index <= 2 MAXK). The sign function
+// splits H22 into stable and unstable parts (slow: and a slow block near the axis, kept in the centre),
 // which are diagonalised (real 2x2 blocks for pairs). Each modal vector u (H22 u = u Lam) is lifted
 // to [y; u] with N y - y Lam = -X u, y = sum_j N^j X u Lam^-(j+1) (a finite sum: N^ni = 0).
-bool BasisBuilder::build(uint16_t S, int slot) {
+bool BasisBuilder::build(uint16_t S, int slot, bool slow) {
     static double H[N2 * N2], A[N2 * N2], Q[N2 * N2], Qk[N2 * N2], Pu[N2 * N2], Ps[N2 * N2],
-        M4[N2 * N2], M5[N2 * N2], Wb[N2 * N2], Wk[N2 * N2], V[N2 * N2], H2[N2 * N2];
+        M4[N2 * N2], M5[N2 * N2], Wb[N2 * N2], Wk[N2 * N2], V[N2 * N2], H2[N2 * N2], Pw[N2 * N2];
     const int n = g_->n2();
     if (!g_->hmat(S, H)) return false;
     double dsc[N2];                                    // balancing: Hb = D^-1 H D
@@ -618,22 +626,42 @@ bool BasisBuilder::build(uint16_t S, int slot) {
         for (int j = blk[b]; j < blk[b + 1]; ++j)
             for (int i = blk[b]; i < n; ++i) { err = fmax(err, fabs(A[i * n + j])); A[i * n + j] = 0.0; }
     if (err > n * DBL_EPSILON * hn) return false;
-    // H22 = A[p.., p..]: stable / unstable by the sign function
+    // H22 = A[p.., p..]: stable | slow | unstable. With slow (the plain split failed: eigenvalues the sign function
+    // cannot part from the imaginary axis), the |Re lambda| below the widest gap go to the centre (exact by their modal
+    // series, GSolver's gfun), as far as the centre takes them: NSD dimensions, |Re lambda| T <= ZMAX. The sign function
+    // of H22 -+ c I, c mid-gap (the best separated split), parts only what lies outside.
     const int k = n - p;
     for (int i = 0; i < k; ++i)
         for (int j = 0; j < k; ++j) H2[i * k + j] = A[(p + i) * n + p + j];
-    int ns = 0, nu = 0;
+    int ns = 0, nu = 0, nw = 0;
     if (k > 0) {
-        for (int i = 0; i < k * k; ++i) Pu[i] = H2[i];
-        if (!sign_fn(Pu, k, M4, M5)) return false;
-        double tu = 0.0;
-        for (int i = 0; i < k * k; ++i) { Pu[i] *= 0.5; Ps[i] = -Pu[i]; }
-        for (int i = 0; i < k; ++i) { Pu[i * k + i] += 0.5; Ps[i * k + i] += 0.5; tu += Pu[i * k + i]; }
-        if (fabs(tu - floor(tu + 0.5)) > 1e-6) return false;
+        static std::complex<double> Hs[N2 * N2], Qs[N2 * N2];
+        if (slow && !schur(H2, k, Hs, Qs)) return false;
+        double x[N2 + 1], c = 0.0, gap = 0.0;
+        for (int i = 0; slow && i < k; ++i) x[i] = fabs(Hs[i * k + i].real());
+        if (slow) std::sort(x, x + k);
+        x[k] = HUGE_VAL;
+        for (int j = 1; slow && j <= k && j <= NSD && x[j - 1] * g_->horizon() <= ZMAX; ++j)
+            if (x[j] - x[j - 1] > gap) { gap = x[j] - x[j - 1]; nw = j; c = (j == k) ? 0.0 : 0.5 * (x[j - 1] + x[j]); }
+        if (slow && nw == 0) return false;
+        for (int i = 0; i < k * k; ++i) Pu[i] = Ps[i] = H2[i];
+        for (int i = 0; i < k; ++i) { Pu[i * k + i] -= c; Ps[i * k + i] += c; }
+        if (nw == k)                                   // all slow: Pu = Ps = 0
+            for (int i = 0; i < k * k; ++i) { Pu[i] = (i % (k + 1)) ? 0.0 : -1.0; Ps[i] = -Pu[i]; }
+        else if (!sign_fn(Pu, k, M4, M5)) return false;
+        else if (nw == 0) for (int i = 0; i < k * k; ++i) Ps[i] = Pu[i];
+        else if (!sign_fn(Ps, k, M4, M5)) return false;
+        double tu = 0.0, ts = 0.0;                     // Pu = (I + sign(H - cI)) / 2, Ps = (I - sign(H + cI)) / 2
+        for (int i = 0; i < k * k; ++i) { Pw[i] = 0.5 * (Ps[i] - Pu[i]); Pu[i] *= 0.5; Ps[i] *= -0.5; }
+        for (int i = 0; i < k; ++i) { Pu[i * k + i] += 0.5; Ps[i * k + i] += 0.5; tu += Pu[i * k + i]; ts += Ps[i * k + i]; }
+        if (fabs(tu - floor(tu + 0.5)) > 1e-6 || fabs(ts - floor(ts + 0.5)) > 1e-6) return false;
+        nu = (int)floor(tu + 0.5);
+        ns = (int)floor(ts + 0.5);
+        if (ns + nu + nw != k) return false;
         double h2 = 0.0;
         for (int i = 0; i < k * k; ++i) h2 = fmax(h2, fabs(H2[i]));
-        for (int w = 0; w < 2; ++w) {                  // invariance residual (I - P) H P
-            const double* P = w ? Ps : Pu;
+        for (int w = 0; w < 3; ++w) {                  // invariance residual (I - P) H P
+            const double* P = (w == 2) ? Pw : w ? Ps : Pu;
             mmul(H2, P, M4, k);
             mmul(P, M4, M5, k);
             double res = 0.0, pn = 1.0;
@@ -646,19 +674,18 @@ bool BasisBuilder::build(uint16_t S, int slot) {
             // round-off in P grows with its norm (nearly parallel subspaces): ||P||^2 eps ||H||
             if (res > 1e-10 * h2 * pn * pn) return false;
         }
-        nu = (int)floor(tu + 0.5);
-        ns = k - nu;
         range_basis(Ps, k, ns, Wb, 0, Wk);
-        range_basis(Pu, k, nu, Wb, ns, Wk);
+        range_basis(Pw, k, nw, Wb, ns, Wk);
+        range_basis(Pu, k, nu, Wb, ns + nw, Wk);
         mmul(H2, Wb, M5, k);                           // T2 = Wb^-1 H22 Wb
         for (int i = 0; i < k * k; ++i) M4[i] = Wb[i];
         if (!pd::lu_solve(M4, k, k, M5, k, k)) return false;
     }
-    // modal blocks of H22: columns of U = Wb diag(Vs, Vu) (k x k), eigenvalues rk/ik
+    // modal blocks of H22: columns of U = Wb diag(Vs, Vw, Vu) (k x k), eigenvalues rk/ik
     double rk[N2], ik[N2];
     for (int i = 0; i < k * k; ++i) V[i] = 0.0;
-    const int off[2] = {0, ns}, sz[2] = {ns, nu};
-    for (int b = 0; b < 2; ++b) {
+    const int off[3] = {0, ns, ns + nw}, sz[3] = {ns, nw, nu};
+    for (int b = 0; b < 3; ++b) {
         const int kb = sz[b], o = off[b];
         double Ab[MAXN * MAXN], Vb[MAXN * MAXN];
         if (kb > MAXN) return false;
@@ -708,6 +735,7 @@ bool BasisBuilder::build(uint16_t S, int slot) {
         // a large lift (slow mode close to the zero block: ill-conditioned eigenvectors) keeps the
         // mode coupled to N in the centre, if its exponential stays moderate over the horizon
         lift[c] = (yn > YMAX * un && fabs(a) * g_->horizon() <= ZMAX) ? yn / un : 0.0;
+        if (c >= ns && c < ns + nw) lift[c] = HUGE_VAL;   // the slow block: in the centre, first
         if (w == 2) lift[c + 1] = -1.0;
         c += w;
     }
