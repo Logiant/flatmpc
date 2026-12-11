@@ -169,6 +169,7 @@ private:
     bool hom_ = false;              // refine()'s sweep: plan defects injected, particular parts off
     bool hx_ = false;               // bvp1()'s map columns: x0 = a unit vector, no forcing, xf = 0
     bool warm_ = false;             // solve_warm's corrector: one-arc BVPs through bvp1()
+    double bkap_ = 1.0;             // bound scale of rhs_ (gscale)
     // one-arc BVP map (bvp1): R_out->x[0] = wc_[0] + wM_[0] x0, zT_ = wc_[1] + wM_[1] x0 for set wS_ at bounds wrhs_
     bool wok_ = false;
     uint16_t wS_;

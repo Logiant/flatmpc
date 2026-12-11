@@ -1590,6 +1590,7 @@ double GSolver::gcost(const uint16_t* seq, int N, const double* tau, double ends
 
 void GSolver::gscale(double kap) {
     FLATMPC_PROF_SCOPE(G_GSCALE);
+    bkap_ = kap;
     for (int k = 0; k < 2 * m_; ++k) rhs_[k] = rhs0_[k] * kap;
 }
 
@@ -2385,7 +2386,10 @@ bool GSolver::newton_tau(uint16_t* seq, int* Np, double* tau, int* its) {
     double r[NR], rn[NR], tn[NA], d[NR];
     double& rmax = rres_;                              // the walk's junction time uncertainty uses it (gwalk)
     rmax = resid(seq, N, tau, r);
-    const double tol = GTOL * R_, gap = 1e-12 * p_->T;
+    // a homotopy step inside the true bounds only hands the walk its structure and the next step its start: the walk
+    // certifies a plan whose rows are within BOXTOL R (the loosest row tolerance the verification accepts, and the
+    // walk's junction times carry rres_). Only the plan at the true bounds is solved to GTOL.
+    const double tol = (bkap_ > 1.0 ? BOXTOL : GTOL) * R_, gap = 1e-12 * p_->T;
     double prev = HUGE_VAL, hv[NJ], hvv[NJ];
     int bad = 0;
     bool fact = false;                                // J_ holds the QR of the current structure's J
@@ -2632,6 +2636,7 @@ void GSolver::begin(GResult& R, int max_its) {
     R.converged = false;
     R.failure = nullptr;
     for (int k = 0; k < 2 * m_; ++k) rhs_[k] = rhs0_[k];
+    bkap_ = 1.0;
     events_ = 0;
     capfail_ = false;
     budget_ = max_its;
