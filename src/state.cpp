@@ -33,7 +33,7 @@ template <class P> double continuation(P& p, double hmin = 1.0 / 256) {
             if (s1 >= 1.0) return 1.0;
             p.accept();
             s = s1;
-            ds = (2.0 * ds < 1.0 - s) ? 2.0 * ds : 1.0 - s;
+            ds = (2.0 * ds < 1.0 - s) ? 2.0 * ds : 1.0 - s;   // shortcut: policy (x2 up, x0.5 down): fewer steps vs more rejections
         } else if (p.spent() || (ds *= 0.5) < hmin) {
             return s;
         } else if (s == 0.0 && ds == 0.5) {

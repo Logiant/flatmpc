@@ -2474,6 +2474,7 @@ bool GSolver::newton_tau(uint16_t* seq, int* Np, double* tau, int* its) {
     while (nfresh < MAX_TAU_NEWTON && nchord < 2 * MAX_TAU_NEWTON && budget_ > 0) {
         const int nj = N - 1;
         if (rmax <= tol) { *Np = N; return true; }
+        // shortcut: policy: 3 steps contracting by less than 2x end Newton as a stall; earlier gives up sooner, later spends budget
         if (rmax > 0.5 * prev && ++bad > 2) { *Np = N; return rmax <= BOXTOL * R_; }   // stall: see below
         // chord step (reuse the factored J) while the last step contracted well
         const bool chord = fact && rmax <= CHORD * prev;
@@ -2776,7 +2777,10 @@ bool GSolver::cold(GResult& R, int max_its) {
         if (!conv && !why) {
             // homotopy in the bound scale kappa: exact collapse events inside
             // the tau-Newton, secant predictor, step halving on failure
+            // shortcut: policy: 1.05 is a margin over the plain plan's own scale (it already fits at kappa = ratio), so the
+            // first corrector starts strictly inside; smaller saves path length, larger keeps births off the first step
             double kap = 1.05 * fmax(ratio, 1.0);
+            // shortcut: policy: the first step is the whole way (ratio <= KAP_PLAIN) or a third of it: steps vs failed correctors
             double dl = xlog(kap) * ((ratio <= KAP_PLAIN) ? 1.0 : 1.0 / 3.0);
             gscale(kap);
             if (!bvp(aseq_, 1, atau_)) { R.failure = FLATMPC_STR("linear BVP failed"); return false; }
@@ -2812,19 +2816,20 @@ bool GSolver::cold(GResult& R, int max_its) {
                     if (!ord || !(p_->T > pv))
                         for (int i = 0; i + 1 < sn; ++i) atau_[i] = stau[i];
                 }
+                // shortcut: policy: 3 Newton+walk rounds per step (one walk after a failed Newton); more rounds per step vs shorter steps
                 if (correct(&its, &outer, &ndeg, 3)) {
                     hn_ = sn;
                     for (int i = 0; i < sn; ++i) hseq_[i] = sseq[i];
                     for (int i = 0; i + 1 < sn; ++i) htau_[i] = stau[i];
                     hkap_ = kap;
                     kap = kt;
-                    dl *= 1.5;
+                    dl *= 1.5;                          // shortcut: policy: growth after a success, fewer steps vs more rejections
                 } else {
                     // a walk past NA arcs from a corrector's iterate rejects this step, like any failed corrector: the
                     // plan at a shorter step may fit (measured: TINY loop x0 #2 on the board sizes). Reported if the steps stall on it.
                     capped = capfail_;                  // the last rejection names the stall
                     capfail_ = false;
-                    dl *= 0.5;
+                    dl *= 0.5;                          // shortcut: policy: cut after a rejection, faster recovery vs more retries
                     gscale(kap);
                     an_ = sn;
                     for (int i = 0; i < sn; ++i) aseq_[i] = sseq[i];
@@ -2865,6 +2870,7 @@ bool GSolver::solve_warm(GResult& R, int max_its, double dt) {
     begin(R, max_its);
     warm_ = true;
     int its = 0, outer = 0, ndeg = 0;
+    // shortcut: policy: 12 rounds at the true bounds before the cold fallback; a longer warm try vs an earlier restart
     if (correct(&its, &outer, &ndeg, 12)) return finish(R, true, nullptr, its, 0, ndeg);
     if (infeas_) return finish(R, false, FLATMPC_STR("infeasible endpoint (no feasible input)"), its, 0, ndeg);
     if (budget_ > 0 && !capfail_) {                    // cold fallback with the iterations left

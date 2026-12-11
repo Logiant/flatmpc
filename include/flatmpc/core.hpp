@@ -50,8 +50,12 @@ constexpr int MAX_OUTER = 50;
 constexpr int MAX_NEWTON = 50;
 constexpr int N2 = 2 * MAXN;         // Hamiltonian state (s, lambda)
 constexpr int GN = 24;               // Taylor order of the sign tests at an event (general cost)
+// shortcut: policy (8 fresh / 16 chord steps per corrector): fewer give up a homotopy step sooner (shorter steps, more
+// of them), more spend the budget on a step that a shorter one would make easy; no tolerance behind it
 constexpr int MAX_TAU_NEWTON = 8;    // Newton iterations on the junction times per corrector
+// shortcut: policy: a larger value tries the one-step jump on worse violations (fast when it works, a wasted corrector when not)
 constexpr double KAP_PLAIN = 3.0;    // violation ratio up to which kappa0 -> 1 is tried in one step
+// shortcut: policy: the worst-case cold solve time (and time to report a failure) vs the cases that need a long path
 constexpr int MAX_GEN_ITS = 1000;    // total Newton iterations, general cost (all homotopy steps)
 constexpr int NPOLY = 2 * MAXK + 1;  // terms of an arc's centre polynomial: nilpotency index + 1
 #ifndef FLATMPC_NSD
