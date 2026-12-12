@@ -24,19 +24,29 @@ bool psd_factor(const double (*S)[MAXN], int n, T* C) {
             if (S[i][i] < 0.0 || (S[i][i] == 0.0 && S[i][k] != 0.0)) return false;
         D[i] = S[i][i] > 0.0 ? 1.0 / sqrt((T)S[i][i]) : 0.0;
     }
-    // a pivot of the unit-diagonal Ss is 1 - sum of j squares <= 1: rounding 2 n eps; zero within it
-    const T tol = 2 * n * (sizeof(T) == 4 ? FLT_EPSILON : DBL_EPSILON);
+    // a pivot of the unit-diagonal Ss is 1 - sum of j squares <= 1: rounding 2 n eps (tol)
+    const T eps = sizeof(T) == 4 ? FLT_EPSILON : DBL_EPSILON, tol = 2 * n * eps;
     for (int j = 0; j < n; ++j) {
         T d = D[j] > 0.0 ? 1.0 : 0.0;
         for (int k = 0; k < j; ++k) d -= C[k * MAXN + j] * C[k * MAXN + j];
-        if (d < -1e2 * tol) return false;   // shortcut: x100 is policy, a caller's own rounding of a singular S; no derivation
-        const bool zero = d <= tol;
+        // indefinite only beyond the pivot's sensitivity to S's own rounding (the caller's eps per entry plus our scaling,
+        // 4 eps |Ss_ij| <= 4 eps): the Schur complement d moves by up to 4 eps (1 + |x|_1)^2, x = C_lead^+ C_j (zero rows: 0)
+        T x[MAXN], x1 = 0.0;
+        for (int k = j - 1; k >= 0; --k) {
+            T s = C[k * MAXN + j];
+            for (int l = k + 1; l < j; ++l) s -= C[k * MAXN + l] * x[l];
+            x[k] = C[k * MAXN + k] > 0.0 ? s / C[k * MAXN + k] : 0.0;
+            x1 += fabs(x[k]);
+        }
+        const T dz = tol + 4 * eps * (1 + x1) * (1 + x1);   // d's uncertainty: |d| <= dz is zero
+        if (d < -dz) return false;
+        const bool zero = d <= dz;
         if (!zero) C[j * MAXN + j] = sqrt(d);
         for (int i = j + 1; i < n; ++i) {
             T s = S[i][j] * D[i] * D[j];
             for (int k = 0; k < j; ++k) s -= C[k * MAXN + i] * C[k * MAXN + j];
-            if (zero) {   // PSD: s^2 <= d * Ss_ii <= tol
-                if (s * s > tol) return false;
+            if (zero) {   // PSD: s^2 <= d * Ss_ii <= dz
+                if (s * s > dz) return false;
             } else {
                 C[j * MAXN + i] = s / C[j * MAXN + j];
             }
