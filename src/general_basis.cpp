@@ -869,6 +869,8 @@ bool BasisBuilder::build(uint16_t S, int slot, bool slow) {
     b.im = im;
     b.Tc = Tc;
     b.cs = cs;
+    b.ref = 0;
+    b.ref = needs_ref(b, n) ? 1 : 0;
     b.hash = g_->phash();
     return true;
 }

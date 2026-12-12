@@ -242,7 +242,7 @@ inline __attribute__((always_inline)) void ominv(const SetBasis& sb, int n, cons
 
 // rows[0..nr) <- rows W^-1 = (rows Om^-1) W^T J, in place: four rows per pass over W, its rows read in order (as
 // relmul's flash form); one form for every build
-void relmul_inv(double (*rows)[NCOL], int nr, const SetBasis& sb, int n) {
+static void relmul_om(double (*rows)[NCOL], int nr, const SetBasis& sb, int n) {
     const int h = n / 2;
     int gi[N2], ng = 0;
     for (int i = 0; i < n; ++i)
@@ -276,6 +276,41 @@ void relmul_inv(double (*rows)[NCOL], int nr, const SetBasis& sb, int n) {
     }
 }
 
+// rows[0..nr) <- rows W^-1. Om = W^T J W squares cond W: on a basis where that is unstable (sb.ref) one refinement
+// step, x += (y - x W) W^-1, row by row (small stack), brings the rows to the accuracy W itself allows
+void relmul_inv(double (*rows)[NCOL], int nr, const SetBasis& sb, int n) {
+    if (!sb.ref) { relmul_om(rows, nr, sb, n); return; }
+    for (int q = 0; q < nr; ++q) {
+        double y[N2], r[1][NCOL];
+        for (int j = 0; j < n; ++j) y[j] = rows[q][j];
+        relmul_om(rows + q, 1, sb, n);
+        for (int j = 0; j < n; ++j) {
+            double t = y[j];
+            for (int i = 0; i < n; ++i) t -= rows[q][i] * sb.W[i * n + j];
+            r[0][j] = t;
+        }
+        relmul_om(r, 1, sb, n);
+        for (int j = 0; j < n; ++j) rows[q][j] += r[0][j];
+    }
+}
+
+// eta = W^-1 z (Om form), plus the refinement step on a basis with sb.ref
+void wsolve(const SetBasis& sb, int n, const double* z, double* eta) {
+    double t[N2];
+    wtj(sb.W, n, z, t);
+    ominv(sb, n, t, eta);
+    if (!sb.ref) return;
+    double r[N2] = {}, d[N2];
+    for (int i = 0; i < n; ++i) {
+        double s = z[i];
+        for (int j = 0; j < n; ++j) s -= sb.W[i * n + j] * eta[j];
+        r[i] = s;
+    }
+    wtj(sb.W, n, r, t);
+    ominv(sb, n, t, d);
+    for (int i = 0; i < n; ++i) eta[i] += d[i];
+}
+
 // t = M v (M row-major n x n, row stride ld), two rows at a time
 void matvec(const double* M, int n, int ld, const double* v, double* t) {
     int i = 0;
@@ -299,6 +334,32 @@ void matvec(const double* M, int n, int ld, const double* v, double* t) {
 }
 
 }  // namespace
+
+// sb.ref for the builder: on unit vectors z = e_c a refinement step is a repair (the second correction is below half
+// the first) and the first exceeds the rounding of an n-term sum, gamma_n |eta| (else it is the conditioning floor)
+bool needs_ref(const SetBasis& sb, int n) {
+    double d1 = 0.0, d2 = 0.0, xm = 0.0;
+    for (int c = 0; c < n; ++c) {
+        double z[N2] = {}, e[N2], t[N2], r[N2], d[N2];
+        z[c] = 1.0;
+        wtj(sb.W, n, z, t);
+        ominv(sb, n, t, e);
+        for (int pass = 0; pass < 2; ++pass) {
+            for (int i = 0; i < n; ++i) {
+                double s = z[i];
+                for (int j = 0; j < n; ++j) s -= sb.W[i * n + j] * e[j];
+                r[i] = s;
+            }
+            wtj(sb.W, n, r, t);
+            ominv(sb, n, t, d);
+            double dm = 0.0;
+            for (int i = 0; i < n; ++i) { dm = fmax(dm, fabs(d[i])); e[i] += d[i]; }
+            if (pass) d2 = fmax(d2, dm); else d1 = fmax(d1, dm);
+        }
+        for (int i = 0; i < n; ++i) xm = fmax(xm, fabs(e[i]));
+    }
+    return d2 < 0.5 * d1 && d1 > n * (DBL_EPSILON / 2) * xm;
+}
 
 bool GSolver::setup(const Problem& p, BasisFn fn, void* ctx) {
     FLATMPC_PROF_SCOPE(G_SETUP);
@@ -494,11 +555,16 @@ bool GSolver::arc(int k, const uint16_t* seq, int N, const double* tau, Arc& a) 
         f[j] = s;                                      // (Bt q) at row end_[j]
     }
     double w[N2] = {}, phi[N2];                        // phi = W^-1 z, z = f at the rows end_: w = W^T J z
-    for (int j = 0; j < m_; ++j) {
-        const double* r = b.W + (end_[j] + n_) * n2;
-        for (int c = 0; c < n2; ++c) w[c] -= r[c] * f[j];
+    if (b.ref) {
+        for (int j = 0; j < m_; ++j) w[end_[j]] = f[j];   // here w is z itself
+        wsolve(b, n2, w, phi);
+    } else {
+        for (int j = 0; j < m_; ++j) {
+            const double* r = b.W + (end_[j] + n_) * n2;
+            for (int c = 0; c < n2; ++c) w[c] -= r[c] * f[j];
+        }
+        ominv(b, n2, w, phi);
     }
-    ominv(b, n2, w, phi);
     for (int i = 0; i < n2;) {
         if (i >= b.ns && i < s1) { a.yp[i] = phi[i]; ++i; continue; }   // centre: forcing
         const double al = b.re[i], be = b.im[i];
@@ -2053,8 +2119,7 @@ bool GSolver::recover(const Arc& a, int nb, bool aff, double* xout, double* zb) 
     for (int c = 0; c < ncols; ++c) {
         double y[N2], e[N2 + 1];
         for (int i = 0; i < n2; ++i) y[i] = aff ? zb[i] : (double)Z_[i][c];
-        wtj(b.W, n2, y, t);
-        ominv(b, n2, t, e);
+        wsolve(b, n2, y, e);
         if (nc) {
             double v[N2 + 1];
             for (int i = 0; i < nc; ++i) v[i] = e[ns + i];

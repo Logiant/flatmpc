@@ -51,6 +51,7 @@ inline uint16_t basis_key(uint16_t S) { return (uint16_t)((S | (S >> 1)) & 0x555
 struct SetBasis {
     uint16_t S;                      // basis_key of the sets it serves
     uint8_t ns, nc, nz, ni;          // nu = 2n - ns - nc; nz: size of N; ni: index of N (<= 2 MAXK)
+    uint8_t ref;                     // 1: W^-1 by the Om form is unstable on this basis; take one refinement step
     double tcn;                      // ||Tc||_inf
     double cerr;                     // costate rows' error over the horizon relative to their size (builder's check)
     const double* W;                 // 2n x 2n, row-major

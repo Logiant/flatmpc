@@ -109,8 +109,8 @@ int main(int argc, char** argv) {
     std::fprintf(f, "static const flatmpc::SetBasis TINY_BASES[%d] FLATMPC_FLASH = {\n", nb);
     for (int s = 0; s < nb; ++s) {
         const flatmpc::SetBasis& b = g_basis.at(s);
-        std::fprintf(f, "  {%u, %u, %u, %u, %u, %.17g, %.17g, TB_W%d, TB_pj%d, TB_Gi%d, TB_re%d, TB_im%d, TB_Tc%d, TB_cs%d, %luu},\n",
-                     b.S, b.ns, b.nc, b.nz, b.ni, b.tcn, b.cerr, s, s, s, s, s, s, s, (unsigned long)b.hash);
+        std::fprintf(f, "  {%u, %u, %u, %u, %u, %u, %.17g, %.17g, TB_W%d, TB_pj%d, TB_Gi%d, TB_re%d, TB_im%d, TB_Tc%d, TB_cs%d, %luu},\n",
+                     b.S, b.ns, b.nc, b.nz, b.ni, b.ref, b.tcn, b.cerr, s, s, s, s, s, s, s, (unsigned long)b.hash);
     }
     std::fprintf(f, "};\n");
     std::fclose(f);

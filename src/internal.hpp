@@ -174,6 +174,9 @@ bool walk_next(int nev, Ev ev, R s1, double gtol, uint16_t imm, Ok ok, Fb fb, ui
 }
 
 }  // namespace pd
+
+// general.cpp: W^-1 by the Om form is unstable on this basis (BasisBuilder sets SetBasis::ref from it)
+bool needs_ref(const SetBasis& sb, int n);
 }  // namespace flatmpc
 
 #endif
