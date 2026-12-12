@@ -338,10 +338,40 @@ void matvec(const double* M, int n, int ld, const double* v, double* t) {
 // sb.ref for the builder: on unit vectors z = e_c a refinement step is a repair (the second correction is below half
 // the first) and the first exceeds the rounding of an n-term sum, gamma_n |eta| (else it is the conditioning floor)
 bool needs_ref(const SetBasis& sb, int n) {
-    double d1 = 0.0, d2 = 0.0, xm = 0.0;
+    // floor: the forward error any backward-stable inverse has on this basis, u ||W||_inf ||W^-1||_inf
+    // (||W^-1|| from the unit solves, each refined once). Below it the Om form is as good as the data allow.
+    double er[N2] = {}, wn = 0.0, win = 0.0;
     for (int c = 0; c < n; ++c) {
-        double z[N2] = {}, e[N2], t[N2], r[N2], d[N2];
+        double z[N2] = {}, e[N2], t[N2], r[N2];
         z[c] = 1.0;
+        wtj(sb.W, n, z, t);
+        ominv(sb, n, t, e);
+        for (int i = 0; i < n; ++i) {
+            double s = z[i];
+            for (int j = 0; j < n; ++j) s -= sb.W[i * n + j] * e[j];
+            r[i] = s;
+        }
+        wtj(sb.W, n, r, t);
+        ominv(sb, n, t, z);
+        for (int i = 0; i < n; ++i) er[i] += fabs(e[i] + z[i]);
+    }
+    for (int i = 0; i < n; ++i) {
+        double s = 0.0;
+        for (int j = 0; j < n; ++j) s += fabs(sb.W[i * n + j]);
+        wn = fmax(wn, s);
+        win = fmax(win, er[i]);
+    }
+    const double fl = (DBL_EPSILON / 2) * wn * win;
+    // probes z = W x, |x_j| = 1 (all ones, alternating): the Om form's error grows with |Om^-1| |W|^2 (forming Om
+    // squares cond W), which unit z do not show. Refine when one step contracts and its correction exceeds the floor.
+    for (int pr = 0; pr < 2; ++pr) {
+        double x[N2], z[N2], e[N2], t[N2], r[N2], d[N2], d1 = 0.0, d2 = 0.0;
+        for (int j = 0; j < n; ++j) x[j] = (pr && (j & 1)) ? -1.0 : 1.0;
+        for (int i = 0; i < n; ++i) {
+            double s = 0.0;
+            for (int j = 0; j < n; ++j) s += sb.W[i * n + j] * x[j];
+            z[i] = s;
+        }
         wtj(sb.W, n, z, t);
         ominv(sb, n, t, e);
         for (int pass = 0; pass < 2; ++pass) {
@@ -354,11 +384,11 @@ bool needs_ref(const SetBasis& sb, int n) {
             ominv(sb, n, t, d);
             double dm = 0.0;
             for (int i = 0; i < n; ++i) { dm = fmax(dm, fabs(d[i])); e[i] += d[i]; }
-            if (pass) d2 = fmax(d2, dm); else d1 = fmax(d1, dm);
+            (pass ? d2 : d1) = dm;
         }
-        for (int i = 0; i < n; ++i) xm = fmax(xm, fabs(e[i]));
+        if (d2 < 0.5 * d1 && d1 > fl) return true;
     }
-    return d2 < 0.5 * d1 && d1 > n * (DBL_EPSILON / 2) * xm;
+    return false;
 }
 
 bool GSolver::setup(const Problem& p, BasisFn fn, void* ctx) {
