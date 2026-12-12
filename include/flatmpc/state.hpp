@@ -87,6 +87,7 @@ private:
     double xlo_[MAXN], xhi_[MAXN];   // all flat-state bounds (relative degree > 1: verified only)
     mutable double hiord_;
     mutable int hiidx_, release_;    // release_: fix2 arc whose terminal multiplier has the wrong sign
+    mutable double relt_[MAXSA];     // per arc: where side * sigma last falls through 0 (its exit estimate), -1: none
     double hs_ = 1.0;                // homotopy parameter s: bound(s) = s target + (1 - s) lo_ / hi_
     int nsa_;                        // working arcs (copied to / from StateResult)
     StateArc sa_[MAXSA];

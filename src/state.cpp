@@ -1047,6 +1047,7 @@ double StateSolver::check(const double* y, int* wc, int* ws, double* ta, double*
     hiord_ = 0.0;
     hiidx_ = -1;
     release_ = -1;
+    for (int q = 0; q < MAXSA; ++q) relt_[q] = -1.0;
     double pk[2 * MAXM], tk[2 * MAXM];
     peaks(c, y, pk, tk, true);
     for (int j = 0; j < B.m_; ++j)
@@ -1121,6 +1122,11 @@ double StateSolver::check(const double* y, int* wc, int* ws, double* ta, double*
             // arc riding to T: sigma_j(T) is the terminal atom of the multiplier, side * sigma_j(T) >= 0;
             // otherwise the arc must leave the bound before T
             if (sa_[q].fix2 && t1 >= T && sa_[q].side * pval(bb, 4, L) < -TOL_SIGN * nrm * T) (dp ? rq : release_) = q;
+            if (sa_[q].side * bb[0] >= 0 && sa_[q].side * pval(bb, 4, L) < 0) {   // side * sigma falls through 0 here
+                double rt[3];
+                const int nr = proots(bb, 4, L, rt);
+                if (nr) relt_[q] = t0 + rt[nr - 1];
+            }
         }
         if (dp) { dall |= 1u << a; tchs[a] = tch; }
         // a dependent piece whose computed multipliers fail: lpsign looks for others
@@ -1465,10 +1471,13 @@ bool StateSolver::run(StateResult& r) {
             if (!inner(y, cap)) why = why_;
             continue;
         }
-        if (release_ >= 0) {                                 // exit before T: free t2 just below T
+        if (release_ >= 0) {                                 // exit before T: free t2
             StateArc& s = sa_[release_];
             s.fix2 = false;
-            s.t2 = T - 1e-2 * (T - s.t1);   // shortcut: 1 % start for the exit Newton, not derived; upgrade: first-order exit estimate
+            // first-order exit: where side * sigma falls through 0 (a smooth exit has no atom: sigma(t2-) = 0).
+            // shortcut: no such crossing (side * sigma < 0 on the whole arc) keeps the 1 % start below T, not derived
+            const double te = relt_[release_];
+            s.t2 = (te > s.t1 + TEPS * T && te < T * (1 - TEPS)) ? te : T - 1e-2 * (T - s.t1);
             if (!inner(y, cap)) {
                 strncpy(det, why_, sizeof det - 1); det[sizeof det - 1] = 0;
                 snprintf(why_, sizeof why_, "arc order rejected: release before T on %c (%s)", CH[s.chain], det);
