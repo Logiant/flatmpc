@@ -854,7 +854,9 @@ bool Solver::solve_newton(Result& R, int warm_its) {
                 if (N.D >= E.D + 1e-4 * alpha * slope) { accepted = true; break; }   // shortcut: Armijo 1e-4 is policy (any c in (0, 1/2) converges), revisit if a cost-decrease derivation exists
                 real nF2 = 0.0;
                 for (int i = 0; i < n_; ++i) nF2 += N.F[i] * N.F[i];
-                if (alpha * slope <= 1e3 * EPS * (1.0 + fabs(E.D)) && nF2 < F2) { accepted = true; break; }
+                // D cannot tell: alpha slope within the rounding of E.D and N.D, each gamma_k Dabs (k: infeasible()'s count)
+                const real Dn = (n_ + 4 * E.narcs * (2 * m_ + 1) + 2) * EPS * E.Dabs;
+                if (alpha * slope <= 2 * Dn && nF2 < F2) { accepted = true; break; }
             }
             alpha *= 0.5;
             ++R.backtracks;
