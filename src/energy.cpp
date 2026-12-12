@@ -53,18 +53,23 @@ bool Solver::setup_(const Problem& p) {
                 Lci_[i][j] = s / Lc_[i][i];
             }
     }
-    real Mrow[MAXM][MAXM], Ma[MAXM][MAXM];
+    real Mrow[MAXM][MAXM];
     for (int r = 0; r < m_; ++r)
         for (int j = 0; j < m_; ++j) {
-            real s = 0.0, sa = 0.0;
-            for (int k = 0; k < m_; ++k) { s += p.M[r][k] * Lci_[j][k]; sa += fabs(p.M[r][k] * Lci_[j][k]); }
+            real s = 0.0;
+            for (int k = 0; k < m_; ++k) s += p.M[r][k] * Lci_[j][k];
             Mrow[r][j] = rI_ ? p.M[r][j] : s;
-            Ma[r][j] = rI_ ? fabs(p.M[r][j]) : sa;
         }
+    const auto ma = [&](int r, int j) -> real {        // Mrow's terms
+        if (rI_) return fabs(p.M[r][j]);
+        real sa = 0.0;
+        for (int k = 0; k < m_; ++k) sa += fabs(p.M[r][k] * Lci_[j][k]);
+        return sa;
+    };
     // Qf = Cf^T Cf (scale-free semidefinite factor, psd_factor)
     for (int i = 0; i < MAXN * MAXN; ++i) Cf_[i] = 0.0;
     if (qf_ && !psd_factor(p.Qf, n_, Cf_)) { sfail_ = FLATMPC_STR("Qf not PSD"); return false; }
-    if ((sfail_ = build_rows(p, Mrow, Ma, rows_, rhs_, finite_, rownorm2_, &R_))) return false;
+    if ((sfail_ = build_rows(p, Mrow, ma, rows_, rhs_, finite_, rownorm2_, &R_))) return false;
     // candidate active sets, sorted by size
     nsets_ = 0;
     int total = 1;

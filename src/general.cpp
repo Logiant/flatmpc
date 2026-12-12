@@ -335,15 +335,19 @@ bool GSolver::setup(const Problem& p, BasisFn fn, void* ctx) {
             for (int k = i + 1; k < m_; ++k) s -= Lc_[k][i] * LiT_[k][c];
             LiT_[i][c] = s / Lc_[i][i];
         }
-    double Mrow[MAXM][MAXM], Ma[MAXM][MAXM];           // rows on vt: M Lc^-T, and its terms
+    double Mrow[MAXM][MAXM];                           // rows on vt: M Lc^-T
     for (int r = 0; r < m_; ++r)
         for (int k = 0; k < m_; ++k) {
-            double s = 0.0, sa = 0.0;
-            for (int j = 0; j < m_; ++j) { s += p.M[r][j] * LiT_[j][k]; sa += fabs(p.M[r][j] * LiT_[j][k]); }
+            double s = 0.0;
+            for (int j = 0; j < m_; ++j) s += p.M[r][j] * LiT_[j][k];
             Mrow[r][k] = s;
-            Ma[r][k] = sa;
         }
-    if ((setup_failure = build_rows(p, Mrow, Ma, rows_, rhs_, finite_, rownorm2_, &R_))) return false;
+    const auto ma = [&](int r, int k) {                // Mrow's terms
+        double sa = 0.0;
+        for (int j = 0; j < m_; ++j) sa += fabs(p.M[r][j] * LiT_[j][k]);
+        return sa;
+    };
+    if ((setup_failure = build_rows(p, Mrow, ma, rows_, rhs_, finite_, rownorm2_, &R_))) return false;
     for (int k = 0; k < 2 * m_; ++k) rhs0_[k] = rhs_[k];
     for (int i = 0; i < n_; ++i) sig_[i] = fabs(p.xf[i]);
     double V[MAXM * ((1 << MAXM) + MAXM)];

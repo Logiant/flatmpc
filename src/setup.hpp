@@ -31,13 +31,15 @@ bool psd_factor(const double (*S)[MAXN], int n, T* C) {
         for (int k = 0; k < j; ++k) d -= C[k * MAXN + j] * C[k * MAXN + j];
         // indefinite only beyond the pivot's sensitivity to S's own rounding (the caller's eps per entry plus our scaling,
         // 4 eps |Ss_ij| <= 4 eps): the Schur complement d moves by up to 4 eps (1 + |x|_1)^2, x = C_lead^+ C_j (zero rows: 0)
-        T x[MAXN], x1 = 0.0;
+        // (x lives in row j's unused lower part, cleared after: no stack array on the setup path)
+        T* x = C + j * MAXN, x1 = 0.0;
         for (int k = j - 1; k >= 0; --k) {
             T s = C[k * MAXN + j];
             for (int l = k + 1; l < j; ++l) s -= C[k * MAXN + l] * x[l];
             x[k] = C[k * MAXN + k] > 0.0 ? s / C[k * MAXN + k] : 0.0;
             x1 += fabs(x[k]);
         }
+        for (int k = 0; k < j; ++k) x[k] = 0.0;
         const T dz = tol + 4 * eps * (1 + x1) * (1 + x1);   // d's uncertainty: |d| <= dz is zero
         if (d < -dz) return false;
         const bool zero = d <= dz;
@@ -58,10 +60,11 @@ bool psd_factor(const double (*S)[MAXN], int n, T* C) {
 }
 // Box rows on vt (Mrow = M Lc^-T): rows[2r] = Mrow[r] <= hi_r, rows[2r+1] = -Mrow[r] <= -lo_r. Parallel rows
 // (duplicate, opposing, multiple: row r = a row q) make the active-row Gram singular: row r's bounds tighten
-// row q's, row r is dropped. Ma = the product's terms sum_k |M_rk| |Lc^-T_kj| (= |M| without Lc). rownorm2 = |rows|^2;
+// row q's, row r is dropped. ma(r, j) = the product's terms sum_k |M_rk| |Lc^-T_kj| (= |M| without Lc), computed
+// only for the pairs tested (no m x m array on the setup path). rownorm2 = |rows|^2;
 // R = 1 + the largest finite bound. nullptr if fine
-template <class T>
-const char* build_rows(const Problem& p, const T (*Mrow)[MAXM], const T (*Ma)[MAXM], T (*rows)[MAXM], T* rhs,
+template <class T, class F>
+const char* build_rows(const Problem& p, const T (*Mrow)[MAXM], const F& ma, T (*rows)[MAXM], T* rhs,
                        bool* finite, T* rownorm2, T* R) {
     const int m = p.m;
     for (int r = 0; r < m; ++r) {
@@ -85,7 +88,7 @@ const char* build_rows(const Problem& p, const T (*Mrow)[MAXM], const T (*Ma)[MA
             // both products (gamma_m Ma), of a (dot / n2: (2m + 1) eps) and of the difference: (3m + 3) eps (Ma_r + |a| Ma_q).
             // Lc^-T's own error is common to both rows and cancels
             const T ge = (3 * m + 3) * (sizeof(T) == 4 ? FLT_EPSILON : DBL_EPSILON);
-            for (int j = 0; j < m; ++j) par = par && fabs(Mrow[r][j] - a * Mrow[q][j]) <= ge * (Ma[r][j] + fabs(a) * Ma[q][j]);
+            for (int j = 0; j < m; ++j) par = par && fabs(Mrow[r][j] - a * Mrow[q][j]) <= ge * (ma(r, j) + fabs(a) * ma(q, j));
             if (!par || a == 0.0) continue;
             const T hi = finite[a > 0.0 ? 2 * r : 2 * r + 1] ? (a > 0.0 ? rhs[2 * r] : -rhs[2 * r + 1]) / a : HUGE_VAL;
             const T lo = finite[a > 0.0 ? 2 * r + 1 : 2 * r] ? (a > 0.0 ? -rhs[2 * r + 1] : rhs[2 * r]) / a : -HUGE_VAL;
