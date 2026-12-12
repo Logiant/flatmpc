@@ -793,8 +793,10 @@ static bool lsq(const double* J, const double* g, int ng, int nu, double* N, dou
         }
         dm = fmax(dm, N[a * nu + a]);
     }
-    // shortcut: Levenberg damping 1e-10 relative (a rank cut near 1e-5 of the largest singular value of J); at J^T J's
-    // rounding ng EPS dm two of the tier-2 cases stall (steps along weak junction columns). Upgrade: J's own error bound.
+    // shortcut: Levenberg damping 1e-10 relative (a rank cut near 1e-5 of the largest singular value of J). The weak
+    // columns are rows at J's rounding (a junction whose v_j does not move: ~5e-11 of 1e5 terms, sign random); damping at
+    // J's term rounding bound cuts those but misses Z = H^-1 F_th's error (H's conditioning, entries 3x above it): 6 of
+    // the tier-2 cases lost. Upgrade: J's bound with a condition estimate of H.
     for (int a = 0; a < nu; ++a) N[a * nu + a] += 1e-10 * dm;
     return lu_solve(N, nu, nu, d, 1, 1);
 }
