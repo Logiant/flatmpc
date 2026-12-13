@@ -1440,17 +1440,15 @@ double GSolver::jdefect(const uint16_t* seq, int N, const double* tau) const {
     return jd;
 }
 
-// How well the plan's switching rows are determined, in row units: the sum of (a) the BVP's rounding bound
-// gamma_{N 2n} S (gamma_k = k EPS) with S the largest term magnitude of a switching row at an arc end, |g0| + |G| |LiT| za
-// (za: the terms of lambda, zat; z at an arc end comes through at most N recoveries, each an inner product of 2n terms)
-// and (b) the junction residuals the tau stop left (newton_tau's resid: a row's value at its own junction, zero at the
-// exact junction time; Newton's exit bounds it by GTOL R, or BOXTOL R at a stall), (c) jdefect. (a) depends on the plan's magnitudes,
-// not on its noise: a plan converged better gets the same test.
-// shortcut: (a) does not charge the BVP's conditioning (kappa(W) of the arcs would put it above BOXTOL R on most stiff
-// accepts); a plan noisier than (a) fails. Upgrade when a dichotomy-constant bound is cheap to compute.
+// How well the plan's switching rows are determined, in row units: the junction residuals the tau stop left
+// (newton_tau's resid: a row's value at its own junction, zero at the exact junction time; Newton's exit bounds it by
+// GTOL R, or BOXTOL R at a stall) plus jdefect, the plan's measured row misfit across its junctions. No rounding term:
+// re-rounding the BVP moves the rows by up to 70x BOXTOL R at plans the exact re-simulation certifies (the rows are
+// noisier than any per-row tolerance there, while the plan is optimal), and the term bound gamma_{N 2n} S sat below
+// that noise anyway, rejecting 48 certified plans and no wrong one (results/numerical_conditioning.md).
 double GSolver::jbound(const uint16_t* seq, int N, const double* tau) const {
     FLATMPC_PROF_SCOPE(G_JBOUND);
-    double S = 0.0, r = 0.0, z[N2 + 1], za[N2 + 1], wt[MAXM], l[MAXM], G[2 * MAXM][MAXM], g0[2 * MAXM];
+    double r = 0.0, z[N2 + 1], za[N2 + 1], wt[MAXM], l[MAXM], G[2 * MAXM][MAXM], g0[2 * MAXM];
     Arc a;
     for (int k = 0; k < N; ++k) {
         if (!arc(k, seq, N, tau, a)) return HUGE_VAL;
@@ -1470,14 +1468,13 @@ double GSolver::jbound(const uint16_t* seq, int N, const double* tau) const {
                     double t = fabs(g0[q]), j = g0[q];
                     for (int c = 0; c < m_; ++c) { t += fabs(G[q][c]) * l[c]; j += G[q][c] * wt[c]; }
                     if (t != t || j != j) return NAN;
-                    if (!sd) S = fmax(S, t);
                     if ((X >> keys[q] & 1u) && !(seq[k - sd] >> keys[q] & 1u)) r = fmax(r, fabs(j));
                 }
             }
         }
     }
-    // (three error sources: a row at its junction is r plus its rounding, and the left arc's row differs by jdefect)
-    return N * 2 * n_ * DBL_EPSILON * S + r + jdefect(seq, N, tau);
+    // (a row at its junction is r, and the left arc's row differs by jdefect)
+    return r + jdefect(seq, N, tau);
 }
 
 // max over the trajectory of the switching rows of each arc's own set (<= 0 at a PMP point). Returns the largest ratio
