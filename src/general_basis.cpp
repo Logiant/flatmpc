@@ -822,10 +822,10 @@ bool BasisBuilder::build(uint16_t S, int slot, bool slow) {
     for (int i = 0; i < n; ++i)
         for (int j = 0; j < n; ++j) W[i * n + j] = dsc[i] * Wb[i * n + j];
     if (!jstruct(W, V, n, nsd, nc, p, ni, blk, re, im, H, dsc, res, pj_[slot], Gi_[slot])) return false;
-    // costate rows: H W - W T, integrated over the time it acts (decoupled columns min(T, 1/|Re lambda|) as xgap;
-    // centre columns, coupled to the chains, T), within BOXTOL of the row's own size. Row scaling (the balancing D)
-    // cancels: a norm-wise check let a row 1e8 below the largest be 1 % off. (State rows: xgap checks each plan.)
-    // shortcut: |W_i| stands for |z_i| (no cancellation in W y), upgrade: weigh by the plan's coefficients as xgap does
+    // costate rows: H W - W T, integrated over the time it acts (decoupled columns min(T, 1/|Re lambda|); centre
+    // columns, coupled to the chains, T), relative to the row's own size: recorded (SetBasis::cerr), not a rejection.
+    // Each plan's costate is checked against its own state instead (GSolver::lgap): a row 1e-6 of its column carries
+    // errors no plan feels, while a row a plan uses (1 % off once: J 326.71 vs 326.81) is caught there.
     double cerr = 0.0;
     for (int i = n / 2; i < n; ++i) {
         double e = 0.0, w = 0.0;
@@ -836,7 +836,6 @@ bool BasisBuilder::build(uint16_t S, int slot, bool slow) {
             e = fmax(e, fabs(r) * (centre ? g_->horizon() : fmin(g_->horizon(), 1.0 / fabs(re[j]))));
             w = fmax(w, fabs(W[i * n + j] / dsc[i]));
         }
-        if (!(e <= pd::BOXTOL * w)) return false;
         cerr = fmax(cerr, e / w);
     }
     double* cs = cs_[slot];                            // column norms: stored x is scaled by them

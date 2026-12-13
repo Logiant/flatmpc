@@ -223,7 +223,8 @@ private:
     __attribute__((noinline)) void zat(const Arc& a, double sig, double* z, double* za = nullptr) const;
     void zstart(const uint16_t* seq, int N, const double* tau, int k, double* z) const;
     void cexp(const Arc& a, double L, double* y, bool row, bool aff) const;
-    bool chan(const Arc& a, ArcFn& F) const;
+    bool chan(const Arc& a, ArcFn& F, const double (*Bx)[N2] = nullptr, int mx = 0) const;   // Bx: other rows (mx <= MAXM)
+    double lgap(const GResult& R);
     void rowfn(const ArcFn& F, const double* G, double g0, RowFn& f) const;
     void feval(const RowFn& f, double sig, int nd, double* d) const;
     void scoef(const RowFn& f, int q, int nder, double (*A)[2]) const;

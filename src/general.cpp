@@ -784,14 +784,15 @@ int GSolver::gphi(uint16_t S, int keys[2 * MAXM], double G[2 * MAXM][MAXM], doub
 // modal eigenvalues lam_i (stable: anchor 0, unstable: anchor L; a complex pair stores P, Q of
 // A = P - iQ in its two slots) and the centre part e^{M sig} [c; 1], M = [[Tc, yp_c], [0, 0]],
 // a polynomial of ni + 1 terms (M^(ni+1) = 0).
-bool GSolver::chan(const Arc& a, ArcFn& F) const {
+bool GSolver::chan(const Arc& a, ArcFn& F, const double (*Bx)[N2], int mx) const {
     FLATMPC_PROF_SCOPE(G_CHAN);
     const SetBasis& b = *a.b;
     const int n = n_, n2 = 2 * n, ns = b.ns, nc = b.nc, s1 = ns + nc;
     double (*Bw)[N2] = F.amp;                          // wt = Bw y (y: modal coordinates); the
-    for (int j = 0; j < m_; ++j) {                     // centre columns stay Bw, the rest become
-        for (int i = 0; i < n2; ++i) Bw[j][i] = 0.0;   // amplitudes in place
-        for (int l = 0; l < m_; ++l) {
+    const int mm = Bx ? mx : m_;                       // (Bx: the rows Bx z instead of wt)
+    for (int j = 0; j < mm; ++j) {                     // centre columns stay Bw, the rest become
+        for (int i = 0; i < n2; ++i) Bw[j][i] = Bx ? Bx[j][i] : 0.0;   // amplitudes in place
+        for (int l = 0; !Bx && l < m_; ++l) {
             const double f = -LiT_[l][j];
             const double* Wr = b.W + (n + end_[l]) * n2;
             for (int i = 0; i < n2; ++i) Bw[j][i] += f * Wr[i];
@@ -800,17 +801,17 @@ bool GSolver::chan(const Arc& a, ArcFn& F) const {
     }
     F.b = a.b;
     F.L = a.L;
-    F.m = m_;
+    F.m = mm;
     F.np = F.nsb = 0;
     for (int i = 0; i < n2;) {
         if (i == ns && nc) { i = s1; continue; }
         const double x0 = a.x[i] / b.cs[i];
         if (b.im[i] == 0.0) {
-            for (int j = 0; j < m_; ++j) { F.c[j] += Bw[j][i] * a.yp[i]; F.amp[j][i] = Bw[j][i] * x0; }
+            for (int j = 0; j < mm; ++j) { F.c[j] += Bw[j][i] * a.yp[i]; F.amp[j][i] = Bw[j][i] * x0; }
             ++i;
         } else {
             const double x1 = a.x[i + 1] / b.cs[i + 1];
-            for (int j = 0; j < m_; ++j) {
+            for (int j = 0; j < mm; ++j) {
                 const double b0 = Bw[j][i], b1 = Bw[j][i + 1];
                 F.c[j] += b0 * a.yp[i] + b1 * a.yp[i + 1];
                 F.amp[j][i] = b0 * x0 + b1 * x1;
@@ -828,7 +829,7 @@ bool GSolver::chan(const Arc& a, ArcFn& F) const {
     if (ni >= NPOLY) return false;
     F.np = ni + 1;
     for (int k = 0; k <= ni; ++k) {                    // N part: v = M^k [c_N; 1] / k!, M = [[N, g_N], [0, 0]]
-        for (int j = 0; j < m_; ++j) {
+        for (int j = 0; j < mm; ++j) {
             double s = 0.0;
             for (int i = 0; i < nz; ++i) s += Bw[j][ns + i] * v[i];
             F.poly[j][k] = s;
@@ -844,7 +845,7 @@ bool GSolver::chan(const Arc& a, ArcFn& F) const {
     F.nz = nz;
     for (int c = nz; c < nc; c += (b.im[ns + c] != 0.0) ? 2 : 1) F.sc[F.nsb++] = c;
     if (!F.nsb) return true;
-    for (int j = 0; j < m_; ++j) {
+    for (int j = 0; j < mm; ++j) {
         double r[N2], rn[N2], cx[N2];
         for (int q = 0; q < nc - nz; ++q)
             for (int k = 0; k < F.sk; ++k) F.sl[j][q][k] = 0.0;
@@ -1478,12 +1479,11 @@ double GSolver::jbound(const uint16_t* seq, int N, const double* tau) const {
 }
 
 // max over the trajectory of the switching rows of each arc's own set (<= 0 at a PMP point). Returns the largest ratio
-// of a row's max to its tolerance vt = GTOL (amplitude + R) + cerr amplitude + D (tier 1's vtol(amp), the walk's event
-// tolerance, plus the basis's costate-row error the builder measured (cerr: its terms carry it; a nilpotent block's
-// dropped 2e-12 entries are 2e-9 of a small costate row), plus D = jbound: a row is not determined better than the
-// BVP's rounding, nor than the tau stop left it at its junction); a box row (inactive: a gap in input units) is also
-// held to BOXTOL R - D, so its true value is within the box acceptance (the applied input is the plan's: cerr is not
-// a box error). bb's max is within its level of the true one, a tenth of vt. *worst = the largest row max
+// of a row's max to its tolerance vt = GTOL (amplitude + R) + min(cerr, BOXTOL) amplitude + D (tier 1's vtol(amp), the
+// walk's event tolerance, plus the basis's costate-row error the builder measured, at most BOXTOL (above it the plan's
+// own costate check, lgap, decides), plus D = jbound: a row is not determined better than the tau stop left it at its
+// junction, nor than its junction defect); a box row (inactive: a gap in input units) is also held to
+// BOXTOL R - D, so its true value is within the box acceptance. bb's max is within its level of the true one, a tenth of vt. *worst = the largest row max
 double GSolver::gverify(const uint16_t* seq, int N, const double* tau, double D, double* worst) {
     FLATMPC_PROF_SCOPE(G_GVERIFY);
     double q = 0.0;
@@ -1503,7 +1503,7 @@ double GSolver::gverify(const uint16_t* seq, int N, const double* tau, double D,
         if (!chan(a, F)) return HUGE_VAL;
         for (int r = 0; r < nk; ++r) {
             rowfn(F, G[r], g0[r], f);
-            const double vt = GTOL * (f.scale + R_) + a.b->cerr * f.scale + D;
+            const double vt = GTOL * (f.scale + R_) + fmin(a.b->cerr, BOXTOL) * f.scale + D;
             const double v = bb(f, 0.0, a.L, 0.1 * vt, 0.1 * vt, false, nullptr, nullptr);
             if (v != v) return HUGE_VAL;
             w = fmax(w, v);
@@ -1582,7 +1582,7 @@ void GSolver::wmom(const ArcFn& F, double I[MAXM][MAXK]) const {
     double Lp[NPOLY + MAXK], g[3 * MAXK + 2][2];      // Lp[i] = L^i / i!
     Lp[0] = 1.0;
     for (int i = 1; i < NPOLY + MAXK; ++i) Lp[i] = Lp[i - 1] * L / i;
-    for (int j = 0; j < m_; ++j)
+    for (int j = 0; j < F.m; ++j)
         for (int k = 0; k < MAXK; ++k) {
             double s = F.c[j] * Lp[k + 1];
             for (int q = 0; q < F.np; ++q) s += F.poly[j][q] * fact(q) * Lp[k + q + 1];
@@ -1591,7 +1591,7 @@ void GSolver::wmom(const ArcFn& F, double I[MAXM][MAXK]) const {
     for (int q = 0; q < F.nsb; ++q) {
         const double lr = b.re[ns + F.sc[q]], li = b.im[ns + F.sc[q]];
         gfun(lr, li, L, F.sk + MAXK - 1, g);
-        for (int j = 0; j < m_; ++j) {
+        for (int j = 0; j < F.m; ++j) {
             const double* s0 = F.sl[j][F.sc[q] - F.nz];
             const double* s1 = F.sl[j][F.sc[q] - F.nz + ((li != 0.0) ? 1 : 0)];
             for (int k = 0; k < MAXK; ++k)
@@ -1613,7 +1613,7 @@ void GSolver::wmom(const ArcFn& F, double I[MAXM][MAXK]) const {
                     gi += f * g[l + 1][1];
                 }
             }
-            for (int j = 0; j < m_; ++j) I[j][k] += F.amp[j][i] * gr + (pair ? F.amp[j][i + 1] * gi : 0.0);
+            for (int j = 0; j < F.m; ++j) I[j][k] += F.amp[j][i] * gr + (pair ? F.amp[j][i + 1] * gi : 0.0);
         }
         i += pair ? 2 : 1;
     }
@@ -1701,6 +1701,66 @@ double GSolver::xgap(const GResult& R) {
                 X = fmax(X, fabs(z1[i]));
             }
         for (int i = 0; i < n; ++i) e[i] = en[i];
+    }
+    double r = 0.0;
+    for (int i = 0; i < n; ++i) {
+        const double q = (e[i] > 0.0) ? e[i] / X : 0.0;
+        if (!(q <= r)) r = q;                          // NaN propagates
+    }
+    return r;
+}
+
+// The plan's costate against its own state (tier 3's plans are made of the costate; xgap checks the state side). Per
+// arc in closed form: on the chains lambda_i' = -(Q x)_i - lambda_(i-1), so
+//   lambda_i(L) = sum_(l <= i) (-1)^(i-l) [L^(i-l)/(i-l)! lambda_l(0) - int_0^L (L-s)^(i-l)/(i-l)! (Q x)_l ds]
+// (wmom's moments, the rows (Q x)_l as channels). The gaps, and the costate jumps at junctions, are carried to T with
+// the kernel's moduli (entrywise >= 0) and returned relative to the plan's costate scale (max |lambda| over the arc
+// ends), as xgap does for the state. (In switching-row units the same rounding is magnified by |LiT|: 1e-12 relative
+// gaps become 1e-4 R at plans the exact re-simulation certifies, as with jbound's rounding term.)
+// shortcut: the check's own rounding is not charged (as xgap), upgrade: carry the moments' term magnitudes.
+double GSolver::lgap(const GResult& R) {
+    FLATMPC_PROF_SCOPE(G_XGAP);
+    const int n = n_, n2 = 2 * n;
+    double e[MAXN], en[MAXN], z0[N2 + 1], z1[N2 + 1], zp[N2 + 1], Lp[MAXK + 1], X = 0.0;
+    double Bx[MAXM][N2], I[MAXM][MAXK], Iq[MAXN][MAXK];
+    for (int i = 0; i < n; ++i) e[i] = 0.0;
+    ArcFn F;
+    for (int k = 0; k < R.narcs; ++k) {
+        Arc& a = ac_;
+        if (!arc(k, R.S, R.narcs, R.t1, a)) return HUGE_VAL;
+        a.x = R.x[k];
+        const SetBasis& b = *a.b;
+        zat(a, 0.0, z0);
+        zat(a, a.L, z1);
+        for (int i = 0; i < n; ++i) X = fmax(X, fmax(fabs(z0[n + i]), fabs(z1[n + i])));
+        if (k > 0)
+            for (int i = 0; i < n; ++i) e[i] += fabs(z0[n + i] - zp[n + i]);
+        for (int l0 = 0; l0 < n; l0 += MAXM) {          // moments of (Q x)_l, MAXM rows at a time
+            const int mm = (n - l0 < MAXM) ? n - l0 : MAXM;
+            for (int j = 0; j < mm; ++j)
+                for (int c = 0; c < n2; ++c) {
+                    double t = 0.0;
+                    for (int q = 0; q < n; ++q) t += p_->Q[l0 + j][q] * b.W[q * n2 + c];
+                    Bx[j][c] = t;
+                }
+            if (!chan(a, F, Bx, mm)) return HUGE_VAL;
+            wmom(F, I);
+            for (int j = 0; j < mm; ++j)
+                for (int d = 0; d < MAXK; ++d) Iq[l0 + j][d] = I[j][d];
+        }
+        Lp[0] = 1.0;
+        for (int i = 1; i <= MAXK; ++i) Lp[i] = Lp[i - 1] * a.L / i;
+        for (int j = 0; j < m_; ++j)
+            for (int i = off_[j]; i <= end_[j]; ++i) {
+                double pr = 0.0, ei = 0.0;
+                for (int l = off_[j]; l <= i; ++l) {
+                    const int d = i - l;
+                    pr += ((d & 1) ? -1.0 : 1.0) * (Lp[d] * z0[n + l] - Iq[l][d]);
+                    ei += Lp[d] * e[l];
+                }
+                en[i] = ei + fabs(z1[n + i] - pr);
+            }
+        for (int i = 0; i < n; ++i) { e[i] = en[i]; zp[n + i] = z1[n + i]; }
     }
     double r = 0.0;
     for (int i = 0; i < n; ++i) {
@@ -3238,6 +3298,7 @@ bool GSolver::finish(GResult& R, bool conv, const char* why, int its, int nsteps
     if (conv && !(q <= 1.0)) { conv = false; why = FLATMPC_STR("terminal condition check failed"); }
     // the state the applied input drives is the plan's to the box spec (BOXTOL: a decade below the 1e-6 acceptance of
     // the exact re-simulation; GTOL is not reachable here: an honest stiff plan's gap is EPS |H| times its terms)
+    if (conv && !(lgap(R) <= BOXTOL)) { conv = false; why = FLATMPC_STR("plan costate does not follow its state"); }
     if (conv && !(xgap(R) <= BOXTOL)) { conv = false; why = FLATMPC_STR("plan state does not follow its input"); }
     R.cost = loose ? HUGE_VAL : gcost(R.S, R.narcs, R.t1, gends(R.S, R.narcs, R.t1)) + jf;
     if (conv && !isfinite(R.cost)) { conv = false; why = FLATMPC_STR("non-finite cost"); }
