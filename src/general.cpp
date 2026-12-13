@@ -3298,7 +3298,9 @@ bool GSolver::finish(GResult& R, bool conv, const char* why, int its, int nsteps
     if (conv && !(q <= 1.0)) { conv = false; why = FLATMPC_STR("terminal condition check failed"); }
     // the state the applied input drives is the plan's to the box spec (BOXTOL: a decade below the 1e-6 acceptance of
     // the exact re-simulation; GTOL is not reachable here: an honest stiff plan's gap is EPS |H| times its terms)
-    if (conv && !(lgap(R) <= BOXTOL)) { conv = false; why = FLATMPC_STR("plan costate does not follow its state"); }
+    bool cold = false;                                 // a basis whose costate rows the builder's bound did not cover
+    for (int k = 0; k < R.narcs && conv; ++k) { const SetBasis* b = bfn_(bctx_, basis_key(R.S[k])); cold = cold || !b || b->cerr > BOXTOL; }
+    if (conv && cold && !(lgap(R) <= BOXTOL)) { conv = false; why = FLATMPC_STR("plan costate does not follow its state"); }
     if (conv && !(xgap(R) <= BOXTOL)) { conv = false; why = FLATMPC_STR("plan state does not follow its input"); }
     R.cost = loose ? HUGE_VAL : gcost(R.S, R.narcs, R.t1, gends(R.S, R.narcs, R.t1)) + jf;
     if (conv && !isfinite(R.cost)) { conv = false; why = FLATMPC_STR("non-finite cost"); }
