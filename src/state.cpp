@@ -605,17 +605,19 @@ bool StateSolver::inner(double* y, int max_its) {
     FLATMPC_PROF_SCOPE(S_INNER);
     const int ny = base_.n_ + nsa_;
     int cur = 0;
-    // shortcut: 1 + |y| is in y units (not scale invariant; with 1e6 a policy divergence ratio), upgrade with a
-    // derived infeasibility test (tier 1's infeasible())
-    double y0 = 1.0;
-    for (int i = 0; i < ny; ++i) y0 = fmax(y0, 1.0 + fabs(y[i]));
+    // weak duality (tier 1's infeasible(), without Qf): any feasible input lies in the thrust box, so J* <= T jmax_ (the
+    // state box only removes inputs); a dual value D above that by more than its rounding (Dn, and J's own: the same term count)
+    // proves the problem infeasible. Exact, no threshold; with an unbounded box (jmax_ = HUGE_VAL) it never fires.
+    const double Jt = base_.p_->T * base_.jmax_;
     if (!evaluate(y, ev_[cur], true)) { strcpy(why_, "event walk failed"); return false; }
     for (int it = 0;; ++it) {
         const Ev& E = ev_[cur];
-        double Fn = 0.0, ym = 0.0;
-        for (int i = 0; i < ny; ++i) { Fn = fmax(Fn, fabs(E.F[i])); ym = fmax(ym, fabs(y[i])); }
-        // dual unbounded (infeasible): y diverges and scale (the size of F's terms) with it; tested before the stop
-        if (ym > 1e6 * y0) { strcpy(why_, "dual diverges (infeasible)"); return false; }
+        double Fn = 0.0;
+        for (int i = 0; i < ny; ++i) Fn = fmax(Fn, fabs(E.F[i]));
+        if (!base_.qf_ && E.D - Jt > E.Dn + (4 * base_.m_ * E.narcs + 2 * ny) * EPS * Jt) {   // (Qf: J* is not <= T jmax_)
+            strcpy(why_, "dual exceeds every feasible cost (infeasible)");
+            return false;
+        }
         if (Fn <= ROWTOL * E.scale) { if (cur) ev_[0] = ev_[1]; return true; }
         if (it >= max_its || its_ >= cap_) { if (cur) ev_[0] = ev_[1]; strcpy(why_, "iteration cap"); return false; }
         ++its_;
