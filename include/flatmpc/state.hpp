@@ -81,6 +81,10 @@ private:
         double scale, D, Dn;         // Dn: D's rounding bound
     };
     Solver base_;                    // tier 1 and the setup data
+    mutable bool xbad_ = false, xdep_ = false;   // check(): an exit atom side * sigma(t2-) < 0 on a unique / dependent piece
+    mutable uint32_t dall_ = 0;                  // check()'s dependent pieces and their touching rows (for exits_ok)
+    mutable uint16_t tchs_[MAXARC_E] = {};
+    bool exits_ok(StateResult& r);               // the accepted plan's exit atoms: valid multipliers exist
     const char* sfail_ = nullptr;
     double lo_[MAXM], hi_[MAXM];     // bound on the top state of chain j at s = 0 (start; target until the first solve)
     double Ru_;                      // the controls' scale: the largest finite bound (box tolerances in input units)

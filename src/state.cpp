@@ -1067,6 +1067,7 @@ double StateSolver::check(const double* y, int* wc, int* ws, double* ta, double*
     // Pinned pieces whose active rows are dependent (multipliers not unique): their multiplier signs go to psd / ppd /
     // reld, and lpsign tests the whole multiplier set instead
     double ps = 0.0, pp = 0.0, psd = 0.0, ppd = 0.0;
+    xbad_ = xdep_ = false;
     struct Worst { double v, t; int q; } wps = {0.0, 0.0, -1}, wpd = wps;   // where eta < 0 is worst (the cut)
     auto up = [](Worst& w, const Worst& o) { if (o.v > w.v) w = o; };
     uint32_t dall = 0, dbad = 0;                         // dependent pinned pieces; those whose computed signs fail
@@ -1126,6 +1127,10 @@ double StateSolver::check(const double* y, int* wc, int* ws, double* ta, double*
             // arc riding to T: sigma_j(T) is the terminal atom of the multiplier, side * sigma_j(T) >= 0;
             // otherwise the arc must leave the bound before T
             if (sa_[q].fix2 && t1 >= T && sa_[q].side * pval(bb, 4, L) < -TOL_SIGN * nrm * T) (dp ? rq : release_) = q;
+            // an exit before T: side * sigma_j(t2-) is the exit atom (side * sigma = eta([t, T]), zero after the exit), >= 0.
+            // Recorded for the accepted plan only (exits_ok): plans on the way pass through negative exit atoms
+            if (!sa_[q].fix2 && t1 >= sa_[q].t2 - TEPS * T && sa_[q].side * pval(bb, 4, L) < -TOL_SIGN * nrm * T)
+                (dp ? xdep_ : xbad_) = true;
             if (sa_[q].side * bb[0] >= 0 && sa_[q].side * pval(bb, 4, L) < 0) {   // side * sigma falls through 0 here
                 double rt[3];
                 const int nr = proots(bb, 4, L, rt);
@@ -1155,6 +1160,8 @@ double StateSolver::check(const double* y, int* wc, int* ws, double* ta, double*
     // relative as the terminal atom sigma_j(T) of an arc riding to T above
     for (int q = 0; q < nsa_; ++q)
         if (touch(sa_[q]) && sa_[q].side * y[B.n_ + q] > TOL_SIGN * (wsc(c, y, sa_[q].chain) + fabs(y[B.n_ + q]))) release_ = q;
+    dall_ = dall;
+    for (int a = 0; a < e.narcs; ++a) tchs_[a] = (dall >> a & 1u) ? tchs[a] : 0;
     *psign = ps;
     *ppmp = pp / Ru_;
     *sq = wps.q;
@@ -1629,7 +1636,10 @@ bool StateSolver::solve_warm(StateResult& r, int max_its, double dt) {
         r.y[n + k++] = d;
     }
     r.nsa = k;
-    if (run(r) || its_ >= cap_) return r.converged;
+    if (run(r) || its_ >= cap_) {
+        if (r.converged && r.nsa && !exits_ok(r)) { r.converged = false; r.failure = "multiplier atom at an arc exit has the wrong sign"; }
+        return r.converged;
+    }
     // the previous structure failed: continuation from the arc-free problem, inside the same budget
     r.nsa = nsa_ = 0;
     if (!inner(r.y, MAX_NEWTON)) {
@@ -1638,7 +1648,8 @@ bool StateSolver::solve_warm(StateResult& r, int max_its, double dt) {
         r.failure = its_ >= cap_ ? "iteration cap (total)" : why_;
         return false;
     }
-    return homotopy(r);
+    if (homotopy(r) && r.nsa && !exits_ok(r)) { r.converged = false; r.failure = "multiplier atom at an arc exit has the wrong sign"; }
+    return r.converged;
 }
 
 // Excess of the tier-1 plan (dual y, no arcs) over each target bound: lo_ / hi_ become the bounds at s = 0
@@ -1746,6 +1757,25 @@ __attribute__((noinline)) bool StateSolver::homotopy(StateResult& r) {
     return r.converged;
 }
 
+// The accepted plan's exit atoms side * sigma_j(t2-) >= 0 (not a steering test: plans on the way pass through negative
+// ones). On a unique piece sigma is the multiplier; on a dependent one (pins in the span of the active thrust rows) it
+// is one of many, so lpsign over every arc decides whether a valid multiplier set (entry, interior and exit atoms) exists.
+bool StateSolver::exits_ok(StateResult& r) {
+    nsa_ = r.nsa;
+    for (int q = 0; q < nsa_; ++q) sa_[q] = r.sa[q];
+    if (!evaluate(r.y, ev_[0], false)) return false;
+    int wc, ws, sq;
+    double ta, tb, tw, ps, pp, st, c[MAXN];
+    check(r.y, &wc, &ws, &ta, &tb, &tw, &ps, &pp, &sq, &st);
+    if (xbad_) return false;
+    if (!xdep_) return true;
+    cvec(r.y, c);
+    jump_ = true;                                    // every arc
+    const bool ok = lpsign(c, r.y, dall_, 0, tchs_);
+    jump_ = false;
+    return ok;
+}
+
 // Cold solve: tier 1, then the bound continuation. The first step is s = 0 -> 1, i.e. the direct solve.
 bool StateSolver::solve(StateResult& r) {
     FLATMPC_PROF_SCOPE(S_SOLVE);
@@ -1757,7 +1787,8 @@ bool StateSolver::solve(StateResult& r) {
     r.converged = false;
     r.cost = HUGE_VAL;
     if (!cold(r)) return false;
-    return homotopy(r);
+    if (homotopy(r) && r.nsa && !exits_ok(r)) { r.converged = false; r.failure = "multiplier atom at an arc exit has the wrong sign"; }
+    return r.converged;
 }
 
 void StateSolver::eval_u(const StateResult& r, double t, double u[MAXM]) const {
