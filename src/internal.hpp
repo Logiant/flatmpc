@@ -174,6 +174,55 @@ bool walk_next(int nev, Ev ev, R s1, double gtol, uint16_t imm, Ok ok, Fb fb, ui
     return true;
 }
 
+// Newton direction on a concave dual (tiers 1, 2). solve(shift, x): (H + shift I) x = x in place, H = -Hess D (PSD);
+// false if singular. H singular to rounding: one shift by the LU's backward error n EPS |H| (to the LU, H and H plus
+// that are the same matrix). Still singular (H = 0 to rounding: D linear along what is left): steepest ascent -F, its
+// length set by ray_search.
+template <class R, class Solve> void newton_dir(int n, R hmax, const R* F, R* dir, Solve solve) {
+    for (int a = 0; a < 2; ++a) {
+        for (int i = 0; i < n; ++i) dir[i] = -F[i];
+        if (solve(a ? n * EPS * hmax : 0.0, dir)) return;
+    }
+    for (int i = 0; i < n; ++i) dir[i] = -F[i];
+}
+
+// Line search on a concave dual phi(a) = D(iterate + a step) (tiers 1, 2): phi'(a) = -F(a) . dir (dir: the step in F's
+// coordinates), nonincreasing in a; slope = phi'(0), D0 = phi(0), Dn = D's rounding, F20 = |F(0)|^2. A step is taken if
+// it raises D beyond its rounding (ascent), or, where a slope is within that rounding (D cannot tell), if it lowers |F|;
+// the full step also if it does not pass the ray's maximum (phi'(1) >= 0 to phi''s accuracy). Else the maximum itself:
+// a root of phi' bracketed in [lo, hi] (regula falsi, Illinois; a trial whose walk fails counts as overshot and is
+// bisected), to phi''s accuracy. If the bracket closes in working precision first, lo (phi' > 0 there: still uphill).
+// trial(a, &D, &g, &gt, &F2): 1 evaluated (D, g = phi'(a) to its accuracy gt, F2 = |F|^2; the point stays the
+// caller's current trial), 0 its walk failed, -1 the step no longer moves the iterate. Returns the accepted a, 0: none.
+// amin > 0: fail once the maximum is known to lie below amin (tier 2's fail fast, see inner()).
+template <class R, class Trial> R ray_search(R slope, R D0, R Dn, R F20, Trial trial, int* nback, R amin = 0.0) {
+    R lo = 0.0, hi = 1.0, glo = slope, ghi = 0.0, a = 1.0;
+    bool hv = false;
+    int last = 0;                                    // Illinois: the side moved last time
+    for (;;) {
+        R D, g, gt, F2;
+        const int st = trial(a, &D, &g, &gt, &F2);
+        if (st < 0) {
+            if (!(lo > 0) || a == lo) return 0.0;
+            a = lo;                                  // closed: the uphill end
+            continue;
+        }
+        if (st > 0) {
+            const bool up = D > D0 + 2 * Dn || (a * slope <= 2 * Dn && F2 < F20);
+            if (a == lo || up || (a == 1.0 && g >= -gt) || fabs(g) <= gt) return a;
+            if (g > 0) { lo = a; glo = g; if (last > 0) ghi *= 0.5; last = 1; }
+            else { hi = a; ghi = g; hv = true; if (last < 0) glo *= 0.5; last = -1; }
+        } else {
+            if (a == lo) return 0.0;
+            hi = a; hv = false;
+        }
+        if (hi < amin) return 0.0;
+        a = hv ? (lo * ghi - hi * glo) / (ghi - glo) : 0.5 * (lo + hi);
+        if (!(a > lo && a < hi)) a = 0.5 * (lo + hi);
+        ++*nback;
+    }
+}
+
 }  // namespace pd
 
 // general.cpp: W^-1 by the Om form is unstable on this basis (BasisBuilder sets SetBasis::ref from it)

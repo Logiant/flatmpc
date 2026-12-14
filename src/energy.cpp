@@ -821,17 +821,12 @@ bool Solver::solve_newton(Result& R, int warm_its) {
         }
         real hmax = 0.0;
         for (int i = 0; i < n_ * MAXN; ++i) hmax = fmax(hmax, fabs(H[i]));
-        // H = -Hess D is PSD. Singular to rounding: one shift by the LU's backward error n EPS |H| (to the LU, H and H plus
-        // that are the same matrix). Still singular (H = 0 to rounding, D linear along what is left): steepest ascent
-        // dnu = -F, its length set by the line search below
-        bool solved = false;
-        for (int attempt = 0; attempt < 2 && !solved; ++attempt) {
+        newton_dir(n_, hmax, E.F, dnu, [&](real sh, real* x) {   // H stays in W_: each solve factors a copy
             real* const A = G_;
             for (int i = 0; i < MAXN * MAXN; ++i) A[i] = H[i];
-            for (int i = 0; i < n_; ++i) { A[i * MAXN + i] += attempt ? n_ * EPS * hmax : 0.0; dnu[i] = -E.F[i]; }
-            solved = lu_solve(A, n_, MAXN, dnu, 1, 1);
-        }
-        if (!solved) for (int i = 0; i < n_; ++i) dnu[i] = -E.F[i];
+            for (int i = 0; i < n_; ++i) A[i * MAXN + i] += sh;
+            return lu_solve(A, n_, MAXN, x, 1, 1);
+        });
         // H is dead: the step and the trial point live in W_
         real* const dmu = W_, * const d = W_ + MAXN, * const cn = W_ + 2 * MAXN, * const mun = W_ + 3 * MAXN;
         real slope = 0.0;
@@ -849,47 +844,24 @@ bool Solver::solve_newton(Result& R, int warm_its) {
             for (int j = 0; j < n_; ++j) s += Lm_[i * MAXN + j] * dnu[j];
             d[i] = s;
         }
-        // Line search on the concave dual phi(a) = D(iterate + a step), phi'(a) = -F(a) . dir (dir: the step in F's
-        // coordinates, nu or mu), nonincreasing in a. A step is taken if it raises D beyond D's rounding (Dn, infeasible()'s
-        // count; ascent), or, where a slope is within that rounding (D cannot tell), if it lowers |F|; the full step also
-        // if it does not pass the ray's maximum (phi'(1) >= 0 to phi''s accuracy). Else the
-        // maximum itself: a root of phi' bracketed in [lo, hi] (regula falsi, Illinois; a trial whose walk fails counts as
-        // overshot and is bisected), to phi''s accuracy: the Newton stop's rtol on F (scale) times |dir|. If the bracket
-        // closes in working precision first, lo (phi' > 0 there: still uphill).
+        // line search (ray_search): Dn as infeasible()'s count, phi''s accuracy the Newton stop's rtol on F times |dir|
         const real Dn = (n_ + 4 * E.narcs * (2 * m_ + 1) + 2) * EPS * E.Dabs;
         const real* const dir = qf_ ? dmu : dnu;
-        real lo = 0.0, hi = 1.0, glo = slope, ghi = 0.0, alpha = 1.0;
-        bool hv = false, accepted = false;
-        int last = 0;                                 // Illinois: the side moved last time
         const int nxt = 1 - cur;
-        for (;;) {
+        const real alpha = ray_search(slope, E.D, Dn, F2, [&](real a, real* D, real* g, real* gt, real* f2) {
             bool moved = false;   // stop once the step no longer changes the iterate in working precision
-            for (int i = 0; i < n_; ++i) { cn[i] = c[i] + alpha * d[i]; moved |= cn[i] != c[i]; }
-            for (int i = 0; i < n_ && qf_; ++i) { mun[i] = mu[i] + alpha * dmu[i]; moved |= mun[i] != mu[i]; }
-            if (!moved || !(alpha > 0)) {
-                if (!(lo > 0) || alpha == lo) break;
-                alpha = lo;                               // closed: the uphill end
-                continue;
-            }
-            if (evaluate(cn, mun, ew_.ev[nxt])) {
-                const Eval& N = ew_.ev[nxt];
-                real g = 0.0, gt = 0.0;
-                for (int i = 0; i < n_; ++i) { g -= N.F[i] * dir[i]; gt += fabs(dir[i]); }
-                gt *= rtol * N.scale;
-                real nF2 = 0.0;
-                for (int i = 0; i < n_; ++i) nF2 += N.F[i] * N.F[i];
-                const bool up = N.D > E.D + 2 * Dn || (alpha * slope <= 2 * Dn && nF2 < F2);
-                if (alpha == lo || up || (alpha == 1.0 && g >= -gt) || fabs(g) <= gt) { accepted = true; break; }
-                if (g > 0) { lo = alpha; glo = g; if (last > 0) ghi *= 0.5; last = 1; }
-                else { hi = alpha; ghi = g; hv = true; if (last < 0) glo *= 0.5; last = -1; }
-            } else {
-                if (alpha == lo) break;
-                hi = alpha; hv = false;
-            }
-            alpha = hv ? (lo * ghi - hi * glo) / (ghi - glo) : 0.5 * (lo + hi);
-            if (!(alpha > lo && alpha < hi)) alpha = 0.5 * (lo + hi);
-            ++R.backtracks;
-        }
+            for (int i = 0; i < n_; ++i) { cn[i] = c[i] + a * d[i]; moved |= cn[i] != c[i]; }
+            for (int i = 0; i < n_ && qf_; ++i) { mun[i] = mu[i] + a * dmu[i]; moved |= mun[i] != mu[i]; }
+            if (!moved || !(a > 0)) return -1;
+            if (!evaluate(cn, mun, ew_.ev[nxt])) return 0;
+            const Eval& N = ew_.ev[nxt];
+            real gg = 0.0, gs = 0.0, nF2 = 0.0;
+            for (int i = 0; i < n_; ++i) { gg -= N.F[i] * dir[i]; gs += fabs(dir[i]); }
+            for (int i = 0; i < n_; ++i) nF2 += N.F[i] * N.F[i];
+            *D = N.D; *g = gg; *gt = gs * (rtol * N.scale); *f2 = nF2;
+            return 1;
+        }, &R.backtracks);
+        const bool accepted = alpha > 0;
         if (!accepted) { why = FLATMPC_STR("line search failed"); break; }
         for (int i = 0; i < n_; ++i) { c[i] = cn[i]; if (qf_) mu[i] = mun[i]; }
         cur = nxt;
