@@ -82,15 +82,16 @@ private:
     };
     Solver base_;                    // tier 1 and the setup data
     mutable bool xbad_ = false, xdep_ = false;   // check(): an exit atom side * sigma(t2-) < 0 on a unique / dependent piece
-    mutable uint32_t dall_ = 0;                  // check()'s dependent pieces and their touching rows (for exits_ok)
+    mutable int xq_ = -1;                        // check(): the arc of that exit (run releases it at its crossing)
+    mutable uint32_t dall_ = 0, xdp_ = 0;      // xdp_: dependent pieces where an exit atom failed; dall_: check()'s dependent pieces
     mutable uint16_t tchs_[MAXARC_E] = {};
-    bool exits_ok(StateResult& r);               // the accepted plan's exit atoms: valid multipliers exist
     const char* sfail_ = nullptr;
     double lo_[MAXM], hi_[MAXM];     // bound on the top state of chain j at s = 0 (start; target until the first solve)
     double Ru_;                      // the controls' scale: the largest finite bound (box tolerances in input units)
     double xlo_[MAXN], xhi_[MAXN];   // all flat-state bounds (relative degree > 1: verified only)
     mutable double hiord_;
     mutable int hiidx_, release_;    // release_: fix2 arc whose terminal multiplier has the wrong sign
+    mutable int death_ = -1;         // check(): arc whose whole multiplier -side Delta < 0 (run drops it)
     mutable double relt_[MAXSA];     // per arc: where side * sigma last falls through 0 (its exit estimate), -1: none
     double hs_ = 1.0;                // homotopy parameter s: bound(s) = s target + (1 - s) lo_ / hi_
     int nsa_;                        // working arcs (copied to / from StateResult)
@@ -109,6 +110,8 @@ private:
     double* const Z_ = base_.xs_ + NY * NY;
     static_assert(sizeof(Solver::xs_) >= (NY * NY + (NY * (NY + 1) / 2 > NY * 2 * MAXSA ? NY * (NY + 1) / 2 : NY * 2 * MAXSA)) * sizeof(double), "tier-1 scratch too small");
     char why_[256];
+    double jtol_ = 0.0;              // junctions(): the stop it accepted |v_j| at (ROWTOL vs, stalled: BOXTOL vs); 0: none
+    double xtol(int j) const;        // exit-atom tolerance: jtol_ times d sigma_j / d v (row j of R)
     int collapsed_;                  // junctions: arc that collapsed; -2: stalled at a solved plan
     bool cut_ = false;               // run: cut an arc where eta < 0 (fallback after a stalled continuation)
     mutable bool jump_ = false;      // check: lpsign takes every arc (a stalled junction Newton: jump junction?)

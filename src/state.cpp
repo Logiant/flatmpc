@@ -833,6 +833,7 @@ bool StateSolver::junctions(double* y, int max_its, int* outer) {
     FLATMPC_PROF_SCOPE(S_JUNCTIONS);
     const double T = base_.p_->T;
     const int ny = base_.n_ + nsa_;
+    jtol_ = 0.0;
     for (int it = 0; it < 40; ++it) {                    // shortcut: 40 iterations is policy, not derived
         double* tv[2 * MAXSA];
         int nu = 0;
@@ -847,7 +848,7 @@ bool StateSolver::junctions(double* y, int max_its, int* outer) {
         if (!gres(y, g, &ng, &vs, J)) { strcpy(why_, "junction not found in the walk"); return false; }
         double gn = 0.0;
         for (int i = 0; i < ng; ++i) gn = fmax(gn, fabs(g[i]));
-        if (gn <= ROWTOL * vs) return true;               // v is known to the inner solve's ROWTOL (relative)
+        if (gn <= ROWTOL * vs) { jtol_ = ROWTOL * vs; return true; }   // v is known to the inner solve's ROWTOL (relative)
         ++*outer;
         for (int i = 0; i < ny; ++i) y0[i] = y[i];
         for (int k = 0; k < nu; ++k) tau0[k] = *tv[k];
@@ -893,7 +894,7 @@ bool StateSolver::junctions(double* y, int max_its, int* outer) {
             for (int i = 0; i < ny; ++i) y[i] = y0[i];
             // no step lowers |g|: its rounding floor (inner y at its floor, amplified); accept if small
             const bool ok = inner(y, max_its);
-            if (ok && gn <= BOXTOL * vs) return true;      // the box acceptance, in input units as v
+            if (ok && gn <= BOXTOL * vs) { jtol_ = BOXTOL * vs; return true; }   // the box acceptance, in input units as v
             if (ok) collapsed_ = -2;                    // a solved plan, its junction residual not zero
             strcpy(why_, "junction Newton stalled");
             return false;
@@ -953,6 +954,16 @@ double StateSolver::scan(const double* c, const double* y, int j, int side, doub
         top = topn;
     }
     return worst;
+}
+
+// The exit atom side * sigma_j(t2-) is v's junction defect mapped through stationarity (R v = w - sigma_j e_j - ...): at a
+// regular exit it is zero, and v_j(t2+) is known only to the stop junctions() accepted (jtol_, v units). Its gradient
+// d sigma_j / d v is row j of R, so the atom is resolved to jtol_ sum_l |R_jl| (w units) and no better.
+double StateSolver::xtol(int j) const {
+    const Solver& B = base_;
+    double r = 0.0;
+    for (int l = 0; l < B.m_; ++l) r += B.rI_ ? (l == j) : fabs(B.p_->R[j][l]);
+    return jtol_ * r;
 }
 
 // Upper bound of a polynomial a (len <= 8) on [0, L], L > 0 (*lb: lower bound), padded so that the computed Horner value
@@ -1068,6 +1079,8 @@ double StateSolver::check(const double* y, int* wc, int* ws, double* ta, double*
     // reld, and lpsign tests the whole multiplier set instead
     double ps = 0.0, pp = 0.0, psd = 0.0, ppd = 0.0;
     xbad_ = xdep_ = false;
+    xdp_ = 0;
+    xq_ = -1;
     struct Worst { double v, t; int q; } wps = {0.0, 0.0, -1}, wpd = wps;   // where eta < 0 is worst (the cut)
     auto up = [](Worst& w, const Worst& o) { if (o.v > w.v) w = o; };
     uint32_t dall = 0, dbad = 0;                         // dependent pinned pieces; those whose computed signs fail
@@ -1128,9 +1141,9 @@ double StateSolver::check(const double* y, int* wc, int* ws, double* ta, double*
             // otherwise the arc must leave the bound before T
             if (sa_[q].fix2 && t1 >= T && sa_[q].side * pval(bb, 4, L) < -TOL_SIGN * nrm * T) (dp ? rq : release_) = q;
             // an exit before T: side * sigma_j(t2-) is the exit atom (side * sigma = eta([t, T]), zero after the exit), >= 0.
-            // Recorded for the accepted plan only (exits_ok): plans on the way pass through negative exit atoms
-            if (!sa_[q].fix2 && t1 >= sa_[q].t2 - TEPS * T && sa_[q].side * pval(bb, 4, L) < -TOL_SIGN * nrm * T)
-                (dp ? xdep_ : xbad_) = true;
+            // Acted on at the target only (run): plans on the way pass through negative exit atoms
+            if (!sa_[q].fix2 && t1 >= sa_[q].t2 - TEPS * T && sa_[q].side * pval(bb, 4, L) < -fmax(TOL_SIGN * nrm * T, xtol(j)))
+                { (dp ? xdep_ : xbad_) = true; if (dp) xdp_ |= 1u << a; xq_ = q; }
             if (sa_[q].side * bb[0] >= 0 && sa_[q].side * pval(bb, 4, L) < 0) {   // side * sigma falls through 0 here
                 double rt[3];
                 const int nr = proots(bb, 4, L, rt);
@@ -1160,6 +1173,17 @@ double StateSolver::check(const double* y, int* wc, int* ws, double* ta, double*
     // relative as the terminal atom sigma_j(T) of an arc riding to T above
     for (int q = 0; q < nsa_; ++q)
         if (touch(sa_[q]) && sa_[q].side * y[B.n_ + q] > TOL_SIGN * (wsc(c, y, sa_[q].chain) + fabs(y[B.n_ + q]))) release_ = q;
+    // death: an arc's whole multiplier eta(arc) = -side Delta is unique (Delta is the inner dual), whatever sigma does on
+    // dependent pieces; negative beyond the entry atom's tolerance, no multiplier exists with this arc (run drops it).
+    // Only arcs with both junctions free: one riding to T leaves before T first (release, the terminal atom).
+    // The most negative relative to its tolerance goes first.
+    death_ = -1;
+    for (int q = 0, wq = 0; q < nsa_; ++q) {
+        if (touch(sa_[q]) || sa_[q].fix1 || sa_[q].fix2) continue;   // riding to T: the terminal atom releases it instead
+        const double D = y[B.n_ + q], tl = fmax(TOL_SIGN * (wsc(c, y, sa_[q].chain) + fabs(D)), xtol(sa_[q].chain));
+        const double v = sa_[q].side * D / tl;
+        if (v > 1.0 && (death_ < 0 || v > wq)) { death_ = q; wq = (int)fmin(v, 1e9); }
+    }
     dall_ = dall;
     for (int a = 0; a < e.narcs; ++a) tchs_[a] = (dall >> a & 1u) ? tchs[a] : 0;
     *psign = ps;
@@ -1169,52 +1193,141 @@ double StateSolver::check(const double* y, int* wc, int* ws, double* ta, double*
     return worst;
 }
 
-// 0, L and the critical points of the cubic b in (0, L)
-static int crit3(const double* b, double L, double* pts) {
-    double d[3] = {b[1], 2 * b[2], 3 * b[3]}, cr[2];
-    int n = 0;
-    pts[n++] = 0.0;
-    pts[n++] = L;
-    const int nr = roots_le2(d, 3, cr);
-    for (int i = 0; i < nr; ++i) if (cr[i] > 0.0 && cr[i] < L) pts[n++] = cr[i];
-    return n;
+namespace {
+// Latest u in [0, us) below which the cubic h (local time) exceeds tz, scanning back from us (us: just below us already);
+// -1: h <= tz on [0, us). The events of the multiplier sweep: exact roots (proots), one sign test per monotone piece.
+double rise(const double* h, double us, double tz) {
+    if (!(us > 0.0)) return -1.0;
+    double b[4] = {h[0] - tz, h[1], h[2], h[3]}, rt[3];
+    const int nr = proots(b, 4, us, rt);
+    double hi = us;
+    for (int i = nr; i >= 0; --i) {
+        const double lo = i ? rt[i - 1] : 0.0;
+        if (pval(b, 4, 0.5 * (lo + hi)) > 0.0) return hi;
+        hi = lo;
+    }
+    return -1.0;
 }
 
-// Sign check over the whole multiplier set. dall: pinned pieces of ev_[0] whose active rows are
-// dependent, dbad: those where the computed multipliers fail; tch[a]: the rows at their bound outside S.
-// With eta the state multiplier (a measure), side * sigma(t) = eta([t, T]) along each arc: nonincreasing, atoms >= 0 at
-// the entry -side (Delta + sigma(t1+)) (a costate jump; zero at a regular junction), between pieces, at the exit
-// side * sigma(t2-) (or at T). On a dependent piece the pins lie in the span of the active thrust rows K, so their
-// multipliers are free; K's are then mu_K(t) - sum_j alpha_j sigma_j(t) >= 0 (mu_K: without pins, alpha_j: pin j in the
-// rows of K). The unknowns: one pin on the piece: sigma(t0+), sigma(t1-) (row k binds at the end where side alpha_k
-// says; a monotone sigma between the bands mu_k / alpha_k exists iff every lower band at tau is below every upper band
-// at t <= tau: exact maximum over that triangle); several pins: one constant each. Each bound uses the exact extremum of
-// a cubic. Arcs with a piece in dbad take part (every arc for a jump junction, jump_), and every arc pinned on a
-// dependent piece of theirs; their unique pieces keep check's density test and add fixed values. proj finds a point of
-// these linear inequalities or proves them empty (Goldfarb-Idnani is exact). true: valid multipliers exist.
-// shortcut: at most MAXM unknowns, K independent and spanning the pins; else false (the computed multipliers decide).
+// Smallest nonincreasing multiplier path through a dependent piece (lpsign). Coordinates f_i = side_i sigma_i (np <= 2),
+// bands be[r] . f <= M[r](u) + tol[r] on local time u in [0, L] (M: the thrust multipliers mu_K without pins, cubic).
+// In: f(L) >= f (the later pieces' smallest path, or the exit atom); out: f(0), the smallest start. Backward from L, each
+// phase is set by np lines (hold coordinate i at its value, or ride row r's boundary), so f is a cubic there; of the
+// phases valid just below the current time (rows kept, moving coordinates growing backward) the least growth is taken,
+// and it runs to the next exact event (a row reached, a moving coordinate turning). np = 1: the running envelope, exact.
+// np = 2: the coordinates that continue into the previous piece are kept smallest first (ent: arcs entering at u = 0,
+// which only need an upper bound there, take the rest). shortcut: when both continue, one of several smallest points is
+// picked (weighted by ws), so a valid path can be missed; then false.
+bool sweep(int nr, const double (*be)[2], const double (*M)[4], const double* tol, int np, const double* ws, double T,
+           double L, double* f, unsigned ent) {
+    const double gam = 64 * EPS;                         // rounding of a few products / sums
+    double us = L;
+    // pt: first the smallest point at L above f (a vertex of the lines), then the phases from it
+    for (int it = 0, pt = 1; it < 8 * (nr + np); it += !pt) {   // shortcut: event cap is policy (each event changes the phase)
+        double best[4] = {HUGE_VAL, HUGE_VAL, HUGE_VAL, HUGE_VAL}, F[2][4], BF[2][4];
+        uint32_t bl = 0;                                 // the chosen phase's lines (bit l)
+        const int nl = np + nr;                          // lines 0..np-1: hold coordinate; np..: row l - np
+        for (int l0 = 0; l0 < nl; ++l0)
+            for (int l1 = (np == 2 ? l0 + 1 : nl); l1 < (np == 2 ? nl : nl + 1); ++l1) {
+                const int ln[2] = {l0, l1};
+                double A[2][2], R[2][4];
+                for (int s = 0; s < np; ++s) {
+                    const int l = ln[s];
+                    for (int i = 0; i < np; ++i) A[s][i] = l < np ? (double)(l == i) : be[l - np][i];
+                    for (int p = 0; p < 4; ++p) R[s][p] = l < np ? (p ? 0.0 : f[l]) : M[l - np][p] + (p ? 0.0 : tol[l - np]);
+                }
+                const double det = np == 1 ? A[0][0] : A[0][0] * A[1][1] - A[0][1] * A[1][0];
+                const double da = np == 1 ? fabs(A[0][0]) : fabs(A[0][0] * A[1][1]) + fabs(A[0][1] * A[1][0]);
+                if (!(fabs(det) > gam * da)) continue;
+                for (int p = 0; p < 4; ++p) {
+                    if (np == 1) { F[0][p] = R[0][p] / det; continue; }
+                    F[0][p] = (R[0][p] * A[1][1] - R[1][p] * A[0][1]) / det;
+                    F[1][p] = (R[1][p] * A[0][0] - R[0][p] * A[1][0]) / det;
+                }
+                uint32_t lines = 1u << l0;
+                if (np == 2) lines |= 1u << l1;
+                double score[2] = {0.0, 0.0}, rate[2] = {0.0, 0.0};   // [0]: continuing coordinates, [1]: entering
+                bool ok = true;
+                for (int i = 0; i < np && ok; ++i) {
+                    const double v = pval(F[i], 4, us), d[4] = {F[i][1], 2 * F[i][2], 3 * F[i][3], 0.0};
+                    // first point: at or above the lower bound f; later: continuous (holds are exact, a row line starts
+                    // where the event found that row's boundary)
+                    if (pt) ok = v >= f[i] - gam * (fabs(f[i]) + ws[i]);
+                    else ok = fabs(v - f[i]) <= TOL_SIGN * ws[i];
+                    score[ent >> i & 1u] += (v - f[i]) / ws[i];
+                    rate[ent >> i & 1u] -= pval(d, 3, us) / ws[i];
+                    if (ok && !pt && !(lines >> i & 1u)) ok = rise(d, us, TOL_SIGN * ws[i] / T) < us;   // grows backward
+                }
+                for (int r = 0; r < nr && ok; ++r) {
+                    if (lines >> (np + r) & 1u) continue;
+                    double g[4], ga = 0.0;
+                    for (int p = 0; p < 4; ++p) {
+                        g[p] = -M[r][p] - (p ? 0.0 : tol[r]);
+                        for (int i = 0; i < np; ++i) g[p] += be[r][i] * F[i][p];
+                    }
+                    for (int i = 0; i < np; ++i) ga += fabs(be[r][i] * pval(F[i], 4, us));
+                    const double tz = gam * (ga + fabs(pval(M[r], 4, us)));   // g's rounding
+                    ok = pval(g, 4, us) <= tz && (pt || rise(g, us, tz) < us);
+                }
+                if (!ok) continue;
+                const double* k = pt ? score : rate;     // lexicographic: continuing first (to rounding), then entering
+                const double rk = gam * (fabs(k[0]) + fabs(best[0]));   // equal to rounding: a tie
+                if (k[0] < best[0] - rk || (k[0] <= best[0] + rk && k[1] < best[1])) {
+                    best[0] = k[0]; best[1] = k[1]; bl = lines;
+                    for (int i = 0; i < np; ++i) for (int p = 0; p < 4; ++p) BF[i][p] = F[i][p];
+                }
+            }
+        if (!bl) return false;                           // no valid phase: undecided
+        if (pt) { for (int i = 0; i < np; ++i) f[i] = pval(BF[i], 4, us); pt = 0; continue; }
+        double ue = 0.0;                                 // next event below us
+        for (int i = 0; i < np; ++i) {
+            if (bl >> i & 1u) continue;
+            const double d[4] = {BF[i][1], 2 * BF[i][2], 3 * BF[i][3], 0.0};
+            ue = fmax(ue, rise(d, us, TOL_SIGN * ws[i] / T));
+        }
+        for (int r = 0; r < nr; ++r) {
+            if (bl >> (np + r) & 1u) continue;
+            double g[4], ga = 0.0;
+            for (int p = 0; p < 4; ++p) {
+                g[p] = -M[r][p] - (p ? 0.0 : tol[r]);
+                for (int i = 0; i < np; ++i) g[p] += be[r][i] * BF[i][p];
+            }
+            for (int i = 0; i < np; ++i) ga += fabs(be[r][i] * pval(BF[i], 4, us));
+            ue = fmax(ue, rise(g, us, gam * (ga + fabs(pval(M[r], 4, us)))));
+        }
+        for (int i = 0; i < np; ++i) f[i] = pval(BF[i], 4, ue);
+        if (!(ue > 0.0)) return true;
+        us = ue;
+    }
+    return false;
+}
+}  // namespace
+
+// Sign check over the whole multiplier set. dall: pinned pieces of ev_[0] whose active rows are dependent, dbad: those
+// where the computed multipliers fail; tch[a]: the rows at their bound outside S. With eta the state multiplier (a
+// measure), f = side * sigma(t) = eta((t, T]) along each arc: nonincreasing, with atoms >= 0 at the entry -side (Delta +
+// sigma(t1+)) (zero at a regular junction), between pieces, and at the exit side * sigma(t2-) (or at T). On a dependent
+// piece the pins lie in the span of the active thrust rows K, so their multipliers are free; K's are then
+// mu_K(t) - sum_j alpha_j sigma_j(t) >= 0 (mu_K: without pins, alpha_j: pin j in the rows of K). Arcs with a piece in
+// dbad take part (every arc for a jump junction, jump_), and every arc pinned on a dependent piece of theirs. Backward
+// over the pieces the smallest valid f is carried: the exit (or terminal) atom starts it at 0, a unique piece fixes it
+// (its sigma; the atom at its end >= 0), a dependent piece runs sweep(), the entry atom bounds it from above.
+// true: valid multipliers exist. shortcut: more than 2 of these arcs pinned on one dependent piece: false.
 __attribute__((noinline)) bool StateSolver::lpsign(const double* c, const double* y, uint32_t dall, uint32_t dbad,
                                                    const uint16_t* tch) const {
     const Solver& B = base_;
     const Ev& e = ev_[0];
     const int m = B.m_, n = B.n_;
     const double T = B.p_->T;
-    constexpr int NC = 6 * MAXM;                     // the LP rows G c <= h (tolerance tl) in H_ (dead after junctions)
-    static_assert(NC * (MAXM + 2) <= NY * NY, "lpsign: H_ too small");
-    double (*const G)[MAXM] = reinterpret_cast<double (*)[MAXM]>(H_);
-    double* const h = H_ + NC * MAXM;
-    double* const tl = h + NC;
-    double g[MAXM], Wc[MAXM][4], Vv[MAXM][4], phi[2 * MAXM][4], sig[MAXM][4], bb[4];
+    double Wc[MAXM][4], Vv[MAXM][4], phi[2 * MAXM][4], sig[MAXM][4], bb[4];
     bool has[2 * MAXM];
-    int8_t vix[MAXARC_E][MAXM], vie[MAXARC_E][MAXM]; // unknowns sigma_j(t0+), sigma_j(t1-) of piece a (or -1)
-    int nc = 0, nv = 0;
-    // the lambdas are out of line (code size)
+    auto tmid = [&](int a) { return 0.5 * ((a ? e.tau[a - 1] : 0.0) + (a + 1 < e.narcs ? e.tau[a] : T)); };
     auto on = [&](int q, int a) __attribute__((noinline)) {   // arc q pinned on piece a
-        const double tm = 0.5 * ((a ? e.tau[a - 1] : 0.0) + (a + 1 < e.narcs ? e.tau[a] : T));
+        const double tm = tmid(a);
         return (e.S[a] >> (8 + sa_[q].chain) & 1u) && sa_[q].t1 <= tm && tm < sa_[q].t2;
     };
     unsigned arcs = jump_ ? (1u << nsa_) - 1 : 0u;   // jump junction: every arc (its atoms decide)
-    uint32_t P = 0;                                  // pieces with unknowns
+    uint32_t P = 0;                                  // dependent pieces of those arcs
     for (int a = 0; a < e.narcs; ++a)
         for (int q = 0; q < nsa_; ++q) if ((dbad >> a & 1u) && on(q, a)) arcs |= 1u << q;
     for (unsigned old = ~0u; old != arcs;) {         // closure: the arcs' dependent pieces, and the arcs pinned there
@@ -1224,127 +1337,85 @@ __attribute__((noinline)) bool StateSolver::lpsign(const double* c, const double
         for (int a = 0; a < e.narcs; ++a)
             for (int q = 0; q < nsa_; ++q) if ((P >> a & 1u) && on(q, a)) arcs |= 1u << q;
     }
-    for (int a = 0; a < e.narcs; ++a) {              // one pin: start and end; several: one constant each
-        const uint16_t pins = (uint16_t)(e.S[a] >> 8);
-        const bool one = !(pins & (pins - 1));
-        for (int j = 0; j < m; ++j) {
-            vix[a][j] = vie[a][j] = -1;
-            if (!(P >> a & 1u) || !(pins >> j & 1u)) continue;
-            if (nv + one >= MAXM) return false;
-            vix[a][j] = (int8_t)nv++;
-            vie[a][j] = one ? (int8_t)nv++ : vix[a][j];
-        }
-    }
-    auto sa_side = [&](int a, int j) __attribute__((noinline)) {   // side of the arc pinning chain j on piece a
-        const double tm = 0.5 * ((a ? e.tau[a - 1] : 0.0) + (a + 1 < e.narcs ? e.tau[a] : T));
-        for (int q = 0; q < nsa_; ++q) if (sa_[q].chain == j && sa_[q].t1 <= tm && tm < sa_[q].t2) return (int)sa_[q].side;
-        return 1;
-    };
-    auto row = [&](double k0, double tol) __attribute__((noinline)) {   // sum_i g_i c_i + k0 <= tol
-        bool any = false;
-        for (int i = 0; i < nv; ++i) any = any || g[i] != 0.0;
-        if (!any) return k0 <= tol;
-        if (nc == NC) return false;
-        for (int i = 0; i < nv; ++i) G[nc][i] = g[i];
-        h[nc] = -k0; tl[nc++] = tol;
-        return true;
-    };
-    for (int a = 0; a < e.narcs; ++a) {              // mu >= 0 on the pieces with unknowns
-        if (!(P >> a & 1u)) continue;
-        double t0, t1, ar[MAXM][MAXM], z[MAXM], r[MAXM], al[MAXM][MAXM], d[3], cr[2];
-        int W[MAXM], key[MAXM], nk = 0;
+    double f[MAXSA], ws[MAXSA];
+    bool live[MAXSA] = {};
+    for (int q = 0; q < nsa_; ++q) ws[q] = wsc(c, y, sa_[q].chain);   // sigma_j's scale (w units)
+    for (int a = e.narcs - 1; a >= 0; --a) {
+        double t0, t1;
         base_.span(e.tau, e.narcs, a, &t0, &t1);
         const double L = t1 - t0;
-        const uint16_t K = (uint16_t)((e.S[a] | tch[a]) & 0xFFu);
-        wpoly(c, y, sa_, nsa_, 0.5 * (t0 + t1), Wc);
-        if (!kkt(K, Wc, nullptr, Vv, phi, has, sig)) return false;
-        for (int k = 0; k < 2 * m; ++k)
-            if (K >> k & 1u) { for (int i = 0; i < m; ++i) ar[nk][i] = B.rows_[k][i]; W[nk] = nk; key[nk++] = k; }
-        for (int j = 0; j < m; ++j) {
-            if (vix[a][j] < 0) continue;
-            double pr[MAXM];
-            for (int i = 0; i < m; ++i) pr[i] = B.Lci_[i][j];
-            if (!split(m, ar, W, nk, pr, z, r) || dot(m, z, z) > DEP * DEP * dot(m, pr, pr)) return false;
-            for (int i = 0; i < nk; ++i)                 // a row without the pin (rounding): its own mu >= 0
-                al[j][i] = fabs(r[i]) * sqrt(B.rownorm2_[key[i]]) > DEP * sqrt(dot(m, pr, pr)) ? r[i] : 0.0;
-        }
-        double band[MAXM][4];                            // one pin: mu_k / (side alpha_k), a bound on side * sigma
-        for (int i = 0; i < nk; ++i) {
-            const int k = key[i];
-            shift(phi[k], 4, t0, bb);                    // phi = -mu_K |row|^2: its maximum
-            for (int j = 0; j < m; ++j)
-                if (vix[a][j] >= 0 && vix[a][j] != vie[a][j] && al[j][i] != 0.0)
-                    for (int p = 0; p < 4; ++p) band[i][p] = -bb[p] / (B.rownorm2_[k] * sa_side(a, j) * al[j][i]);
-            double mx = fmax(bb[0], pval(bb, 4, L));
-            for (int p = 1; p < 4; ++p) d[p - 1] = p * bb[p];
-            const int nr = roots_le2(d, 3, cr);
-            for (int p = 0; p < nr; ++p) if (cr[p] > 0.0 && cr[p] < L) mx = fmax(mx, pval(bb, 4, cr[p]));
-            for (int l = 0; l < nv; ++l) g[l] = 0.0;
-            // alpha_j sigma_j <= mu_k: one pin (side * sigma monotone) binds at its end if side * alpha_j > 0, else its start
-            for (int j = 0; j < m; ++j)
-                if (vix[a][j] >= 0) g[sa_side(a, j) * al[j][i] > 0 ? vie[a][j] : vix[a][j]] = al[j][i];
-            if (!row(mx / B.rownorm2_[k], BOXTOL * Ru_ / B.rownorm2_[k])) return false;
-        }
-        for (int j = 0; j < m; ++j) {                // one pin: side * (sigma(t1-) - sigma(t0+)) <= 0
-            if (vix[a][j] < 0 || vix[a][j] == vie[a][j]) continue;
-            for (int l = 0; l < nv; ++l) g[l] = 0.0;
-            g[vie[a][j]] = sa_side(a, j); g[vix[a][j]] = -sa_side(a, j);
-            if (!row(0.0, TOL_SIGN * wsc(c, y, j))) return false;
-            // and a nonincreasing f = side * sigma between the lower bands (side alpha_k < 0) and the upper ones exists:
-            // lower_k(tau) <= upper_l(t) for all t <= tau. Exact maximum over the triangle (separable: corners,
-            // critical points of each, and the diagonal)
-            for (int k = 0; k < nk; ++k)
-                for (int l = 0; l < nk; ++l) {
-                    const double sk = sa_side(a, j) * al[j][k], sl = sa_side(a, j) * al[j][l];
-                    if (!(sk < 0.0 && sl > 0.0)) continue;
-                    double pk[4], pl[4], df[4], pd[4], wv = -HUGE_VAL;
-                    const int nk1 = crit3(band[k], L, pk), nl1 = crit3(band[l], L, pl);
-                    for (int u = 0; u < nk1; ++u)
-                        for (int v = 0; v < nl1; ++v)
-                            if (pl[v] <= pk[u]) wv = fmax(wv, pval(band[k], 4, pk[u]) - pval(band[l], 4, pl[v]));
-                    for (int p = 0; p < 4; ++p) df[p] = band[k][p] - band[l][p];
-                    const int nd = crit3(df, L, pd);
-                    for (int u = 0; u < nd; ++u) wv = fmax(wv, pval(df, 4, pd[u]));
-                    if (wv > BOXTOL * Ru_ * (1.0 / (B.rownorm2_[key[k]] * -sk) + 1.0 / (B.rownorm2_[key[l]] * sl))) return false;
-                }
-        }
-    }
-    for (int q = 0; q < nsa_; ++q) {                 // along each arc: monotone, atoms >= 0
-        if (!(arcs >> q & 1u)) continue;
-        const StateArc& s = sa_[q];
-        const int j = s.chain;
-        const double D = s.fix1 ? 0.0 : y[n + q], ws = wsc(c, y, j);   // sigma_j's scale (w units) replaces an absolute 1
-        double pk = 0.0;                                 // previous piece's end: pk (+ unknown pv)
-        int pv = -1;
-        bool first = true;
-        for (int a = 0; a < e.narcs; ++a) {
-            double t0, t1;
-            base_.span(e.tau, e.narcs, a, &t0, &t1);
-            const double L = t1 - t0;
-            if (!(L > 0) || !on(q, a)) continue;
-            const int v = vix[a][j];
-            double ks = 0.0, ke = 0.0;                   // this piece's start / end: ks / ke (+ unknowns v / vie)
-            if (v < 0) {                                 // unique piece: its sigma (whole w)
-                wpoly(c, y, sa_, nsa_, 0.5 * (t0 + t1), Wc);
-                if (!kkt(e.S[a], Wc, nullptr, Vv, phi, has, sig)) return false;
-                shift(sig[j], 4, t0, bb);
-                ks = bb[0]; ke = pval(bb, 4, L);
+        if (!(L > 0)) continue;
+        int A[2], np = 0;
+        for (int q = 0; q < nsa_; ++q) {
+            if (!(arcs >> q & 1u) || !on(q, a)) continue;
+            const StateArc& s = sa_[q];
+            const int j = s.chain;
+            const double D = s.fix1 ? 0.0 : y[n + q];
+            if (!live[q]) {                              // exit (or terminal) atom side * sigma(t2-) >= 0
+                live[q] = true;
+                f[q] = -fmax(TOL_SIGN * (ws[q] + fabs(D)), s.fix2 ? 0.0 : xtol(j));
             }
-            for (int l = 0; l < nv; ++l) g[l] = 0.0;
-            if (v >= 0) g[v] = s.side;
-            double k0 = s.side * ks;
-            if (!first) { if (pv >= 0) g[pv] -= s.side; k0 -= s.side * pk; }
-            else k0 += s.side * D;                       // entry atom -side (Delta + sigma(t1+)) >= 0
-            if (!(first && s.fix1) && !row(k0, TOL_SIGN * (ws + fabs(D) + fabs(ks) + fabs(pk)))) return false;
-            first = false; pv = vie[a][j]; pk = ke;
+            if (P >> a & 1u) {
+                if (np == 2) return false;
+                A[np++] = q;
+                continue;
+            }
+            wpoly(c, y, sa_, nsa_, tmid(a), Wc);          // unique piece: its sigma (whole w)
+            if (!kkt(e.S[a], Wc, nullptr, Vv, phi, has, sig)) return false;
+            shift(sig[j], 4, t0, bb);
+            const double ks = s.side * bb[0], ke = s.side * pval(bb, 4, L);
+            if (ke < f[q] - TOL_SIGN * (ws[q] + fabs(D) + fabs(ke) + fabs(f[q]))) return false;   // atom at its end
+            f[q] = ks;
         }
-        for (int l = 0; l < nv; ++l) g[l] = 0.0;      // exit / terminal atom side * sigma(t2-) >= 0
-        if (pv >= 0) g[pv] = -s.side;
-        if (!row(-s.side * pk, TOL_SIGN * (ws + fabs(D) + fabs(pk)))) return false;
+        if (np) {                                        // dependent piece: the bands of K = S | touching rows
+            double ar[MAXM][MAXM], z[MAXM], r[MAXM], be[MAXM + 2][2] = {}, M[MAXM + 2][4], tl[MAXM + 2], fv[2], wv[2];
+            int W[MAXM], key[MAXM], nk = 0;
+            const uint16_t K = (uint16_t)((e.S[a] | tch[a]) & 0xFFu);
+            wpoly(c, y, sa_, nsa_, tmid(a), Wc);
+            if (!kkt(K, Wc, nullptr, Vv, phi, has, sig)) return false;
+            for (int k = 0; k < 2 * m; ++k)
+                if (K >> k & 1u) { for (int i = 0; i < m; ++i) ar[nk][i] = B.rows_[k][i]; W[nk] = nk; key[nk++] = k; }
+            for (int i = 0; i < np; ++i) {
+                const StateArc& s = sa_[A[i]];
+                double pr[MAXM];
+                for (int l = 0; l < m; ++l) pr[l] = B.Lci_[l][s.chain];
+                if (!split(m, ar, W, nk, pr, z, r) || dot(m, z, z) > DEP * DEP * dot(m, pr, pr)) return false;
+                for (int k = 0; k < nk; ++k)             // a row without the pin (rounding): its own mu >= 0
+                    if (fabs(r[k]) * sqrt(B.rownorm2_[key[k]]) > DEP * sqrt(dot(m, pr, pr))) be[k][i] = s.side * r[k];
+                fv[i] = f[A[i]];
+                wv[i] = ws[A[i]];
+            }
+            for (int k = 0; k < nk; ++k) {               // phi = -mu_K |row|^2
+                shift(phi[key[k]], 4, t0, bb);
+                for (int p = 0; p < 4; ++p) M[k][p] = -bb[p] / B.rownorm2_[key[k]];
+                tl[k] = BOXTOL * Ru_ / B.rownorm2_[key[k]];
+            }
+            // arcs entering at t0: their entry atom f(t0+) <= -side Delta bounds f on the whole piece (f is nonincreasing),
+            // one more band row; they take the slack (ent), the continuing coordinates are kept smallest
+            unsigned ent = 0;
+            int nb = nk;
+            for (int i = 0; i < np; ++i) {
+                const StateArc& s = sa_[A[i]];
+                if (s.fix1 || s.t1 < t0 - TEPS * T) continue;
+                ent |= 1u << i;
+                const double D = y[n + A[i]];
+                be[nb][i] = 1.0;
+                M[nb][0] = -s.side * D; M[nb][1] = M[nb][2] = M[nb][3] = 0.0;
+                tl[nb++] = fmax(TOL_SIGN * (ws[A[i]] + 2 * fabs(D)), xtol(s.chain));
+            }
+            if (!sweep(nb, be, M, tl, np, wv, T, L, fv, ent)) return false;
+            for (int i = 0; i < np; ++i) f[A[i]] = fv[i];
+        }
+        for (int q = 0; q < nsa_; ++q) {                 // entry at t0: atom -side (Delta + sigma(t1+)) >= 0
+            if (!(arcs >> q & 1u) || !live[q] || t0 > sa_[q].t1 + TEPS * T) continue;
+            live[q] = false;
+            const StateArc& s = sa_[q];
+            const double D = s.fix1 ? 0.0 : y[n + q];
+            // a free entry, as an exit: the atom is v's junction defect through R, known to xtol
+            if (!s.fix1 && f[q] + s.side * D > fmax(TOL_SIGN * (ws[q] + fabs(D) + fabs(f[q])), xtol(s.chain))) return false;
+        }
     }
-    double x[MAXM], u[MAXM], z0[MAXM] = {0.0, 0.0, 0.0, 0.0};
-    int W[MAXM], nw;
-    return nc == 0 || proj(nv, G, h, 0, nc, tl, z0, x, W, u, &nw);   // no row with an unknown: the fixed rows passed
+    return true;
 }
 
 const char* StateSolver::sequence(const uint16_t* S, int narcs, const StateArc* sa, int nsa, const double* tau,
@@ -1437,7 +1508,7 @@ bool StateSolver::run(StateResult& r) {
     bool conv = false;
     char seq[160], det[64];
     unsigned gone = 0;                                       // chains whose boundary arc collapsed
-    int cuts = 0;
+    int cuts = 0, exits = 0;
     seq[0] = 0;
     if (!inner(y, cap)) why = why_;
     for (int pass = 0; !why && pass < 3 * MAXSA + 3; ++pass) {
@@ -1476,6 +1547,12 @@ bool StateSolver::run(StateResult& r) {
             for (int i = 0; i < n + nsa_; ++i) Fn = fmax(Fn, fabs(ev_[0].F[i]));
             if (!(viol <= TOL_X && ps <= TOL_SIGN && pp <= BOXTOL && release_ < 0 && Fn <= ROWTOL * ev_[0].scale)) break;
             why = nullptr;
+        }
+        if (death_ >= 0) {                                   // death: the arc goes; a violation re-inserts it
+            unsigned keep = gone;
+            drop(death_, y, &keep);
+            if (!inner(y, cap)) why = why_;
+            continue;
         }
         if (release_ >= 0 && touch(sa_[release_])) {         // touch with the wrong sign: the bound is not active
             drop(release_, y, &gone);
@@ -1564,6 +1641,31 @@ bool StateSolver::run(StateResult& r) {
             why = why_;
             break;
         }
+        // exit atoms side * sigma(t2-) >= 0 (target only; on a dependent piece: some valid multiplier set, lpsign). A
+        // negative one: the arc is held past its exit, at a second root of the junction equations. The exit is where
+        // eta((t, T]) = side * sigma reaches 0 (relt_): the junction Newton restarts there.
+        double cx[MAXN];
+        cvec(y, cx);
+        // the target's certificate: valid multipliers over every arc (check() sees neither the entry atoms nor the jumps
+        // of a unique sigma between pieces); lpsign with jump_ takes every arc
+        bool cert = true;
+        if (hs_ >= 1.0 && nsa_) { jump_ = true; cert = lpsign(cx, y, dall_, 0, tchs_); jump_ = false; }
+        if (hs_ >= 1.0 && (xbad_ || (xdep_ && !lpsign(cx, y, dall_, xdp_, tchs_)))) {
+            const double te = xq_ >= 0 ? relt_[xq_] : -1.0;
+            // shortcut: no crossing of side * sigma inside the arc (or 2 MAXSA moves spent, policy): rejected
+            if (te > sa_[xq_].t1 + TEPS * T && te < sa_[xq_].t2 - TEPS * T && exits++ < 2 * MAXSA) {
+                sa_[xq_].t2 = te;
+                if (!inner(y, cap)) {
+                    strncpy(det, why_, sizeof det - 1); det[sizeof det - 1] = 0;
+                    snprintf(why_, sizeof why_, "arc order rejected: exit moved to the multiplier's zero (%s)", det);
+                    why = why_;
+                }
+                continue;
+            }
+            why = "multiplier atom at an arc exit has the wrong sign";
+            break;
+        }
+        if (!cert) { why = "no valid state multiplier (atom or band sign)"; break; }
         conv = true;
         break;
     }
@@ -1636,10 +1738,7 @@ bool StateSolver::solve_warm(StateResult& r, int max_its, double dt) {
         r.y[n + k++] = d;
     }
     r.nsa = k;
-    if (run(r) || its_ >= cap_) {
-        if (r.converged && r.nsa && !exits_ok(r)) { r.converged = false; r.failure = "multiplier atom at an arc exit has the wrong sign"; }
-        return r.converged;
-    }
+    if (run(r) || its_ >= cap_) return r.converged;
     // the previous structure failed: continuation from the arc-free problem, inside the same budget
     r.nsa = nsa_ = 0;
     if (!inner(r.y, MAX_NEWTON)) {
@@ -1648,8 +1747,7 @@ bool StateSolver::solve_warm(StateResult& r, int max_its, double dt) {
         r.failure = its_ >= cap_ ? "iteration cap (total)" : why_;
         return false;
     }
-    if (homotopy(r) && r.nsa && !exits_ok(r)) { r.converged = false; r.failure = "multiplier atom at an arc exit has the wrong sign"; }
-    return r.converged;
+    return homotopy(r);
 }
 
 // Excess of the tier-1 plan (dual y, no arcs) over each target bound: lo_ / hi_ become the bounds at s = 0
@@ -1757,25 +1855,6 @@ __attribute__((noinline)) bool StateSolver::homotopy(StateResult& r) {
     return r.converged;
 }
 
-// The accepted plan's exit atoms side * sigma_j(t2-) >= 0 (not a steering test: plans on the way pass through negative
-// ones). On a unique piece sigma is the multiplier; on a dependent one (pins in the span of the active thrust rows) it
-// is one of many, so lpsign over every arc decides whether a valid multiplier set (entry, interior and exit atoms) exists.
-bool StateSolver::exits_ok(StateResult& r) {
-    nsa_ = r.nsa;
-    for (int q = 0; q < nsa_; ++q) sa_[q] = r.sa[q];
-    if (!evaluate(r.y, ev_[0], false)) return false;
-    int wc, ws, sq;
-    double ta, tb, tw, ps, pp, st, c[MAXN];
-    check(r.y, &wc, &ws, &ta, &tb, &tw, &ps, &pp, &sq, &st);
-    if (xbad_) return false;
-    if (!xdep_) return true;
-    cvec(r.y, c);
-    jump_ = true;                                    // every arc
-    const bool ok = lpsign(c, r.y, dall_, 0, tchs_);
-    jump_ = false;
-    return ok;
-}
-
 // Cold solve: tier 1, then the bound continuation. The first step is s = 0 -> 1, i.e. the direct solve.
 bool StateSolver::solve(StateResult& r) {
     FLATMPC_PROF_SCOPE(S_SOLVE);
@@ -1787,8 +1866,7 @@ bool StateSolver::solve(StateResult& r) {
     r.converged = false;
     r.cost = HUGE_VAL;
     if (!cold(r)) return false;
-    if (homotopy(r) && r.nsa && !exits_ok(r)) { r.converged = false; r.failure = "multiplier atom at an arc exit has the wrong sign"; }
-    return r.converged;
+    return homotopy(r);
 }
 
 void StateSolver::eval_u(const StateResult& r, double t, double u[MAXM]) const {
