@@ -70,7 +70,9 @@ bool Solver::setup_(const Problem& p) {
     for (int i = 0; i < MAXN * MAXN; ++i) Cf_[i] = 0.0;
     if (qf_ && !psd_factor(p.Qf, n_, Cf_)) { sfail_ = FLATMPC_STR("Qf not PSD"); return false; }
     if ((sfail_ = build_rows(p, Mrow, ma, rows_, rhs_, finite_, rownorm2_, &R_, (real)0.0))) return false;
-    if (!(R_ > 0.0)) R_ = 1.0;   // shortcut: no nonzero finite bound falls back to 1 (input units), as tier 2's Ru_
+    // no finite bound: no box rows, R_ is never used (1 is a placeholder). shortcut: finite bounds all exactly 0 (e.g.
+    // only u >= 0) also get 1, in input units; upgrade: the plan's input scale max |v|
+    if (!(R_ > 0.0)) R_ = 1.0;
     // candidate active sets, sorted by size
     nsets_ = 0;
     int total = 1;
