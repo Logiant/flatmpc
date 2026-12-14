@@ -1196,14 +1196,15 @@ double StateSolver::check(const double* y, int* wc, int* ws, double* ta, double*
 namespace {
 // Latest u in [0, us) below which the cubic h (local time) exceeds tz, scanning back from us (us: just below us already);
 // -1: h <= tz on [0, us). The events of the multiplier sweep: exact roots (proots), one sign test per monotone piece.
-double rise(const double* h, double us, double tz) {
+double rise(const double* h, double us, double tz, int len = 4) {
     if (!(us > 0.0)) return -1.0;
-    double b[4] = {h[0] - tz, h[1], h[2], h[3]}, rt[3];
-    const int nr = proots(b, 4, us, rt);
+    double b[8], rt[7];
+    for (int p = 0; p < len; ++p) b[p] = h[p] - (p ? 0.0 : tz);
+    const int nr = proots(b, len, us, rt);
     double hi = us;
     for (int i = nr; i >= 0; --i) {
         const double lo = i ? rt[i - 1] : 0.0;
-        if (pval(b, 4, 0.5 * (lo + hi)) > 0.0) return hi;
+        if (pval(b, len, 0.5 * (lo + hi)) > 0.0) return hi;
         hi = lo;
     }
     return -1.0;
@@ -1302,6 +1303,38 @@ bool sweep(int nr, const double (*be)[2], const double (*M)[4], const double* to
     return false;
 }
 }  // namespace
+
+// Arc q's touchdown: the earliest time from which its state stays on the bound (to TOL_X, the state acceptance) up to
+// its entry t1, over ev_[0]'s pieces before t1 (held there by the thrust box alone, the pin not yet imposed). Per piece
+// top(t0 + u) - b = -side (acc + F(L) - F(u)) with F = int v_j and acc the integral over the later pieces up to t1; the
+// last departure beyond TOL_X is an exact root (rise). No departure before 0 or another arc on the chain: t1 itself.
+double StateSolver::touchdown(const double* c, const double* y, int q) const {
+    const Solver& B = base_;
+    const Ev& e = ev_[0];
+    const StateArc& s = sa_[q];
+    const int j = s.chain;
+    const double T = B.p_->T, tol = TOL_X * fmax(fabs(s.b), xsc(B.off_[j] + B.p_->orders[j] - 1));
+    double lim = 0.0, ta = s.t1, acc = 0.0;
+    for (int o = 0; o < nsa_; ++o) if (o != q && sa_[o].chain == j && sa_[o].t2 <= s.t1) lim = fmax(lim, sa_[o].t2);
+    for (int a = e.narcs - 1; a >= 0; --a) {
+        double t0, t1, V[MAXM][4], av[4], h[5];
+        base_.span(e.tau, e.narcs, a, &t0, &t1);
+        if (t0 >= s.t1 - TEPS * T) continue;           // on or after the entry
+        const double L = t1 - t0;
+        if (!(L > 0)) continue;
+        vpoly(e.S, e.tau, e.narcs, a, c, y, sa_, nsa_, V);
+        shift(V[j], 4, t0, av);
+        double FL = 0.0;
+        for (int p = 0; p < 4; ++p) { FL += av[p] * ipow(L, p + 1) / (p + 1); h[p + 1] = -s.side * av[p] / (p + 1); }
+        h[0] = s.side * (acc + FL) - tol;
+        const double u = rise(h, L, 0.0, 5);
+        if (u >= 0.0) return fmax(t0 + u, lim);          // leaves the bound inside this piece
+        acc += FL;
+        ta = t0;
+        if (ta <= lim) return lim;
+    }
+    return ta;
+}
 
 // Sign check over the whole multiplier set. dall: pinned pieces of ev_[0] whose active rows are dependent, dbad: those
 // where the computed multipliers fail; tch[a]: the rows at their bound outside S. With eta the state multiplier (a
@@ -1664,6 +1697,25 @@ bool StateSolver::run(StateResult& r) {
             }
             why = "multiplier atom at an arc exit has the wrong sign";
             break;
+        }
+        // entry: an arc whose state already sits on its bound before t1 (held by the thrust box alone) starts where it
+        // touched down; the junctions cannot place it (v_j = 0 there anyway), the multiplier signs (the certificate) do
+        if (!cert && hs_ >= 1.0 && exits < 2 * MAXSA) {   // shortcut: 2 MAXSA moves per run is policy
+            bool moved = false;
+            for (int q = 0; q < nsa_; ++q) {
+                if (sa_[q].fix1 || touch(sa_[q])) continue;
+                const double ta = touchdown(cx, y, q);
+                if (ta > TEPS * T && ta < sa_[q].t1 - TEPS * T) { sa_[q].t1 = ta; moved = true; }
+            }
+            if (moved) {
+                ++exits;
+                if (!inner(y, cap)) {
+                    strncpy(det, why_, sizeof det - 1); det[sizeof det - 1] = 0;
+                    snprintf(why_, sizeof why_, "arc order rejected: entry moved to the touchdown (%s)", det);
+                    why = why_;
+                }
+                continue;
+            }
         }
         if (!cert) { why = "no valid state multiplier (atom or band sign)"; break; }
         conv = true;

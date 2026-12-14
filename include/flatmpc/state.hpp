@@ -155,6 +155,7 @@ private:
     void drop(int q, double* y, unsigned* gone);
     bool junctions(double* y, int max_its, int* outer);
     double scan(const double* c, const double* y, int j, int side, double tw, double* twout, double* ta, double* tb) const;
+    double touchdown(const double* c, const double* y, int q) const;   // where arc q's state reached its bound
     void peaks(const double* c, const double* y, double* pk, double* tk, bool hi) const;
     double check(const double* y, int* wc, int* ws, double* ta, double* tb, double* tw, double* psign, double* ppmp,
                  int* sq, double* st) const;
