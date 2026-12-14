@@ -434,7 +434,7 @@ bool StateSolver::walk(const double* c, const double* y, Ev& e) const {
                     s1, HUGE_VAL, imm,
                     [&](uint16_t cand) { return valid_set(cand, B.m_, B.finite_) && kkt(cand, Wc, nullptr, Vv, phi, has, sig); },
                     [&](uint16_t, uint16_t zv, uint16_t* out) { return pset(Wc, pin, t, tb - t, zv, out); },
-                    &zev, S, e.S, e.tau, t, ns, MAXARC_E, nullptr, stall))
+                    &zev, S, e.S, e.tau, t, ns, MAXARC_E, nullptr, stall, true))
                 return false;
         }
     }
