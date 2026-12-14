@@ -624,34 +624,34 @@ bool StateSolver::inner(double* y, int max_its) {
         double d[NY], yn[NY], hmax = 0.0;
         hfin();
         for (int i = 0; i < NY * NY; ++i) hmax = fmax(hmax, fabs(H_[i]));
-        bool solved = false;
-        double rho = 0.0;
         double* const Hs = Z_;                           // upper triangle of H_ (symmetric): H_ is factored in place
         for (int i = 0, q = 0; i < ny; ++i) for (int k = i; k < ny; ++k) Hs[q++] = H_[i * NY + k];
-        // shortcut: x10 per try and 20 tries are policy (as tier 1), revisit if a singular H ever needs more
-        for (int att = 0; att < 20 && !solved; ++att) {
-            if (att) for (int i = 0, q = 0; i < ny; ++i) for (int k = i; k < ny; ++k, ++q) H_[i * NY + k] = H_[k * NY + i] = Hs[q];
-            for (int i = 0; i < ny; ++i) { H_[i * NY + i] += rho; d[i] = -E.F[i]; }
-            solved = lu_solve(H_, ny, NY, d, 1, 1);
-            rho = (rho == 0.0) ? ny * EPS * hmax : 10.0 * rho;   // first shift at the LU's backward error n EPS |H|
-        }
-        if (!solved) { strcpy(why_, "singular Newton matrix"); return false; }
+        int att = 0;
+        newton_dir(ny, hmax, E.F, d, [&](double sh, double* x) {
+            if (att++) for (int i = 0, q = 0; i < ny; ++i) for (int k = i; k < ny; ++k, ++q) H_[i * NY + k] = H_[k * NY + i] = Hs[q];
+            for (int i = 0; i < ny; ++i) H_[i * NY + i] += sh;
+            return lu_solve(H_, ny, NY, x, 1, 1);
+        });
         double slope = 0.0, F2 = 0.0;
         for (int i = 0; i < ny; ++i) { slope -= E.F[i] * d[i]; F2 += E.F[i] * E.F[i]; }
         const int nxt = 1 - cur;
-        bool acc = false;
-        // shortcut: alpha >= 1e-3 is fail-fast policy, not a noise floor: halving to D's rounding (al slope <= 2 Dn) kept the
-        // converged set but took 3.6x the Newton steps on c13 (T0.999 464 -> 1658: from bad junction-predictor starts that
-        // the floor fails fast, halving the junction step); revisit with the junction step control
-        for (double al = 1.0; al >= 1e-3; al *= 0.5) {
-            for (int i = 0; i < ny; ++i) yn[i] = y[i] + al * d[i];
-            if (!evaluate(yn, ev_[nxt], true)) continue;
+        int nb = 0;
+        // line search (ray_search, shared with tier 1): Dn integrate's count, phi''s accuracy the stop's ROWTOL on F.
+        // shortcut: fail fast once the ray's maximum lies below 1e-3 (policy, not a noise floor): the junction Newton's
+        // bad trial points (predictor starts) are left to its own step halving; without it 5 of the 31 t2_lp cases ran
+        // > 120 s. Revisit with the junction step control (event continuation).
+        const double al = ray_search(slope, E.D, E.Dn, F2, [&](double a, double* D, double* g, double* gt, double* f2) {
+            bool moved = false;
+            for (int i = 0; i < ny; ++i) { yn[i] = y[i] + a * d[i]; moved |= yn[i] != y[i]; }
+            if (!moved || !(a > 0)) return -1;
+            if (!evaluate(yn, ev_[nxt], true)) return 0;
             const Ev& N = ev_[nxt];
-            if (N.D >= E.D + 1e-4 * al * slope) { acc = true; break; }   // shortcut: Armijo 1e-4 is policy (as tier 1)
-            double nF2 = 0.0;
-            for (int i = 0; i < ny; ++i) nF2 += N.F[i] * N.F[i];
-            if (al * slope <= 2 * E.Dn && nF2 < F2) { acc = true; break; }   // D cannot tell: judged by |F|
-        }
+            double gg = 0.0, gs = 0.0, nF2 = 0.0;
+            for (int i = 0; i < ny; ++i) { gg -= N.F[i] * d[i]; gs += fabs(d[i]); nF2 += N.F[i] * N.F[i]; }
+            *D = N.D; *g = gg; *gt = gs * (ROWTOL * N.scale); *f2 = nF2;
+            return 1;
+        }, &nb, 1e-3);
+        const bool acc = al > 0;
         if (!acc) { strcpy(why_, "line search failed"); if (cur) ev_[0] = ev_[1]; return false; }
         for (int i = 0; i < ny; ++i) y[i] = yn[i];
         cur = nxt;
