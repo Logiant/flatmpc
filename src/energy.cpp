@@ -69,7 +69,8 @@ bool Solver::setup_(const Problem& p) {
     // Qf = Cf^T Cf (scale-free semidefinite factor, psd_factor)
     for (int i = 0; i < MAXN * MAXN; ++i) Cf_[i] = 0.0;
     if (qf_ && !psd_factor(p.Qf, n_, Cf_)) { sfail_ = FLATMPC_STR("Qf not PSD"); return false; }
-    if ((sfail_ = build_rows(p, Mrow, ma, rows_, rhs_, finite_, rownorm2_, &R_))) return false;
+    if ((sfail_ = build_rows(p, Mrow, ma, rows_, rhs_, finite_, rownorm2_, &R_, (real)0.0))) return false;
+    if (!(R_ > 0.0)) R_ = 1.0;   // shortcut: no nonzero finite bound falls back to 1 (input units), as tier 2's Ru_
     // candidate active sets, sorted by size
     nsets_ = 0;
     int total = 1;
@@ -514,7 +515,7 @@ bool Solver::walk(const real* c, Eval& e) {
                     ++e.ndeg;
                     return lex_set(c, t, zv, valid_set(guess, m_, finite_) ? guess : 0xFFFFu, out, phi, has);
                 },
-                &zev, S, e.S, e.tau, t, ns, MAXARC_E, &capfail_, stall))
+                &zev, S, e.S, e.tau, t, ns, MAXARC_E, &capfail_, stall, true))
             return false;
     }
     e.narcs = ns;
@@ -622,7 +623,7 @@ bool Solver::evaluate(const real* c, const real* mu, Eval& e) {
     if (!walk(c, e)) return false;
     real h[MAXN];
     assemble(e.S, e.tau, e.narcs, G_, h);
-    real sc = 1.0, si[MAXN];
+    real sc = 0.0, si[MAXN];                         // F's scale: its terms (0 only if F = 0 exactly)
     for (int i = 0; i < n_; ++i) {
         real gc = 0.0, s = 0.0;
         for (int j = 0; j < n_; ++j) { gc += G_[i * MAXN + j] * c[j]; s += fabs(G_[i * MAXN + j] * c[j]); }
@@ -642,7 +643,7 @@ bool Solver::evaluate(const real* c, const real* mu, Eval& e) {
             Fn = fmax(Fn, fabs(f));
             if (a > 0.0) rel = fmax(rel, fabs(f) / a);
         }
-        sc = rel > 0.0 ? Fn / rel : 1.0;
+        sc = rel > 0.0 ? Fn / rel : 0.0;             // rel = 0: F = 0
     }
     e.scale = sc;
     e.D = dual(e.S, e.tau, e.narcs, c, mu, &e.Dabs);
@@ -723,7 +724,7 @@ void Solver::shift_warm(Result& R, real dt) {
 bool Solver::solve_newton(Result& R, int warm_its) {
     FLATMPC_PROF_SCOPE(E_NEWTON);
     R.iterations = 0;                             // warm: first the previous pattern
-    if (warm_its >= 0 && try_reduced(R, warm_its < 4 ? warm_its : 4)) return true;
+    if (warm_its >= 0 && try_reduced(R, warm_its)) return true;   // stops on its own when it no longer converges
     R.newton_iterations = R.outer_iterations = 0;
     R.residual = HUGE_VAL;
     R.pmp_violation = HUGE_VAL;
@@ -732,7 +733,7 @@ bool Solver::solve_newton(Result& R, int warm_its) {
     R.failure = FLATMPC_STR("unconstrained start failed");
     real* const c = R.c;                          // the iterate lives in R
     real* const mu = R.mu;
-    const int max_its = warm_its < 0 ? MAX_NEWTON : warm_its;
+    const int max_its = warm_its < 0 ? MAX_NEWTON : warm_its - R.iterations;   // the warm budget less the reduced steps
     if (!(warm_its >= 0 && qf_))
         for (int i = 0; i < n_; ++i) mu[i] = 0.0;
     if (qf_) {                                      // c = Lm Cf^T mu
@@ -818,17 +819,17 @@ bool Solver::solve_newton(Result& R, int warm_its) {
         }
         real hmax = 0.0;
         for (int i = 0; i < n_ * MAXN; ++i) hmax = fmax(hmax, fabs(H[i]));
-        real rho = 0.0;
+        // H = -Hess D is PSD. Singular to rounding: one shift by the LU's backward error n EPS |H| (to the LU, H and H plus
+        // that are the same matrix). Still singular (H = 0 to rounding, D linear along what is left): steepest ascent
+        // dnu = -F, its length set by the line search below
         bool solved = false;
-        // shortcut: x10 per try and 20 tries are policy (20 tries reach a shift >> hmax: a scaled gradient step), revisit if a singular H ever needs more
-        for (int attempt = 0; attempt < 20 && !solved; ++attempt) {
+        for (int attempt = 0; attempt < 2 && !solved; ++attempt) {
             real* const A = G_;
             for (int i = 0; i < MAXN * MAXN; ++i) A[i] = H[i];
-            for (int i = 0; i < n_; ++i) { A[i * MAXN + i] += rho; dnu[i] = -E.F[i]; }
+            for (int i = 0; i < n_; ++i) { A[i * MAXN + i] += attempt ? n_ * EPS * hmax : 0.0; dnu[i] = -E.F[i]; }
             solved = lu_solve(A, n_, MAXN, dnu, 1, 1);
-            rho = (rho == 0.0) ? n_ * EPS * hmax : 10.0 * rho;   // first shift at the LU's backward error n EPS |H|
         }
-        if (!solved) { why = FLATMPC_STR("singular Newton matrix"); break; }
+        if (!solved) for (int i = 0; i < n_; ++i) dnu[i] = -E.F[i];
         // H is dead: the step and the trial point live in W_
         real* const dmu = W_, * const d = W_ + MAXN, * const cn = W_ + 2 * MAXN, * const mun = W_ + 3 * MAXN;
         real slope = 0.0;
@@ -846,24 +847,45 @@ bool Solver::solve_newton(Result& R, int warm_its) {
             for (int j = 0; j < n_; ++j) s += Lm_[i * MAXN + j] * dnu[j];
             d[i] = s;
         }
-        real alpha = 1.0;
-        bool accepted = false;
+        // Line search on the concave dual phi(a) = D(iterate + a step), phi'(a) = -F(a) . dir (dir: the step in F's
+        // coordinates, nu or mu), nonincreasing in a. A step is taken if it raises D beyond D's rounding (Dn, infeasible()'s
+        // count; ascent), or, where a slope is within that rounding (D cannot tell), if it lowers |F|; the full step also
+        // if it does not pass the ray's maximum (phi'(1) >= 0 to phi''s accuracy). Else the
+        // maximum itself: a root of phi' bracketed in [lo, hi] (regula falsi, Illinois; a trial whose walk fails counts as
+        // overshot and is bisected), to phi''s accuracy: the Newton stop's rtol on F (scale) times |dir|. If the bracket
+        // closes in working precision first, lo (phi' > 0 there: still uphill).
+        const real Dn = (n_ + 4 * E.narcs * (2 * m_ + 1) + 2) * EPS * E.Dabs;
+        const real* const dir = qf_ ? dmu : dnu;
+        real lo = 0.0, hi = 1.0, glo = slope, ghi = 0.0, alpha = 1.0;
+        bool hv = false, accepted = false;
+        int last = 0;                                 // Illinois: the side moved last time
         const int nxt = 1 - cur;
         for (;;) {
             bool moved = false;   // stop once the step no longer changes the iterate in working precision
             for (int i = 0; i < n_; ++i) { cn[i] = c[i] + alpha * d[i]; moved |= cn[i] != c[i]; }
             for (int i = 0; i < n_ && qf_; ++i) { mun[i] = mu[i] + alpha * dmu[i]; moved |= mun[i] != mu[i]; }
-            if (!moved || !(alpha > 0)) break;   // (alpha > 0: termination on a non-finite step)
+            if (!moved || !(alpha > 0)) {
+                if (!(lo > 0) || alpha == lo) break;
+                alpha = lo;                               // closed: the uphill end
+                continue;
+            }
             if (evaluate(cn, mun, ew_.ev[nxt])) {
                 const Eval& N = ew_.ev[nxt];
-                if (N.D >= E.D + 1e-4 * alpha * slope) { accepted = true; break; }   // shortcut: Armijo 1e-4 is policy (any c in (0, 1/2) converges), revisit if a cost-decrease derivation exists
+                real g = 0.0, gt = 0.0;
+                for (int i = 0; i < n_; ++i) { g -= N.F[i] * dir[i]; gt += fabs(dir[i]); }
+                gt *= rtol * N.scale;
                 real nF2 = 0.0;
                 for (int i = 0; i < n_; ++i) nF2 += N.F[i] * N.F[i];
-                // D cannot tell: alpha slope within the rounding of E.D and N.D, each gamma_k Dabs (k: infeasible()'s count)
-                const real Dn = (n_ + 4 * E.narcs * (2 * m_ + 1) + 2) * EPS * E.Dabs;
-                if (alpha * slope <= 2 * Dn && nF2 < F2) { accepted = true; break; }
+                const bool up = N.D > E.D + 2 * Dn || (alpha * slope <= 2 * Dn && nF2 < F2);
+                if (alpha == lo || up || (alpha == 1.0 && g >= -gt) || fabs(g) <= gt) { accepted = true; break; }
+                if (g > 0) { lo = alpha; glo = g; if (last > 0) ghi *= 0.5; last = 1; }
+                else { hi = alpha; ghi = g; hv = true; if (last < 0) glo *= 0.5; last = -1; }
+            } else {
+                if (alpha == lo) break;
+                hi = alpha; hv = false;
             }
-            alpha *= 0.5;
+            alpha = hv ? (lo * ghi - hi * glo) / (ghi - glo) : 0.5 * (lo + hi);
+            if (!(alpha > lo && alpha < hi)) alpha = 0.5 * (lo + hi);
             ++R.backtracks;
         }
         if (!accepted) { why = FLATMPC_STR("line search failed"); break; }
@@ -1014,10 +1036,11 @@ bool Solver::solve_reduced(Result& R, int max_its, int* its) {
     for (int i = 0; i < n_; ++i) c[i] = R.c[i];
     real d[MAXN], E1[MAXN], e[MAXM], gd, gs;
     bool fresh = false;                               // G_ and h hold ds(T)/dc and s(T) - G c at tau
+    real mprev = HUGE_VAL;
     for (;;) {
         if (!fresh) assemble(R.S, tau, n, G_, h);
         fresh = nj == 0;                              // tau fixed and G_ kept only without switches
-        real sc = 1.0, sc1 = 1.0, En = 0.0, Gn = 0.0;
+        real sc = 0.0, sc1 = 0.0, En = 0.0, Gn = 0.0;   // scales: the terms (no absolute floor)
         for (int i = 0; i < n_; ++i) {                // d = xf - s(T)
             real gc = 0.0, a = 0.0;
             for (int j = 0; j < n_; ++j) { gc += G_[i * MAXN + j] * c[j]; a += fabs(G_[i * MAXN + j] * c[j]); }
@@ -1036,10 +1059,12 @@ bool Solver::solve_reduced(Result& R, int max_its, int* its) {
             sc1 = fmax(sc1, a);
         }
         bool conv = En <= rtol * sc1;
-        for (int k = 0; k < nj && conv; ++k) {
+        real mr = sc1 > 0.0 ? En / sc1 : 0.0;          // the residual relative to its stop
+        for (int k = 0; k < nj; ++k) {
             const real g = gapk(R.S[k], R.S[k + 1], tau[k], c, e, &gd, &gs);
             Gn = fmax(Gn, fabs(g));
-            conv = fabs(g) <= ROWTOL * (gs + R_);
+            conv = conv && fabs(g) <= ROWTOL * (gs + R_);
+            mr = fmax(mr, fabs(g) / (gs + R_));
         }
         if (conv) {
             for (int i = 0; i < n_ && qf_; ++i) {       // dual iterate mu = Cf (xf - s(T)) (h is dead)
@@ -1050,7 +1075,9 @@ bool Solver::solve_reduced(Result& R, int max_its, int* its) {
             ew_.ev[1].D = fmax(En, Gn);
             return true;
         }
-        if (*its >= max_its) return false;
+        // Newton on a pattern that still holds converges: a residual that does not fall means the pattern changed
+        if (*its >= max_its || !(mr < mprev)) return false;
+        mprev = mr;
         ++*its;
         for (int i = 0; i < n_; ++i) {                // Newton matrix L0 + Qh G in W_ (then G_ is free)
             for (int j = 0; j < n_; ++j) {

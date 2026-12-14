@@ -135,11 +135,12 @@ template <class T> __attribute__((noinline)) T poly_zero(const T* P, const T* D,
 // (ev(q, &key, &root, &simple); false: row q has none) within gtol of the earliest s1 form the group, and
 // *zev = their rows less imm (rows already beyond tolerance there, not zero by construction). One simple event
 // toggles its row (control continuity) when ok(S ^ row); otherwise fb(S ^ group, *zev, &Snew) picks the set
-// (degenerate event). A new set is appended at tn (capacity cap: *capfail); the same set more than 3 times
-// in a row fails.
+// (degenerate event). A new set is appended at tn (capacity cap: *capfail). The same set again: prog (tier 1) fails
+// only an event that made no progress (s1 = 0; otherwise time advances over finitely many roots); else (tiers 2, 3)
+// more than 3 in a row fail (shortcut: policy).
 template <class R, class Ev, class Ok, class Fb>
 bool walk_next(int nev, Ev ev, R s1, double gtol, uint16_t imm, Ok ok, Fb fb, uint16_t* zev, uint16_t& S,
-               uint16_t* seq, R* tau, R tn, int& ns, int cap, bool* capfail, int& stall) {
+               uint16_t* seq, R* tau, R tn, int& ns, int cap, bool* capfail, int& stall, bool prog = false) {
     int ngroup = 0, gkey = -1;
     bool gsimple = false;
     uint16_t gmask = 0;
@@ -167,7 +168,7 @@ bool walk_next(int nev, Ev ev, R s1, double gtol, uint16_t imm, Ok ok, Fb fb, ui
         seq[ns++] = Snew;
         S = Snew;
         stall = 0;
-    } else if (++stall > 3) {
+    } else if (prog ? !(s1 > 0) : ++stall > 3) {
         return false;
     }
     return true;

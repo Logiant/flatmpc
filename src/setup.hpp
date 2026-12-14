@@ -65,7 +65,7 @@ bool psd_factor(const double (*S)[MAXN], int n, T* C) {
 // R = 1 + the largest finite bound. nullptr if fine
 template <class T, class F>
 const char* build_rows(const Problem& p, const T (*Mrow)[MAXM], const F& ma, T (*rows)[MAXM], T* rhs,
-                       bool* finite, T* rownorm2, T* R) {
+                       bool* finite, T* rownorm2, T* R, T one = 1.0) {
     const int m = p.m;
     for (int r = 0; r < m; ++r) {
         for (int j = 0; j < m; ++j) {
@@ -104,9 +104,10 @@ const char* build_rows(const Problem& p, const T (*Mrow)[MAXM], const F& ma, T (
         rownorm2[k] = s;
         if (finite[k]) mx = fmax(mx, fabs(rhs[k]));
     }
-    // shortcut: the absolute 1 is in input units (not scale invariant); tiers 1/3 need it as margin for their unbounded
-    // BVP noise (without it tier 3 quick 317 -> 215; tier 2 uses its own Ru_); upgrade with a BVP conditioning bound
-    *R = 1.0 + mx;
+    // shortcut (one = 1, tier 3): the absolute 1 is in input units (not scale invariant); tier 3 needs it as margin for its
+    // unbounded BVP noise (without it quick 317 -> 215); upgrade with a BVP conditioning bound. Tier 1: one = 0, the
+    // controls' scale is the largest finite bound
+    *R = one + mx;
     return nullptr;
 }
 

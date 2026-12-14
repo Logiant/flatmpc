@@ -41,8 +41,8 @@ public:
     // horizon has moved; update x0 with set_x0 first). r is first shifted by dt: switch times -dt, ended arcs
     // dropped, the last arc stretched to T, the costate polynomial c (and mu) Taylor-shifted exactly; on
     // [T - dt, T] the guess is the natural extension of the costate polynomial. Then Newton on the switch
-    // times of that pattern r.S (at most min(max_its, 4) iterations, accepted only if verified; r.reduced),
-    // else the dual Newton from the shifted r.c / r.mu with at most max_its iterations (then r is the
+    // times of that pattern r.S (until its residual stops falling: the pattern changed; accepted only if verified;
+    // r.reduced), else the dual Newton from the shifted r.c / r.mu; max_its bounds both together (then r is the
     // current iterate; its v = Proj(w) is feasible). dt = 0: no shift. MPC policy: see MpcPlan.
     bool solve_warm(Result& r, int max_its, double dt);
     bool solve_warm(Result&, double, double) = delete;   // a swapped (r, dt, max_its) call: a compile error
