@@ -937,11 +937,20 @@ bool StateSolver::junctions(double* y, int max_its, int* outer) {
                 const double uj = TEPS * T + (k < ng && J[k * nu + k] != 0.0 ? ROWTOL * vs / fabs(J[k * nu + k]) : 0.0);
                 double lo = 0.0, hi = T;                 // the events either side of tj
                 for (int a = 0; a + 1 < e.narcs; ++a) {
+                    bool jn = false;                     // another junction: it moves too (below)
+                    for (int o = 0; o < nu; ++o) jn |= o != k && fabs(e.tau[a] - *tv[o]) <= TEPS * T;
+                    if (jn) continue;
                     if (e.tau[a] < tj - uj) lo = fmax(lo, e.tau[a]);
                     if (e.tau[a] > tj + uj) hi = fmin(hi, e.tau[a]);
                 }
                 const double room = d[k] > 0.0 ? hi - tj : tj - lo;
                 if (fabs(d[k]) > room) amax = fmin(amax, room / fabs(d[k]));
+                // another junction o closing in: they meet at gap / closing speed (both land on one time; the next
+                // iteration, the two within each other's accuracy, linearises the swapped order)
+                for (int o = 0; o < nu; ++o) {
+                    const double gap = *tv[o] - tj, cl = d[k] - d[o];
+                    if (o != k && fabs(gap) > uj && gap * cl > 0.0 && fabs(cl) > fabs(gap)) amax = fmin(amax, fabs(gap / cl));
+                }
             }
         }
         double zd[NY];                                   // Z d (Z_ is overwritten by the inner solves)
