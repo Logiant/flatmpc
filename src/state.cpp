@@ -924,113 +924,73 @@ bool StateSolver::junctions(double* y, int max_its, int* outer) {
         for (int i = 0; i < ny; ++i) y0[i] = y[i];
         for (int k = 0; k < nu; ++k) tau0[k] = *tv[k];
         if (!lsq(J, g, ng, nu, N, d)) { strcpy(why_, "singular junction Jacobian"); return false; }
-        // Newton crosses events freely (v_j is continuous through a thrust switch). Where it stalls, the cause is the
-        // boundary the step creates: a junction and an event (a thrust switch, matched by its rows in both walks, or
-        // another junction) that changed order between the iterate's walk and the trial's, where the residual's model
-        // changes. Both move, so the crossing is placed by the secant on their gap, and the junction lands just past it
-        // (its own accuracy uj): the next iteration linearises the new structure (its one-sided Jacobian).
-        double uj[2 * MAXSA], ot[MAXJ_E];
-        uint16_t om[MAXJ_E];
-        const int n0 = ev_[0].narcs;
-        for (int a = 0; a + 1 < n0; ++a) { ot[a] = ev_[0].tau[a]; om[a] = (uint16_t)(ev_[0].S[a] ^ ev_[0].S[a + 1]); }
+        // Hard walls, read after the step: Newton does not change the structure. A junction's residual is one polynomial
+        // model only inside its piece, so a junction that the step took past an event (a thrust switch or another
+        // junction) of the trial's walk is saturated onto it, and the plan is evaluated again there (the events move with
+        // the step: walls from the walk before it are stale). A junction on an event is within its own accuracy uj of it,
+        // so the next iteration linearises from there.
+        double uj[2 * MAXSA], Zc[NY][2 * MAXSA], dt[2 * MAXSA];
         // tj is known to its root's accuracy, ROWTOL vs over the residual's slope (as the walk's event times): an event
-        // within it is the junction's own (a thrust switch it causes moves with it), its side unknown
+        // within it is the junction's own (a thrust switch it causes moves with it)
         for (int k = 0; k < nu; ++k) uj[k] = TEPS * T + (k < ng && J[k * nu + k] != 0.0 ? ROWTOL * vs / fabs(J[k * nu + k]) : 0.0);
-        // the al at which the trial (at al) first crosses a structure boundary, the junction landed 2 uj past; al: none
-        auto crossing = [&](double al) {
-            const Ev& e1 = ev_[0];
-            double ac = al;
-            auto cut = [&](double s0, double s1, double u) {
-                if (fabs(s0) <= u || s0 * s1 >= 0.0) return;
-                const double a = al * (s0 + copysign(2 * u, s0)) / (s0 - s1);
-                if (a > 0.0) ac = fmin(ac, a);
-            };
-            for (int k = 0; k < nu; ++k) {
-                if (d[k] == 0.0) continue;
-                for (int o = 0; o < nu; ++o)             // another junction: both times known exactly
-                    if (o != k) cut(tau0[o] - tau0[k], *tv[o] - *tv[k], fmax(uj[k], uj[o]));
-                for (int a = 0; a + 1 < n0; ++a) {       // a thrust switch (no pin toggled), matched by its rows
-                    if (om[a] >> 8 || !om[a]) continue;
-                    double t1 = -1.0, bd = HUGE_VAL;
-                    for (int b = 0; b + 1 < e1.narcs; ++b)
-                        if ((uint16_t)(e1.S[b] ^ e1.S[b + 1]) == om[a] && fabs(e1.tau[b] - ot[a]) < bd) { bd = fabs(e1.tau[b] - ot[a]); t1 = e1.tau[b]; }
-                    // shortcut: a switch that vanished in the trial walk is not located (a row's two roots merging)
-                    if (t1 >= 0.0) cut(ot[a] - tau0[k], t1 - *tv[k], uj[k]);
-                }
-            }
-            return ac;
-        };
-        double zd[NY];                                   // Z d (Z_ is overwritten by the inner solves)
-        for (int i = 0; i < ny; ++i) {
-            double s = 0.0;
-            for (int k = 0; k < nu; ++k) s += Z_[i * ZC + k] * d[k];
-            zd[i] = s;
-        }
+        for (int i = 0; i < ny; ++i) for (int k = 0; k < nu; ++k) Zc[i][k] = Z_[i * ZC + k];   // Z_ is overwritten by inner
         bool acc = false, fix2s[MAXSA];
         for (int q = 0; q < nsa_; ++q) fix2s[q] = sa_[q].fix2;
         // shortcut: 1/256 (8 halvings, also the collapse test below) is fail-fast policy, as the continuation's hmin: halving
         // instead to the noise of |g| (al gn <= 2 ROWTOL vs) kept the converged set but took 2.2x the Newton steps
-        bool located = false;
-        double acx = 1.0;                                // the nearest crossing the trials created
         for (double al = 1.0; al >= 1.0 / 256; al *= 0.5) {
-            for (int q = 0; q < nsa_; ++q) sa_[q].fix2 = fix2s[q];
-            for (int k = 0; k < nu; ++k) *tv[k] = tau0[k] + al * d[k];
-            for (int q = 0; q < nsa_; ++q) if (sa_[q].tp) sa_[q].t2 = sa_[q].t1;
-            bool bad = false;
-            for (int q = 0; q < nsa_; ++q) {
-                StateArc& s = sa_[q];
-                if (!s.fix2 && s.t2 >= T * (1 - TEPS)) { s.t2 = T; s.fix2 = true; }
-                if (s.fix2 && !s.fix1 && s.t1 >= T * (1 - TEPS)) s.t1 = T;   // entry at T: terminal touch
-                if (!s.fix1 && s.t1 <= TEPS * T) bad = true;
-                for (int o = 0; o < q; ++o)
-                    if (sa_[o].chain == s.chain && s.t1 < sa_[o].t2 && sa_[o].t1 < s.t2) bad = true;
-                if (!touch(s) && !s.tp && s.t2 - s.t1 <= TEPS * T) {   // collapse only if no shorter step avoids it
-                    if (al <= 1.0 / 256) { collapsed_ = q; return false; }
-                    bad = true;
+            for (int k = 0; k < nu; ++k) dt[k] = al * d[k];
+            bool bad = false, ok = true;
+            double gt[2 * MAXSA], vt;
+            int nt = 0;
+            // shortcut: 4 saturation passes is policy (each re-reads the walls the saturated plan's walk shows)
+            for (int pass = 0; pass < 4; ++pass) {
+                for (int q = 0; q < nsa_; ++q) sa_[q].fix2 = fix2s[q];
+                for (int k = 0; k < nu; ++k) *tv[k] = tau0[k] + dt[k];
+                for (int q = 0; q < nsa_; ++q) if (sa_[q].tp) sa_[q].t2 = sa_[q].t1;
+                for (int q = 0; q < nsa_; ++q) {
+                    StateArc& s = sa_[q];
+                    if (!s.fix2 && s.t2 >= T * (1 - TEPS)) { s.t2 = T; s.fix2 = true; }
+                    if (s.fix2 && !s.fix1 && s.t1 >= T * (1 - TEPS)) s.t1 = T;   // entry at T: terminal touch
+                    if (!s.fix1 && s.t1 <= TEPS * T) bad = true;
+                    for (int o = 0; o < q; ++o)
+                        if (sa_[o].chain == s.chain && s.t1 < sa_[o].t2 && sa_[o].t1 < s.t2) bad = true;
+                    if (!touch(s) && !s.tp && s.t2 - s.t1 <= TEPS * T) {   // collapse only if no shorter step avoids it
+                        if (al <= 1.0 / 256) { collapsed_ = q; return false; }
+                        bad = true;
+                    }
                 }
+                if (bad) break;
+                for (int i = 0; i < ny; ++i) {           // first-order predictor dy = -Z dth
+                    double s = 0.0;
+                    for (int k = 0; k < nu; ++k) s += Zc[i][k] * dt[k];
+                    y[i] = y0[i] - s;
+                }
+                if (!inner(y, max_its) || !gres(y, gt, &nt, &vt)) { ok = false; break; }
+                // walls of the trial's walk: the event nearest the junction's start between it and its new time (both
+                // ends' own bands excluded)
+                const Ev& e1 = ev_[0];
+                bool sat = false;
+                for (int k = 0; k < nu; ++k) {
+                    if (dt[k] == 0.0) continue;
+                    const double sg = dt[k] > 0.0 ? 1.0 : -1.0, t0k = tau0[k], t1k = tau0[k] + dt[k];
+                    double w = t1k;
+                    for (int a = 0; a + 1 < e1.narcs; ++a) {
+                        const double ta = e1.tau[a];
+                        if (sg * (ta - t0k) > uj[k] && sg * (t1k - ta) > uj[k] && sg * (ta - w) < 0.0) w = ta;
+                    }
+                    if (w != t1k) { dt[k] = w - t0k; sat = true; }
+                }
+                if (!sat) break;
             }
             if (bad) continue;
-            for (int i = 0; i < ny; ++i) y[i] = y0[i] - al * zd[i];   // first-order predictor dy = -Z dth
-            double gt[2 * MAXSA], vt;
-            int nt;
-            if (!inner(y, max_its) || !gres(y, gt, &nt, &vt)) break;   // shorter steps rarely help: fail fast
-            // an event step (stall fallback below): the residuals on either side are different models, not compared
-            if (located) { acc = true; break; }
+            if (!ok) break;                              // shorter steps rarely help: fail fast
             double tn = 0.0, t2 = 0.0, g2 = 0.0;
             for (int i = 0; i < nt; ++i) { tn = fmax(tn, fabs(gt[i])); t2 += gt[i] * gt[i]; }
             for (int i = 0; i < ng; ++i) g2 += g[i] * g[i];
-            const double ac = crossing(al);
-            if (ac < al) acx = fmin(acx, ac);
             // the max-norm can't tell (its component held to the residual's accuracy ROWTOL vs, the stop: e.g. v_j at a
             // thrust bound on a saturated stretch): |g|_2 falls. (A lost junction is a collapse event.)
-            const bool down = nt != ng || tn < gn || (tn <= gn + ROWTOL * vs && t2 < g2);
-            if (down) { acc = true; break; }
-        }
-        // stalled with a crossing: step to it (secant refined on the trial walk; shortcut: 8 refinements is policy)
-        for (int sec = 0; !acc && acx < 1.0 && sec < 8; ++sec) {
-            const double al = acx;
-            for (int q = 0; q < nsa_; ++q) sa_[q].fix2 = fix2s[q];
-            for (int k = 0; k < nu; ++k) *tv[k] = tau0[k] + al * d[k];
-            for (int q = 0; q < nsa_; ++q) if (sa_[q].tp) sa_[q].t2 = sa_[q].t1;
-            bool bad = false;
-            for (int q = 0; q < nsa_; ++q) {
-                StateArc& s = sa_[q];
-                if (!s.fix2 && s.t2 >= T * (1 - TEPS)) { s.t2 = T; s.fix2 = true; }
-                if (s.fix2 && !s.fix1 && s.t1 >= T * (1 - TEPS)) s.t1 = T;
-                bad |= !s.fix1 && s.t1 <= TEPS * T;
-                bad |= !touch(s) && !s.tp && s.t2 - s.t1 <= TEPS * T;
-                for (int o = 0; o < q; ++o) bad |= sa_[o].chain == s.chain && s.t1 < sa_[o].t2 && sa_[o].t1 < s.t2;
-            }
-            if (bad) break;
-            for (int i = 0; i < ny; ++i) y[i] = y0[i] - al * zd[i];
-            double gt[2 * MAXSA], vt;
-            int nt;
-            if (!inner(y, max_its) || !gres(y, gt, &nt, &vt)) break;
-            const double ac = crossing(al);
-            if (ac < al) { acx = ac; continue; }         // the walk crossed before: refine
-            // landed: crossed (the walk shows it changed order at this al) or not yet (the secant fell short): refine
-            located = true;
-            acc = true;
+            if (nt != ng || tn < gn || (tn <= gn + ROWTOL * vs && t2 < g2)) { acc = true; break; }
         }
         if (!acc) {                                     // back to the last iterate, so the plan left behind is its plan
             for (int q = 0; q < nsa_; ++q) sa_[q].fix2 = fix2s[q];
