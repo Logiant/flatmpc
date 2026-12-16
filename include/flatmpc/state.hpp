@@ -25,6 +25,8 @@ struct StateArc {
     bool fix1, fix2;                 // t1 = 0 (x0 already at the bound) / t2 = T (rides to the end)
                                      // fix2 with t1 = T: terminal touch, D_top(T) = b only
     double b, t1, t2;
+    bool tp = false;                 // interior touch: t1 = t2 = tc, a corner at the bound with the atom Delta;
+                                     // unknowns (tc, Delta), equations x(tc) = b and v_j(tc-) + v_j(tc+) = 0
 };
 
 struct StateResult {
@@ -154,7 +156,8 @@ private:
     void drop(int q, double* y, unsigned* gone);
     bool junctions(double* y, int max_its, int* outer);
     double scan(const double* c, const double* y, int j, int side, double tw, double* twout, double* ta, double* tb) const;
-    double touchdown(const double* c, const double* y, int q) const;   // where arc q's state reached its bound
+    double touchdown(const double* c, const double* y, int q) const;
+    bool grow(double* y);                        // a touch arriving from the wrong side opens into an arc   // where arc q's state reached its bound
     void peaks(const double* c, const double* y, double* pk, double* tk, bool hi) const;
     double check(const double* y, int* wc, int* ws, double* ta, double* tb, double* tw, double* psign, double* ppmp,
                  int* sq, double* st) const;

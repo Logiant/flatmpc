@@ -699,6 +699,8 @@ bool StateSolver::gres(const double* y, double* g, int* ng, double* vs, double* 
     }
     double* const Fth = Z_;                      // becomes Z = H^-1 F_th (dy/dth = -Z)
     double pg[2 * MAXSA][MAXM], tjk[2 * MAXSA], tmk[2 * MAXSA], gtk[2 * MAXSA];   // g_y row k, compact
+    double pgb[2 * MAXSA][MAXM], tmb[2 * MAXSA];    // a touch's right side (its residual takes both)
+    bool tpk[2 * MAXSA];
     int li[NY];
     for (int l = 0; l < B.m_; ++l)
         for (int r = 0; r < p.orders[l]; ++r) li[B.off_[l] + r] = l;
@@ -706,7 +708,8 @@ bool StateSolver::gres(const double* y, double* g, int* ng, double* vs, double* 
     for (int q = 0; q < nsa_; ++q) {
         const int j = sa_[q].chain;
         for (int side = 0; side < 2; ++side) {
-            if (side == 0 ? sa_[q].fix1 || touch(sa_[q]) : sa_[q].fix2) continue;
+            if (side == 0 ? sa_[q].fix1 || touch(sa_[q]) : sa_[q].fix2 || sa_[q].tp) continue;
+            const bool tp = sa_[q].tp;                   // touch: one junction, v_j(tc-) + v_j(tc+) = 0
             const double tj = side == 0 ? sa_[q].t1 : sa_[q].t2;
             int ab = -1;                                 // arc ending at tj (ab + 1 starts there)
             double bd = HUGE_VAL;
@@ -718,6 +721,12 @@ bool StateSolver::gres(const double* y, double* g, int* ng, double* vs, double* 
             // control continuity: v_j(t1-) = 0, v_j(t2+) = 0 (v_j = 0 on the arc). This is dJ/dtj = 0
             // when the thrust rows active at the junction do not change.
             if (!J) {
+                if (tp) {
+                    double gs = 0.0;
+                    for (int s2 = 0; s2 < 2; ++s2) if (arc(ab + s2)) gs += pval(Vv[j], 4, tj);
+                    g[k++] = gs;
+                    continue;
+                }
                 g[k++] = arc(side == 0 ? ab : ab + 1) ? pval(Vv[j], 4, tj) : 0.0;
                 continue;
             }
@@ -726,14 +735,20 @@ bool StateSolver::gres(const double* y, double* g, int* ng, double* vs, double* 
                 if (!arc(ab + s)) return false;
                 tm[s] = 0.5 * (t0 + t1);
                 for (int l = 0; l < B.m_; ++l) vv[s][l] = pval(Vv[l], 4, tj);
-                if (s == side) {
+                const double gd = (3 * Vv[j][3] * tj + 2 * Vv[j][2]) * tj + Vv[j][1];
+                if (tp) {                                // touch: both sides add
+                    for (int l = 0; l < B.m_; ++l) (s ? pgb[k][l] : pg[k][l]) = Pv[j][l];
+                    gtk[k] = s ? gtk[k] + gd : gd;
+                } else if (s == side) {
                     for (int l = 0; l < B.m_; ++l) pg[k][l] = Pv[j][l];
-                    gtk[k] = (3 * Vv[j][3] * tj + 2 * Vv[j][2]) * tj + Vv[j][1];
+                    gtk[k] = gd;
                 }
             }
-            g[k] = vv[side][j];
+            g[k] = tp ? vv[0][j] + vv[1][j] : vv[side][j];
             tjk[k] = tj;
-            tmk[k] = tm[side];
+            tmk[k] = tp ? tm[0] : tm[side];
+            tpk[k] = tp;
+            tmb[k] = tm[1];
             for (int i = 0; i < ny; ++i)                 // F_th (column k), raw nu coordinates
                 Fth[i * ZC + k] = wbasis(i, tj, tm[0]) * vv[0][li[i]] - wbasis(i, tj, tm[1]) * vv[1][li[i]];
             ++k;
@@ -751,7 +766,8 @@ bool StateSolver::gres(const double* y, double* g, int* ng, double* vs, double* 
         if (!lu_solve(H_, ny, NY, Fth, k, ZC)) return false;   // H_ is rebuilt by the next evaluate
         for (int a = 0; a < k; ++a) {
             double gy[NY];                               // dv_j/dy at the junction: Pv[j][l] times the w basis
-            for (int i = 0; i < ny; ++i) gy[i] = pg[a][li[i]] * wbasis(i, tjk[a], tmk[a]);
+            for (int i = 0; i < ny; ++i)
+                gy[i] = pg[a][li[i]] * wbasis(i, tjk[a], tmk[a]) + (tpk[a] ? pgb[a][li[i]] * wbasis(i, tjk[a], tmb[a]) : 0.0);
             if (B.qf_)
                 for (int i = 0; i < n; ++i) {
                     double h = 0.0;
@@ -833,7 +849,7 @@ bool StateSolver::junctions(double* y, int max_its, int* outer) {
         int nu = 0;
         for (int q = 0; q < nsa_; ++q) {
             if (!sa_[q].fix1 && !touch(sa_[q])) tv[nu++] = &sa_[q].t1;
-            if (!sa_[q].fix2) tv[nu++] = &sa_[q].t2;
+            if (!sa_[q].fix2 && !sa_[q].tp) tv[nu++] = &sa_[q].t2;
         }
         double* const J = H_;                            // J and N in H_ (dead until the next inner solve)
         double* const N = H_ + 4 * MAXSA * MAXSA;
@@ -860,6 +876,7 @@ bool StateSolver::junctions(double* y, int max_its, int* outer) {
         for (double al = 1.0; al >= 1.0 / 256; al *= 0.5) {
             for (int q = 0; q < nsa_; ++q) sa_[q].fix2 = fix2s[q];
             for (int k = 0; k < nu; ++k) *tv[k] = tau0[k] + al * d[k];
+            for (int q = 0; q < nsa_; ++q) if (sa_[q].tp) sa_[q].t2 = sa_[q].t1;
             bool bad = false;
             for (int q = 0; q < nsa_; ++q) {
                 StateArc& s = sa_[q];
@@ -868,7 +885,7 @@ bool StateSolver::junctions(double* y, int max_its, int* outer) {
                 if (!s.fix1 && s.t1 <= TEPS * T) bad = true;
                 for (int o = 0; o < q; ++o)
                     if (sa_[o].chain == s.chain && s.t1 < sa_[o].t2 && sa_[o].t1 < s.t2) bad = true;
-                if (!touch(s) && s.t2 - s.t1 <= TEPS * T) {   // collapse only if no shorter step avoids it
+                if (!touch(s) && !s.tp && s.t2 - s.t1 <= TEPS * T) {   // collapse only if no shorter step avoids it
                     if (al <= 1.0 / 256) { collapsed_ = q; return false; }
                     bad = true;
                 }
@@ -885,6 +902,7 @@ bool StateSolver::junctions(double* y, int max_its, int* outer) {
         if (!acc) {                                     // back to the last iterate, so the plan left behind is its plan
             for (int q = 0; q < nsa_; ++q) sa_[q].fix2 = fix2s[q];
             for (int k = 0; k < nu; ++k) *tv[k] = tau0[k];
+            for (int q = 0; q < nsa_; ++q) if (sa_[q].tp) sa_[q].t2 = sa_[q].t1;
             for (int i = 0; i < ny; ++i) y[i] = y0[i];
             // no step lowers |g|: its rounding floor (inner y at its floor, amplified); accept if small
             const bool ok = inner(y, max_its);
@@ -1167,13 +1185,17 @@ double StateSolver::check(const double* y, int* wc, int* ws, double* ta, double*
     // relative as the terminal atom sigma_j(T) of an arc riding to T above
     for (int q = 0; q < nsa_; ++q)
         if (touch(sa_[q]) && sa_[q].side * y[B.n_ + q] > TOL_SIGN * (wsc(c, y, sa_[q].chain) + fabs(y[B.n_ + q]))) release_ = q;
+    // interior touch: its whole multiplier is the atom, -side Delta >= 0, to the entry atom's tolerance (v's junction
+    // defect through R): a wrong sign releases it (death)
+    for (int q = 0; q < nsa_; ++q)
+        if (sa_[q].tp && sa_[q].side * y[B.n_ + q] > fmax(TOL_SIGN * (wsc(c, y, sa_[q].chain) + fabs(y[B.n_ + q])), xtol(sa_[q].chain))) release_ = q;
     // death: an arc's whole multiplier eta(arc) = -side Delta is unique (Delta is the inner dual), whatever sigma does on
     // dependent pieces; negative beyond the entry atom's tolerance, no multiplier exists with this arc (run drops it).
     // Only arcs with both junctions free: one riding to T leaves before T first (release, the terminal atom).
     // The most negative relative to its tolerance goes first.
     death_ = -1;
     for (int q = 0, wq = 0; q < nsa_; ++q) {
-        if (touch(sa_[q]) || sa_[q].fix1 || sa_[q].fix2) continue;   // riding to T: the terminal atom releases it instead
+        if (touch(sa_[q]) || sa_[q].tp || sa_[q].fix1 || sa_[q].fix2) continue;   // riding to T: the terminal atom releases it
         const double D = y[B.n_ + q], tl = fmax(TOL_SIGN * (wsc(c, y, sa_[q].chain) + fabs(D)), xtol(sa_[q].chain));
         const double v = sa_[q].side * D / tl;
         if (v > 1.0 && (death_ < 0 || v > wq)) { death_ = q; wq = (int)fmin(v, 1e9); }
@@ -1517,6 +1539,36 @@ __attribute__((noinline)) bool StateSolver::cold(StateResult& r) {
     return true;
 }
 
+// Growth: a touch at tc is a corner arriving at the bound (side * v_j(tc-) >= 0, to jtol_). Arriving from the wrong side, the
+// state crosses the bound there: the touch opens into an arc, its junctions seeded at v_j's first-order roots each side
+// (tc - |v / v'| left, tc + |v / v'| right). true: an arc grew.
+bool StateSolver::grow(double* y) {
+    const Ev& e = ev_[0];
+    double c[MAXN], V[MAXM][4];
+    cvec(y, c);
+    for (int q = 0; q < nsa_; ++q) {
+        if (!sa_[q].tp) continue;
+        const double tc = sa_[q].t1;
+        int ab = -1;
+        double bd = HUGE_VAL;
+        for (int a = 0; a + 1 < e.narcs; ++a) if (fabs(e.tau[a] - tc) < bd) { bd = fabs(e.tau[a] - tc); ab = a; }
+        if (ab < 0) continue;
+        double v[2], dv[2];
+        const int j = sa_[q].chain;
+        for (int s = 0; s < 2; ++s) {
+            vpoly(e.S, e.tau, e.narcs, ab + s, c, y, sa_, nsa_, V);
+            v[s] = pval(V[j], 4, tc);
+            dv[s] = (3 * V[j][3] * tc + 2 * V[j][2]) * tc + V[j][1];
+        }
+        if (sa_[q].side * v[0] >= -jtol_) continue;   // a valid corner, to v's accuracy (the junction stop accepted)
+        const double dl = dv[0] != 0.0 ? fabs(v[0] / dv[0]) : 0.0, dr = dv[1] != 0.0 ? fabs(v[1] / dv[1]) : 0.0;
+        if (!(dl > 0.0 && dr > 0.0 && dl + dr > 2 * TEPS * base_.p_->T)) continue;   // an arc below time rounding is still a touch
+        sa_[q].t1 = tc - dl; sa_[q].t2 = tc + dr; sa_[q].tp = false;
+        return true;
+    }
+    return false;
+}
+
 // Junction solver from the arcs and dual iterate in r (the corrector of the continuation). Iterations count
 // into its_ / r.outer; the inner solves stop at the call's total budget cap_.
 bool StateSolver::run(StateResult& r) {
@@ -1544,7 +1596,9 @@ bool StateSolver::run(StateResult& r) {
             if (!junctions(y, cap, &r.outer)) {
                 if (collapsed_ >= 0) {                       // collapsed arc: q = 1 touch = drop it
                     sequence(ev_[0].S, ev_[0].narcs, sa_, nsa_, ev_[0].tau, seq, sizeof seq);
-                    if (sa_[collapsed_].fix2) sa_[collapsed_].t1 = T;   // rode to T: becomes the terminal touch
+                    StateArc& ca = sa_[collapsed_];
+                    if (ca.fix2) ca.t1 = T;                  // rode to T: becomes the terminal touch
+                    else if (!ca.fix1) { ca.t1 = ca.t2 = 0.5 * (ca.t1 + ca.t2); ca.tp = true; }   // shrink: an interior touch
                     else drop(collapsed_, y, &gone);
                     if (!inner(y, cap)) {
                         snprintf(why_, sizeof why_, "arc order rejected: %s (arc collapsed, re-solve failed)", seq);
@@ -1562,6 +1616,10 @@ bool StateSolver::run(StateResult& r) {
                 if (collapsed_ != -2) break;
                 jump_ = true;
             }
+        }
+        if (!jump_ && grow(y)) {                         // growth: a touch became an arc
+            if (!inner(y, cap)) why = why_;
+            continue;
         }
         int wc, ws, sq;
         double ta, tb, tw, ps, pp, st;
@@ -1581,7 +1639,7 @@ bool StateSolver::run(StateResult& r) {
             if (!inner(y, cap)) why = why_;
             continue;
         }
-        if (release_ >= 0 && touch(sa_[release_])) {         // touch with the wrong sign: the bound is not active
+        if (release_ >= 0 && (touch(sa_[release_]) || sa_[release_].tp)) {         // touch with the wrong sign: the bound is not active
             drop(release_, y, &gone);
             if (!inner(y, cap)) why = why_;
             continue;
@@ -1631,6 +1689,7 @@ bool StateSolver::run(StateResult& r) {
                 const StateArc& a = sa_[q];
                 if (a.chain != wc) continue;
                 if (touch(a) && tb >= T) k = q;
+                else if (a.tp && a.side == ws && ta <= a.t1 && a.t1 <= tb) k = q;   // a touch inside the violation
                 else if (a.side == ws && !touch(a) && fmax(a.t1 - tb, ta - a.t2) < a.t2 - a.t1) {
                     k = q;
                     ta = fmin(ta, a.t1);
@@ -1649,7 +1708,7 @@ bool StateSolver::run(StateResult& r) {
             // initial boundary arc: the violation interval [ta, tb]
             StateArc& s = sa_[k];
             s.chain = (int8_t)wc; s.side = (int8_t)ws; s.b = bnd(wc, ws);
-            s.fix1 = ta <= 0.0; s.fix2 = tb >= T;
+            s.fix1 = ta <= 0.0; s.fix2 = tb >= T; s.tp = false;
             s.t1 = s.fix1 ? 0.0 : ta;
             s.t2 = s.fix2 ? T : tb;
             if (k == nsa_) y[n + nsa_++] = 0.0;
@@ -1697,7 +1756,7 @@ bool StateSolver::run(StateResult& r) {
         if (!cert && hs_ >= 1.0 && exits < 2 * MAXSA) {   // shortcut: 2 MAXSA moves per run is policy
             bool moved = false;
             for (int q = 0; q < nsa_; ++q) {
-                if (sa_[q].fix1 || touch(sa_[q])) continue;
+                if (sa_[q].fix1 || touch(sa_[q]) || sa_[q].tp) continue;
                 const double ta = touchdown(cx, y, q);
                 if (ta > TEPS * T && ta < sa_[q].t1 - TEPS * T) { sa_[q].t1 = ta; moved = true; }
             }
@@ -1823,9 +1882,10 @@ __attribute__((noinline)) void StateSolver::predict(StateResult& r, double h) {
     if (!nsa_ || !tangent(r.y, dth, dy)) return;
     for (int q = 0, k = 0; q < nsa_; ++q) {
         if (!a[q].fix1 && !touch(a[q])) a[q].t1 += dth[k++] * h;
-        if (!a[q].fix2) a[q].t2 += dth[k++] * h;
+        if (!a[q].fix2 && !a[q].tp) a[q].t2 += dth[k++] * h;
+        if (a[q].tp) a[q].t2 = a[q].t1;
         if (a[q].fix2 && a[q].t1 >= T * (1 - TEPS)) a[q].t1 = T;   // entry reached T: terminal touch
-        if ((!a[q].fix1 && a[q].t1 <= TEPS * T) || (!touch(a[q]) && a[q].t2 - a[q].t1 <= TEPS * T) ||
+        if ((!a[q].fix1 && a[q].t1 <= TEPS * T) || (!touch(a[q]) && !a[q].tp && a[q].t2 - a[q].t1 <= TEPS * T) ||
             (!a[q].fix2 && a[q].t2 >= T * (1 - TEPS))) return;
         for (int o = 0; o < q; ++o)
             if (a[o].chain == a[q].chain && a[q].t1 < a[o].t2 && a[o].t1 < a[q].t2) return;
