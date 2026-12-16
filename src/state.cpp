@@ -996,14 +996,15 @@ bool StateSolver::junctions(double* y, int max_its, int* outer) {
             if (!inner(y, max_its) || !gres(y, gt, &nt, &vt)) break;   // shorter steps rarely help: fail fast
             // an event step (stall fallback below): the residuals on either side are different models, not compared
             if (located) { acc = true; break; }
-            const double ac = crossing(al);
-            if (ac < al) acx = fmin(acx, ac);
             double tn = 0.0, t2 = 0.0, g2 = 0.0;
             for (int i = 0; i < nt; ++i) { tn = fmax(tn, fabs(gt[i])); t2 += gt[i] * gt[i]; }
             for (int i = 0; i < ng; ++i) g2 += g[i] * g[i];
+            const double ac = crossing(al);
+            if (ac < al) acx = fmin(acx, ac);
             // the max-norm can't tell (its component held to the residual's accuracy ROWTOL vs, the stop: e.g. v_j at a
-            // thrust bound on a saturated stretch): |g|_2 falls
-            if (nt != ng || tn < gn || (tn <= gn + ROWTOL * vs && t2 < g2)) { acc = true; break; }   // (a lost junction is a collapse event)
+            // thrust bound on a saturated stretch): |g|_2 falls. (A lost junction is a collapse event.)
+            const bool down = nt != ng || tn < gn || (tn <= gn + ROWTOL * vs && t2 < g2);
+            if (down) { acc = true; break; }
         }
         // stalled with a crossing: step to it (secant refined on the trial walk; shortcut: 8 refinements is policy)
         for (int sec = 0; !acc && acx < 1.0 && sec < 8; ++sec) {
@@ -1693,7 +1694,12 @@ bool StateSolver::grow(double* y) {
             dv[s] = (3 * V[j][3] * tc + 2 * V[j][2]) * tc + V[j][1];
         }
         if (sa_[q].side * v[0] >= -jtol_) continue;   // a valid corner, to v's accuracy (the junction stop accepted)
-        const double dl = dv[0] != 0.0 ? fabs(v[0] / dv[0]) : 0.0, dr = dv[1] != 0.0 ? fabs(v[1] / dv[1]) : 0.0;
+        // each seed within its side's piece (v's polynomial holds there only; v' ~ 0 puts the first-order root anywhere)
+        double pa0, pa1, pb0, pb1;
+        base_.span(e.tau, e.narcs, ab, &pa0, &pa1);
+        base_.span(e.tau, e.narcs, ab + 1, &pb0, &pb1);
+        const double dl = dv[0] != 0.0 ? fmin(fabs(v[0] / dv[0]), tc - pa0) : 0.0;
+        const double dr = dv[1] != 0.0 ? fmin(fabs(v[1] / dv[1]), pb1 - tc) : 0.0;
         if (!(dl > 0.0 && dr > 0.0 && dl + dr > 2 * TEPS * base_.p_->T)) continue;   // an arc below time rounding is still a touch
         sa_[q].t1 = tc - dl; sa_[q].t2 = tc + dr; sa_[q].tp = false;
         return true;
