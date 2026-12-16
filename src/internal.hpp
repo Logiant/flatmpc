@@ -219,6 +219,7 @@ template <class R, class Trial> R ray_search(R slope, R D0, R Dn, R F20, Trial t
         if (hi < amin) return 0.0;
         a = hv ? (lo * ghi - hi * glo) / (ghi - glo) : 0.5 * (lo + hi);
         if (!(a > lo && a < hi)) a = 0.5 * (lo + hi);
+        if (!(a > lo && a < hi)) return lo;          // no double inside the bracket: lo, the last ascent (0: none)
         ++*nback;
     }
 }
