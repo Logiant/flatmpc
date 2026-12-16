@@ -27,6 +27,7 @@ struct StateArc {
     double b, t1, t2;
     bool tp = false;                 // interior touch: t1 = t2 = tc, a corner at the bound with the atom Delta;
                                      // unknowns (tc, Delta), equations x(tc) = b and v_j(tc-) + v_j(tc+) = 0
+    int8_t tie = -1;                 // merged junction: t1 is the exit t2 of chain tie's arc (one time, the jump residual)
 };
 
 struct StateResult {
@@ -115,6 +116,8 @@ private:
     double xtol(int j) const;        // exit-atom tolerance: jtol_ times d sigma_j / d v (row j of R)
     int collapsed_;                  // junctions: arc that collapsed; -2: stalled at a solved plan
     bool cut_ = false;               // run: cut an arc where eta < 0 (fallback after a stalled continuation)
+    int tieq_ = -1, tiec_ = -1;      // junctions (collapsed_ == -3): entry arc tieq_ met chain tiec_'s exit
+    void sync(StateArc* a, int n) const;   // tied entries onto their exits (a tie whose exit is gone is dropped)
     mutable bool jump_ = false;      // check: lpsign takes every arc (a stalled junction Newton: jump junction?)
 
     struct Hom;                      // continuation client (continuation() in state.cpp)
