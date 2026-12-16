@@ -433,7 +433,7 @@ bool StateSolver::walk(const double* c, const double* y, Ev& e) const {
                     },
                     // progress (walk_next's s1 with gtol HUGE_VAL): an event beyond its own time's uncertainty, else a
                     // same-set event repeats without end (t += s1 below t's rounding)
-                    s1 > u0 + TEPS * T ? s1 : 0.0, HUGE_VAL, imm,
+                    s1, HUGE_VAL, imm,
                     [&](uint16_t cand) { return valid_set(cand, B.m_, B.finite_) && kkt(cand, Wc, nullptr, Vv, phi, has, sig); },
                     [&](uint16_t, uint16_t zv, uint16_t* out) { return pset(Wc, pin, t, tb - t, zv, out); },
                     &zev, S, e.S, e.tau, t, ns, MAXARC_E, nullptr, stall, true))
