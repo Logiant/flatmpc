@@ -905,6 +905,8 @@ bool StateSolver::junctions(double* y, int max_its, int* outer) {
     const double T = base_.p_->T;
     const int ny = base_.n_ + nsa_;
     jtol_ = 0.0;
+    bool onw[2 * MAXSA] = {};                            // junction saturated onto a wall by the last accepted step
+    int nprev = -1;
     for (int it = 0; it < 40; ++it) {                    // shortcut: 40 iterations is policy, not derived
         double* tv[2 * MAXSA];
         int nu = 0;
@@ -933,6 +935,9 @@ bool StateSolver::junctions(double* y, int max_its, int* outer) {
         // tj is known to its root's accuracy, ROWTOL vs over the residual's slope (as the walk's event times): an event
         // within it is the junction's own (a thrust switch it causes moves with it)
         for (int k = 0; k < nu; ++k) uj[k] = TEPS * T + (k < ng && J[k * nu + k] != 0.0 ? ROWTOL * vs / fabs(J[k * nu + k]) : 0.0);
+        if (nu != nprev) for (int k = 0; k < nu; ++k) onw[k] = false;   // other unknowns: no wall carried over
+        nprev = nu;
+        bool satk[2 * MAXSA];
         for (int i = 0; i < ny; ++i) for (int k = 0; k < nu; ++k) Zc[i][k] = Z_[i * ZC + k];   // Z_ is overwritten by inner
         bool acc = false, fix2s[MAXSA];
         for (int q = 0; q < nsa_; ++q) fix2s[q] = sa_[q].fix2;
@@ -941,6 +946,7 @@ bool StateSolver::junctions(double* y, int max_its, int* outer) {
         for (double al = 1.0; al >= 1.0 / 256; al *= 0.5) {
             for (int k = 0; k < nu; ++k) dt[k] = al * d[k];
             bool bad = false, ok = true;
+            for (int k = 0; k < nu; ++k) satk[k] = false;
             double gt[2 * MAXSA], vt;
             int nt = 0;
             // shortcut: 4 saturation passes is policy (each re-reads the walls the saturated plan's walk shows)
@@ -979,7 +985,7 @@ bool StateSolver::junctions(double* y, int max_its, int* outer) {
                         const double ta = e1.tau[a];
                         if (sg * (ta - t0k) > uj[k] && sg * (t1k - ta) > uj[k] && sg * (ta - w) < 0.0) w = ta;
                     }
-                    if (w != t1k) { dt[k] = w - t0k; sat = true; }
+                    if (w != t1k) { dt[k] = w - t0k; sat = satk[k] = true; }
                 }
                 if (!sat) break;
             }
@@ -990,7 +996,15 @@ bool StateSolver::junctions(double* y, int max_its, int* outer) {
             for (int i = 0; i < ng; ++i) g2 += g[i] * g[i];
             // the max-norm can't tell (its component held to the residual's accuracy ROWTOL vs, the stop: e.g. v_j at a
             // thrust bound on a saturated stretch): |g|_2 falls. (A lost junction is a collapse event.)
-            if (nt != ng || tn < gn || (tn <= gn + ROWTOL * vs && t2 < g2)) { acc = true; break; }
+            // a junction leaving the wall it was saturated onto changes the structure: the residuals either side are
+            // different models (discontinuous across the swap), not compared; the next iteration is the new one's Newton
+            bool leave = false;
+            for (int k = 0; k < nu; ++k) leave |= onw[k] && fabs(dt[k]) > uj[k];
+            if (leave || nt != ng || tn < gn || (tn <= gn + ROWTOL * vs && t2 < g2)) {
+                acc = true;
+                for (int k = 0; k < nu; ++k) onw[k] = satk[k];
+                break;
+            }
         }
         if (!acc) {                                     // back to the last iterate, so the plan left behind is its plan
             for (int q = 0; q < nsa_; ++q) sa_[q].fix2 = fix2s[q];
