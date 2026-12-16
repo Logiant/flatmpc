@@ -1090,6 +1090,15 @@ bool StateSolver::junctions(double* y, int max_its, int* outer) {
             return false;
         }
     }
+    {   // the cap is policy: a plan within the box acceptance is taken as a stall's is (a junction whose column is at the
+        // lsq damping converges linearly towards a residual already far inside it)
+        double g[2 * MAXSA], vs, gn = 0.0;
+        int ng;
+        if (gres(y, g, &ng, &vs)) {
+            for (int i = 0; i < ng; ++i) gn = fmax(gn, fabs(g[i]));
+            if (gn <= BOXTOL * vs) { jtol_ = BOXTOL * vs; return true; }
+        }
+    }
     if (tieq_ >= 0) collapsed_ = -3;
     strcpy(why_, "junction Newton iteration cap");
     return false;
@@ -1910,13 +1919,20 @@ bool StateSolver::run(StateResult& r) {
         if (viol > TOL_X) {
             // a terminal touch on this chain grows into the arc; a violation next to an arc on the same bound
             // (gap shorter than the arc) extends that arc: the free arc between them dies
+            // another arc of the chain between arc q and [ta, tb]: the gap is not one free arc (no extension across it)
+            auto between = [&](int q, double t0, double t1) {
+                const double g0 = fmin(sa_[q].t2, t1), g1 = fmax(sa_[q].t1, t0);   // the gap between them
+                for (int o = 0; o < nsa_; ++o)
+                    if (o != q && sa_[o].chain == wc && sa_[o].t1 < fmax(g0, g1) && sa_[o].t2 > fmin(g0, g1)) return true;
+                return false;
+            };
             int k = nsa_;
             for (int q = 0; q < nsa_; ++q) {
                 const StateArc& a = sa_[q];
                 if (a.chain != wc) continue;
                 if (touch(a) && tb >= T) k = q;
                 else if (a.tp && a.side == ws && ta <= a.t1 && a.t1 <= tb) k = q;   // a touch inside the violation
-                else if (a.side == ws && !touch(a) && fmax(a.t1 - tb, ta - a.t2) < a.t2 - a.t1) {
+                else if (a.side == ws && !touch(a) && fmax(a.t1 - tb, ta - a.t2) < a.t2 - a.t1 && !between(q, ta, tb)) {
                     k = q;
                     ta = fmin(ta, a.t1);
                     tb = fmax(tb, a.t2);
