@@ -981,7 +981,8 @@ bool StateSolver::junctions(double* y, int max_its, int* outer) {
         bool acc = false, fix2s[MAXSA];
         for (int q = 0; q < nsa_; ++q) fix2s[q] = sa_[q].fix2;
         // halving ends when no junction moves beyond its own accuracy uj (a shorter step is no step); at least 8
-        // halvings. shortcut: the 1/256 minimum is policy (as the continuation's hmin)
+        // halvings. A collapse is declared at 8 halvings (a step that 1/256 of Newton's still collapses: the arc goes,
+        // else the steps crawl geometrically towards it). shortcut: both 1/256 are policy (as the continuation's hmin)
         double afl = 1.0 / 256;
         for (int k = 0; k < nu; ++k) if (d[k] != 0.0) afl = fmin(afl, uj[k] / fabs(d[k]));
         for (double al = 1.0; al >= afl; al *= 0.5) {
@@ -1004,7 +1005,7 @@ bool StateSolver::junctions(double* y, int max_its, int* outer) {
                     for (int o = 0; o < q; ++o)
                         if (sa_[o].chain == s.chain && s.t1 < sa_[o].t2 && sa_[o].t1 < s.t2) bad = true;
                     if (!touch(s) && !s.tp && s.t2 - s.t1 <= TEPS * T) {   // collapse only if no shorter step avoids it
-                        if (0.5 * al < afl) { collapsed_ = q; return false; }
+                        if (al <= 1.0 / 256) { collapsed_ = q; return false; }
                         bad = true;
                     }
                 }
@@ -1058,6 +1059,10 @@ bool StateSolver::junctions(double* y, int max_its, int* outer) {
             // different models (discontinuous across the swap), not compared; the next iteration is the new one's Newton
             bool leave = false;
             for (int k = 0; k < nu; ++k) leave |= onw[k] && fabs(dt[k]) > uj[k];
+            // below 8 halvings the search looks for a root behind a kink of the residual (Newton's step far beyond it):
+            // such a step must lower |g| at least as the linear model promises at the 8th halving, (1 - 1/256) |g|; else
+            // a stall at a nonzero minimum of |g| crawls on rounding-size decreases
+            if (al < 1.0 / 256 && !(tn <= (1.0 - 1.0 / 256) * gn)) continue;
             if (leave || tn < gn || (nt == ng && tn <= gn + ROWTOL * vs && t2 < g2)) {
                 acc = true;
                 for (int k = 0; k < nu; ++k) onw[k] = satk[k];
