@@ -922,11 +922,11 @@ bool StateSolver::junctions(double* y, int max_its, int* outer) {
         for (int i = 0; i < ny; ++i) y0[i] = y[i];
         for (int k = 0; k < nu; ++k) tau0[k] = *tv[k];
         if (!lsq(J, g, ng, nu, N, d)) { strcpy(why_, "singular junction Jacobian"); return false; }
-        // Newton does not change the structure: a junction's residual is one polynomial model only inside its piece of the
-        // walk. The boundary is the one the step creates: a junction and an event (a thrust switch, matched by its rows in
-        // both walks, or another junction) that change order between the iterate's walk and the trial's. Both move, so the
-        // crossing is placed by the secant on their gap; the step is cut to land the junction just past it, by its own
-        // accuracy uj, so the next iteration linearises the new structure (its one-sided Jacobian).
+        // Newton crosses events freely (v_j is continuous through a thrust switch). Where it stalls, the cause is the
+        // boundary the step creates: a junction and an event (a thrust switch, matched by its rows in both walks, or
+        // another junction) that changed order between the iterate's walk and the trial's, where the residual's model
+        // changes. Both move, so the crossing is placed by the secant on their gap, and the junction lands just past it
+        // (its own accuracy uj): the next iteration linearises the new structure (its one-sided Jacobian).
         double uj[2 * MAXSA], ot[MAXJ_E];
         uint16_t om[MAXJ_E];
         const int n0 = ev_[0].narcs;
@@ -969,7 +969,7 @@ bool StateSolver::junctions(double* y, int max_its, int* outer) {
         // shortcut: 1/256 (8 halvings, also the collapse test below) is fail-fast policy, as the continuation's hmin: halving
         // instead to the noise of |g| (al gn <= 2 ROWTOL vs) kept the converged set but took 2.2x the Newton steps
         bool located = false;
-        int sec = 0;
+        double acx = 1.0;                                // the nearest crossing the trials created
         for (double al = 1.0; al >= 1.0 / 256; al *= 0.5) {
             for (int q = 0; q < nsa_; ++q) sa_[q].fix2 = fix2s[q];
             for (int k = 0; k < nu; ++k) *tv[k] = tau0[k] + al * d[k];
@@ -992,17 +992,42 @@ bool StateSolver::junctions(double* y, int max_its, int* outer) {
             double gt[2 * MAXSA], vt;
             int nt;
             if (!inner(y, max_its) || !gres(y, gt, &nt, &vt)) break;   // shorter steps rarely help: fail fast
-            // shortcut: 8 secant refinements of one crossing is policy (superlinear: rarely more than 2)
-            const double ac = crossing(al);
-            if (ac < al && sec < 8) { ++sec; located = true; al = 2 * ac; continue; }   // (the loop halves al)
-            // a located crossing is an event step: the residuals on either side are different models, not compared
+            // an event step (stall fallback below): the residuals on either side are different models, not compared
             if (located) { acc = true; break; }
+            const double ac = crossing(al);
+            if (ac < al) acx = fmin(acx, ac);
             double tn = 0.0, t2 = 0.0, g2 = 0.0;
             for (int i = 0; i < nt; ++i) { tn = fmax(tn, fabs(gt[i])); t2 += gt[i] * gt[i]; }
             for (int i = 0; i < ng; ++i) g2 += g[i] * g[i];
             // the max-norm can't tell (its component held to the residual's accuracy ROWTOL vs, the stop: e.g. v_j at a
             // thrust bound on a saturated stretch): |g|_2 falls
             if (nt != ng || tn < gn || (tn <= gn + ROWTOL * vs && t2 < g2)) { acc = true; break; }   // (a lost junction is a collapse event)
+        }
+        // stalled with a crossing: step to it (secant refined on the trial walk; shortcut: 8 refinements is policy)
+        for (int sec = 0; !acc && acx < 1.0 && sec < 8; ++sec) {
+            const double al = acx;
+            for (int q = 0; q < nsa_; ++q) sa_[q].fix2 = fix2s[q];
+            for (int k = 0; k < nu; ++k) *tv[k] = tau0[k] + al * d[k];
+            for (int q = 0; q < nsa_; ++q) if (sa_[q].tp) sa_[q].t2 = sa_[q].t1;
+            bool bad = false;
+            for (int q = 0; q < nsa_; ++q) {
+                StateArc& s = sa_[q];
+                if (!s.fix2 && s.t2 >= T * (1 - TEPS)) { s.t2 = T; s.fix2 = true; }
+                if (s.fix2 && !s.fix1 && s.t1 >= T * (1 - TEPS)) s.t1 = T;
+                bad |= !s.fix1 && s.t1 <= TEPS * T;
+                bad |= !touch(s) && !s.tp && s.t2 - s.t1 <= TEPS * T;
+                for (int o = 0; o < q; ++o) bad |= sa_[o].chain == s.chain && s.t1 < sa_[o].t2 && sa_[o].t1 < s.t2;
+            }
+            if (bad) break;
+            for (int i = 0; i < ny; ++i) y[i] = y0[i] - al * zd[i];
+            double gt[2 * MAXSA], vt;
+            int nt;
+            if (!inner(y, max_its) || !gres(y, gt, &nt, &vt)) break;
+            const double ac = crossing(al);
+            if (ac < al) { acx = ac; continue; }         // the walk crossed before: refine
+            // landed: crossed (the walk shows it changed order at this al) or not yet (the secant fell short): refine
+            located = true;
+            acc = true;
         }
         if (!acc) {                                     // back to the last iterate, so the plan left behind is its plan
             for (int q = 0; q < nsa_; ++q) sa_[q].fix2 = fix2s[q];
