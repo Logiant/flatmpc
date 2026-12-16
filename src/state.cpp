@@ -1591,6 +1591,20 @@ bool StateSolver::run(StateResult& r) {
     seq[0] = 0;
     if (!inner(y, cap)) why = why_;
     for (int pass = 0; !why && pass < 3 * MAXSA + 3; ++pass) {
+        // gap death: two arcs on one bound whose gap is within time rounding are one arc (the second's entry and its
+        // atom go; a shrink or a step can leave two arcs meeting at a point, whose two junctions there are degenerate)
+        for (bool merged = true; merged;) {
+            merged = false;
+            for (int q = 0; q < nsa_ && !merged; ++q)
+                for (int o = 0; o < nsa_ && !merged; ++o) {
+                    if (o == q || sa_[o].chain != sa_[q].chain || sa_[o].side != sa_[q].side || touch(sa_[q]) || touch(sa_[o])) continue;
+                    if (!(sa_[o].t1 >= sa_[q].t1 && sa_[o].t1 - sa_[q].t2 <= TEPS * T)) continue;   // o starts at q's end
+                    sa_[q].t2 = fmax(sa_[q].t2, sa_[o].t2); sa_[q].fix2 = sa_[q].fix2 || sa_[o].fix2; sa_[q].tp = false;
+                    unsigned keep = gone;
+                    drop(o, y, &keep);
+                    merged = true;
+                }
+        }
         if (nsa_) {
             collapsed_ = -1;
             if (!junctions(y, cap, &r.outer)) {
