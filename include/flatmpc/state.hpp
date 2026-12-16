@@ -117,7 +117,9 @@ private:
     int collapsed_;                  // junctions: arc that collapsed; -2: stalled at a solved plan
     bool cut_ = false;               // run: cut an arc where eta < 0 (fallback after a stalled continuation)
     int tieq_ = -1, tiec_ = -1;      // junctions (collapsed_ == -3): entry arc tieq_ met chain tiec_'s exit
-    void sync(StateArc* a, int n) const;   // tied entries onto their exits (a tie whose exit is gone is dropped)
+    void sync(StateArc* a, int n) const;
+    bool pzero(const double Pv[MAXM][MAXM], int j) const;   // projector row j zero to rounding: the thrust box holds v_j
+    bool prow(const Ev& e, int a, int j, const double* c, const double* y) const;   // pzero on arc a of e   // tied entries onto their exits (a tie whose exit is gone is dropped)
     mutable bool jump_ = false;      // check: lpsign takes every arc (a stalled junction Newton: jump junction?)
 
     struct Hom;                      // continuation client (continuation() in state.cpp)

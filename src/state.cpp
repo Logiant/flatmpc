@@ -694,6 +694,25 @@ void StateSolver::sync(StateArc* a, int n) const {
     }
 }
 
+bool StateSolver::pzero(const double Pv[MAXM][MAXM], int j) const {
+    const Solver& B = base_;
+    double pj = 0.0, rj = 0.0;
+    for (int l = 0; l < B.m_; ++l) {
+        double r = 0.0;
+        for (int kk = 0; kk < B.m_; ++kk) r += fabs(B.Lci_[kk][j] * B.Lci_[kk][l]);
+        pj = fmax(pj, fabs(Pv[j][l])); rj = fmax(rj, r);
+    }
+    return pj <= 64 * EPS * rj;
+}
+
+bool StateSolver::prow(const Ev& e, int a, int j, const double* c, const double* y) const {
+    double t0, t1, Wc[MAXM][4], Pv[MAXM][MAXM], Vv[MAXM][4], phi[2 * MAXM][4], sig[MAXM][4];
+    bool has[2 * MAXM];
+    base_.span(e.tau, e.narcs, a, &t0, &t1);
+    wpoly(c, y, sa_, nsa_, 0.5 * (t0 + t1), Wc, e.S[a] >> 8);
+    return kkt(e.S[a], Wc, Pv, Vv, phi, has, sig) && pzero(Pv, j);
+}
+
 // junction residuals v_j(t1-) and v_j(t2+) of the plan in ev_[0] (y converged, H_ its Newton matrix).
 // With J: their exact Jacobian in the free junction times (row-major, ng x ng), by the implicit function
 // theorem through the inner KKT: dg/dth = g_th - g_y H^-1 F_th. For fixed y every piece is a fixed
@@ -727,15 +746,7 @@ bool StateSolver::gres(const double* y, double* g, int* ng, double* vs, double* 
     // control continuity; v_j held by the thrust box (its projector row 0 to rounding) at 0 -> continuity holds
     // identically (the time is left to the certificate's touchdown); held at a value beyond v's precision (ROWTOL vs)
     // -> v jumps (a constraint-to-constraint junction): only the state is smooth, the jump junction.
-    auto held = [&](int j, double vj) {
-        double pj = 0.0, rj = 0.0;
-        for (int l = 0; l < B.m_; ++l) {
-            double r = 0.0;
-            for (int kk = 0; kk < B.m_; ++kk) r += fabs(B.Lci_[kk][j] * B.Lci_[kk][l]);
-            pj = fmax(pj, fabs(Pv[j][l])); rj = fmax(rj, r);
-        }
-        return pj <= 64 * EPS * rj && fabs(vj) > ROWTOL * *vs;
-    };
+    auto held = [&](int j, double vj) { return pzero(Pv, j) && fabs(vj) > ROWTOL * *vs; };
     // jump junction residual: dJ/dtj = phi(tj-) - phi(tj+), phi = 1/2 v'Rv - w'v (the dual integrand; the Hamiltonian's
     // jump), a simple root where v jumps. In v units: divided by |R (v- - v+)|. Its time derivative (envelope theorem)
     // -wdot . (v- - v+), its y derivative -F_th (the integrand's jump, as below).
@@ -1002,13 +1013,25 @@ bool StateSolver::junctions(double* y, int max_its, int* outer) {
                 // ends' own bands excluded)
                 const Ev& e1 = ev_[0];
                 bool sat = false;
+                double cy[MAXN];
+                cvec(y, cy);
+                // a wall is an event that changes the junction's residual form: another junction, or a thrust event
+                // where the box starts / stops holding the junction's v_j (a held v_j = 0 makes the residual identically
+                // 0, a band of false roots). Other thrust switches keep the form (v is C0 there): no wall
+                auto wall = [&](int a, int j) {
+                    for (int q = 0; q < nsa_; ++q)
+                        if ((!sa_[q].fix1 && fabs(sa_[q].t1 - e1.tau[a]) <= TEPS * T) ||
+                            (!sa_[q].fix2 && fabs(sa_[q].t2 - e1.tau[a]) <= TEPS * T)) return true;
+                    return prow(e1, a, j, cy, y) != prow(e1, a + 1, j, cy, y);
+                };
                 for (int k = 0; k < nu; ++k) {
                     if (dt[k] == 0.0) continue;
                     const double sg = dt[k] > 0.0 ? 1.0 : -1.0, t0k = tau0[k], t1k = tau0[k] + dt[k];
                     double w = t1k;
                     for (int a = 0; a + 1 < e1.narcs; ++a) {
                         const double ta = e1.tau[a];
-                        if (sg * (ta - t0k) > uj[k] && sg * (t1k - ta) > uj[k] && sg * (ta - w) < 0.0) w = ta;
+                        if (sg * (ta - t0k) > uj[k] && sg * (t1k - ta) > uj[k] && sg * (ta - w) < 0.0 &&
+                            wall(a, sa_[kq[k]].chain)) w = ta;
                     }
                     if (w != t1k) { dt[k] = w - t0k; sat = satk[k] = true; }
                 }
@@ -1019,13 +1042,15 @@ bool StateSolver::junctions(double* y, int max_its, int* outer) {
             double tn = 0.0, t2 = 0.0, g2 = 0.0;
             for (int i = 0; i < nt; ++i) { tn = fmax(tn, fabs(gt[i])); t2 += gt[i] * gt[i]; }
             for (int i = 0; i < ng; ++i) g2 += g[i] * g[i];
+            // a step that loses a junction (an exit riding to T) changes the structure: only when |g| still falls (else
+            // Newton, not the homotopy, picked the structure: r03_T left its root that way).
             // the max-norm can't tell (its component held to the residual's accuracy ROWTOL vs, the stop: e.g. v_j at a
             // thrust bound on a saturated stretch): |g|_2 falls. (A lost junction is a collapse event.)
             // a junction leaving the wall it was saturated onto changes the structure: the residuals either side are
             // different models (discontinuous across the swap), not compared; the next iteration is the new one's Newton
             bool leave = false;
             for (int k = 0; k < nu; ++k) leave |= onw[k] && fabs(dt[k]) > uj[k];
-            if (leave || nt != ng || tn < gn || (tn <= gn + ROWTOL * vs && t2 < g2)) {
+            if (leave || tn < gn || (nt == ng && tn <= gn + ROWTOL * vs && t2 < g2)) {
                 acc = true;
                 for (int k = 0; k < nu; ++k) onw[k] = satk[k];
                 // an exit saturated onto another chain's entry (or the reverse): they met (a merge if Newton then stalls)
