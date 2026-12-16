@@ -976,9 +976,12 @@ bool StateSolver::junctions(double* y, int max_its, int* outer) {
             double gt[2 * MAXSA], vt;
             int nt;
             if (!inner(y, max_its) || !gres(y, gt, &nt, &vt)) break;   // shorter steps rarely help: fail fast
-            double tn = 0.0;
-            for (int i = 0; i < nt; ++i) tn = fmax(tn, fabs(gt[i]));
-            if (nt != ng || tn < gn) { acc = true; break; }   // the residual falls (a lost junction is a collapse event)
+            double tn = 0.0, t2 = 0.0, g2 = 0.0;
+            for (int i = 0; i < nt; ++i) { tn = fmax(tn, fabs(gt[i])); t2 += gt[i] * gt[i]; }
+            for (int i = 0; i < ng; ++i) g2 += g[i] * g[i];
+            // the max-norm can't tell (its component held to the residual's accuracy ROWTOL vs, the stop: e.g. v_j at a
+            // thrust bound on a saturated stretch): |g|_2 falls
+            if (nt != ng || tn < gn || (tn <= gn + ROWTOL * vs && t2 < g2)) { acc = true; break; }   // (a lost junction is a collapse event)
         }
         if (!acc) {                                     // back to the last iterate, so the plan left behind is its plan
             for (int q = 0; q < nsa_; ++q) sa_[q].fix2 = fix2s[q];
