@@ -689,7 +689,47 @@ bool StateSolver::gres(const double* y, double* g, int* ng, double* vs, double* 
     auto arc = [&](int a) {                              // Vv, Pv of arc a (as vpoly)
         base_.span(e.tau, e.narcs, a, &t0, &t1);
         wpoly(c, y, sa_, nsa_, 0.5 * (t0 + t1), Wc, e.S[a] >> 8);
-        return kkt(e.S[a], Wc, J ? Pv : nullptr, Vv, phi, has, sig);
+        return kkt(e.S[a], Wc, Pv, Vv, phi, has, sig);
+    };
+    // raw w (Wc is Lc^-1 w) at t on the piece holding tm, and its time derivative (the Delta steps are constant)
+    auto wraw = [&](double t, double tm, double* w, double* wd) {
+        for (int l = 0; l < B.m_; ++l) {
+            double s = 0.0, d = 0.0, tp = 1.0;
+            for (int r = 0; r < p.orders[l]; ++r) { s += c[B.off_[l] + r] * tp; if (r + 1 < p.orders[l]) d += (r + 1) * c[B.off_[l] + r + 1] * tp; tp *= t; }
+            for (int q = 0; q < nsa_; ++q) if (sa_[q].chain == l && !sa_[q].fix1 && tm < sa_[q].t1) s += y[n + q];
+            w[l] = s; wd[l] = d;
+        }
+    };
+    // Junction kinds, by the free side (before an entry, after an exit): v_j free there (w moves it) -> v continuous,
+    // control continuity; v_j held by the thrust box (its projector row 0 to rounding) at 0 -> continuity holds
+    // identically (the time is left to the certificate's touchdown); held at a value beyond v's precision (ROWTOL vs)
+    // -> v jumps (a constraint-to-constraint junction): only the state is smooth, the jump junction.
+    auto held = [&](int j, double vj) {
+        double pj = 0.0, rj = 0.0;
+        for (int l = 0; l < B.m_; ++l) {
+            double r = 0.0;
+            for (int kk = 0; kk < B.m_; ++kk) r += fabs(B.Lci_[kk][j] * B.Lci_[kk][l]);
+            pj = fmax(pj, fabs(Pv[j][l])); rj = fmax(rj, r);
+        }
+        return pj <= 64 * EPS * rj && fabs(vj) > ROWTOL * *vs;
+    };
+    // jump junction residual: dJ/dtj = phi(tj-) - phi(tj+), phi = 1/2 v'Rv - w'v (the dual integrand; the Hamiltonian's
+    // jump), a simple root where v jumps. In v units: divided by |R (v- - v+)|. Its time derivative (envelope theorem)
+    // -wdot . (v- - v+), its y derivative -F_th (the integrand's jump, as below).
+    auto jres = [&](const double (*vv)[MAXM], const double* tm, double tj, double* gt, double* dn) {
+        double w0[MAXM], w1[MAXM], wd[MAXM], dv[MAXM], ph = 0.0, d = 0.0, rn = 0.0;
+        wraw(tj, tm[0], w0, wd);
+        wraw(tj, tm[1], w1, wd);
+        for (int l = 0; l < B.m_; ++l) dv[l] = vv[0][l] - vv[1][l];
+        for (int l = 0; l < B.m_; ++l) {
+            const double r0 = B.rI_ ? vv[0][l] : B.vR(l, vv[0]), r1 = B.rI_ ? vv[1][l] : B.vR(l, vv[1]);
+            ph += 0.5 * (vv[0][l] * r0 - vv[1][l] * r1) - (w0[l] * vv[0][l] - w1[l] * vv[1][l]);
+            d -= wd[l] * dv[l];
+            rn = fmax(rn, fabs(B.rI_ ? dv[l] : B.vR(l, dv)));
+        }
+        *dn = rn > 0.0 ? rn : 1.0;
+        *gt = d / *dn;
+        return ph / *dn;
     };
     int k = 0;
     *vs = 0.0;                                   // v's rounding scale: the terms of v_j(t0) over the arcs
@@ -699,8 +739,9 @@ bool StateSolver::gres(const double* y, double* g, int* ng, double* vs, double* 
     }
     double* const Fth = Z_;                      // becomes Z = H^-1 F_th (dy/dth = -Z)
     double pg[2 * MAXSA][MAXM], tjk[2 * MAXSA], tmk[2 * MAXSA], gtk[2 * MAXSA];   // g_y row k, compact
-    double pgb[2 * MAXSA][MAXM], tmb[2 * MAXSA];    // a touch's right side (its residual takes both)
-    bool tpk[2 * MAXSA];
+    double pgb[2 * MAXSA][MAXM], tmb[2 * MAXSA], tmL[2 * MAXSA];   // a touch's right side (its residual takes both)
+    bool tpk[2 * MAXSA], jpk[2 * MAXSA];
+    double jvv[2 * MAXSA][2][MAXM], jdn[2 * MAXSA];   // a jump junction's v on both sides and its scale
     int li[NY];
     for (int l = 0; l < B.m_; ++l)
         for (int r = 0; r < p.orders[l]; ++r) li[B.off_[l] + r] = l;
@@ -727,10 +768,20 @@ bool StateSolver::gres(const double* y, double* g, int* ng, double* vs, double* 
                     g[k++] = gs;
                     continue;
                 }
-                g[k++] = arc(side == 0 ? ab : ab + 1) ? pval(Vv[j], 4, tj) : 0.0;
+                if (!arc(side == 0 ? ab : ab + 1)) { g[k++] = 0.0; continue; }
+                if (!held(j, pval(Vv[j], 4, tj))) { g[k++] = pval(Vv[j], 4, tj); continue; }
+                double vv[2][MAXM], tm[2], gt, dn;
+                bool ok = true;
+                for (int s = 0; s < 2; ++s) {
+                    ok = ok && arc(ab + s);
+                    tm[s] = 0.5 * (t0 + t1);
+                    for (int l = 0; l < B.m_; ++l) vv[s][l] = pval(Vv[l], 4, tj);
+                }
+                g[k++] = ok ? jres(vv, tm, tj, &gt, &dn) : 0.0;
                 continue;
             }
             double vv[2][MAXM], tm[2];
+            bool hj = false;                             // a jump junction: v_j held on the free side
             for (int s = 0; s < 2; ++s) {                // s = 0: arc left of tj, 1: right
                 if (!arc(ab + s)) return false;
                 tm[s] = 0.5 * (t0 + t1);
@@ -742,13 +793,20 @@ bool StateSolver::gres(const double* y, double* g, int* ng, double* vs, double* 
                 } else if (s == side) {
                     for (int l = 0; l < B.m_; ++l) pg[k][l] = Pv[j][l];
                     gtk[k] = gd;
+                    hj = held(j, vv[s][j]);
                 }
             }
             g[k] = tp ? vv[0][j] + vv[1][j] : vv[side][j];
+            jpk[k] = hj && !tp;
+            if (jpk[k]) {
+                g[k] = jres(vv, tm, tj, &gtk[k], &jdn[k]);
+                for (int s = 0; s < 2; ++s) for (int l = 0; l < B.m_; ++l) jvv[k][s][l] = vv[s][l];
+            }
             tjk[k] = tj;
             tmk[k] = tp ? tm[0] : tm[side];
             tpk[k] = tp;
             tmb[k] = tm[1];
+            tmL[k] = tm[0];
             for (int i = 0; i < ny; ++i)                 // F_th (column k), raw nu coordinates
                 Fth[i * ZC + k] = wbasis(i, tj, tm[0]) * vv[0][li[i]] - wbasis(i, tj, tm[1]) * vv[1][li[i]];
             ++k;
@@ -767,7 +825,8 @@ bool StateSolver::gres(const double* y, double* g, int* ng, double* vs, double* 
         for (int a = 0; a < k; ++a) {
             double gy[NY];                               // dv_j/dy at the junction: Pv[j][l] times the w basis
             for (int i = 0; i < ny; ++i)
-                gy[i] = pg[a][li[i]] * wbasis(i, tjk[a], tmk[a]) + (tpk[a] ? pgb[a][li[i]] * wbasis(i, tjk[a], tmb[a]) : 0.0);
+                gy[i] = jpk[a] ? -(wbasis(i, tjk[a], tmL[a]) * jvv[a][0][li[i]] - wbasis(i, tjk[a], tmb[a]) * jvv[a][1][li[i]]) / jdn[a]
+                               : pg[a][li[i]] * wbasis(i, tjk[a], tmk[a]) + (tpk[a] ? pgb[a][li[i]] * wbasis(i, tjk[a], tmb[a]) : 0.0);
             if (B.qf_)
                 for (int i = 0; i < n; ++i) {
                     double h = 0.0;
