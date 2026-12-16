@@ -980,9 +980,11 @@ bool StateSolver::junctions(double* y, int max_its, int* outer) {
         for (int i = 0; i < ny; ++i) for (int k = 0; k < nu; ++k) Zc[i][k] = Z_[i * ZC + k];   // Z_ is overwritten by inner
         bool acc = false, fix2s[MAXSA];
         for (int q = 0; q < nsa_; ++q) fix2s[q] = sa_[q].fix2;
-        // shortcut: 1/256 (8 halvings, also the collapse test below) is fail-fast policy, as the continuation's hmin: halving
-        // instead to the noise of |g| (al gn <= 2 ROWTOL vs) kept the converged set but took 2.2x the Newton steps
-        for (double al = 1.0; al >= 1.0 / 256; al *= 0.5) {
+        // halving ends when no junction moves beyond its own accuracy uj (a shorter step is no step); at least 8
+        // halvings. shortcut: the 1/256 minimum is policy (as the continuation's hmin)
+        double afl = 1.0 / 256;
+        for (int k = 0; k < nu; ++k) if (d[k] != 0.0) afl = fmin(afl, uj[k] / fabs(d[k]));
+        for (double al = 1.0; al >= afl; al *= 0.5) {
             for (int k = 0; k < nu; ++k) dt[k] = al * d[k];
             bool bad = false, ok = true;
             for (int k = 0; k < nu; ++k) satk[k] = false;
@@ -1002,7 +1004,7 @@ bool StateSolver::junctions(double* y, int max_its, int* outer) {
                     for (int o = 0; o < q; ++o)
                         if (sa_[o].chain == s.chain && s.t1 < sa_[o].t2 && sa_[o].t1 < s.t2) bad = true;
                     if (!touch(s) && !s.tp && s.t2 - s.t1 <= TEPS * T) {   // collapse only if no shorter step avoids it
-                        if (al <= 1.0 / 256) { collapsed_ = q; return false; }
+                        if (0.5 * al < afl) { collapsed_ = q; return false; }
                         bad = true;
                     }
                 }
