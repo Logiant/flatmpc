@@ -923,36 +923,41 @@ bool StateSolver::junctions(double* y, int max_its, int* outer) {
         for (int k = 0; k < nu; ++k) tau0[k] = *tv[k];
         if (!lsq(J, g, ng, nu, N, d)) { strcpy(why_, "singular junction Jacobian"); return false; }
         // Newton does not change the structure: a junction's residual is one polynomial model only inside its piece of the
-        // current walk, so the step (scaled as a whole, the Newton direction kept) takes each junction at most to the
-        // nearest event on the side it moves to. A junction reaching one is where the structure changes; the next
-        // iteration linearises the new one.
-        double amax = 1.0;
-        {
-            const Ev& e = ev_[0];
+        // walk. The boundary is the one the step creates: a junction and an event (a thrust switch, matched by its rows in
+        // both walks, or another junction) that change order between the iterate's walk and the trial's. Both move, so the
+        // crossing is placed by the secant on their gap; the step is cut to land the junction just past it, by its own
+        // accuracy uj, so the next iteration linearises the new structure (its one-sided Jacobian).
+        double uj[2 * MAXSA], ot[MAXJ_E];
+        uint16_t om[MAXJ_E];
+        const int n0 = ev_[0].narcs;
+        for (int a = 0; a + 1 < n0; ++a) { ot[a] = ev_[0].tau[a]; om[a] = (uint16_t)(ev_[0].S[a] ^ ev_[0].S[a + 1]); }
+        // tj is known to its root's accuracy, ROWTOL vs over the residual's slope (as the walk's event times): an event
+        // within it is the junction's own (a thrust switch it causes moves with it), its side unknown
+        for (int k = 0; k < nu; ++k) uj[k] = TEPS * T + (k < ng && J[k * nu + k] != 0.0 ? ROWTOL * vs / fabs(J[k * nu + k]) : 0.0);
+        // the al at which the trial (at al) first crosses a structure boundary, the junction landed 2 uj past; al: none
+        auto crossing = [&](double al) {
+            const Ev& e1 = ev_[0];
+            double ac = al;
+            auto cut = [&](double s0, double s1, double u) {
+                if (fabs(s0) <= u || s0 * s1 >= 0.0) return;
+                const double a = al * (s0 + copysign(2 * u, s0)) / (s0 - s1);
+                if (a > 0.0) ac = fmin(ac, a);
+            };
             for (int k = 0; k < nu; ++k) {
                 if (d[k] == 0.0) continue;
-                const double tj = *tv[k];
-                // tj is known to its root's accuracy, ROWTOL vs over the residual's slope (as the walk's event times):
-                // events within it are the junction's own (a thrust switch it causes moves with it)
-                const double uj = TEPS * T + (k < ng && J[k * nu + k] != 0.0 ? ROWTOL * vs / fabs(J[k * nu + k]) : 0.0);
-                double lo = 0.0, hi = T;                 // the events either side of tj
-                for (int a = 0; a + 1 < e.narcs; ++a) {
-                    bool jn = false;                     // another junction: it moves too (below)
-                    for (int o = 0; o < nu; ++o) jn |= o != k && fabs(e.tau[a] - *tv[o]) <= TEPS * T;
-                    if (jn) continue;
-                    if (e.tau[a] < tj - uj) lo = fmax(lo, e.tau[a]);
-                    if (e.tau[a] > tj + uj) hi = fmin(hi, e.tau[a]);
-                }
-                const double room = d[k] > 0.0 ? hi - tj : tj - lo;
-                if (fabs(d[k]) > room) amax = fmin(amax, room / fabs(d[k]));
-                // another junction o closing in: they meet at gap / closing speed (both land on one time; the next
-                // iteration, the two within each other's accuracy, linearises the swapped order)
-                for (int o = 0; o < nu; ++o) {
-                    const double gap = *tv[o] - tj, cl = d[k] - d[o];
-                    if (o != k && fabs(gap) > uj && gap * cl > 0.0 && fabs(cl) > fabs(gap)) amax = fmin(amax, fabs(gap / cl));
+                for (int o = 0; o < nu; ++o)             // another junction: both times known exactly
+                    if (o != k) cut(tau0[o] - tau0[k], *tv[o] - *tv[k], fmax(uj[k], uj[o]));
+                for (int a = 0; a + 1 < n0; ++a) {       // a thrust switch (no pin toggled), matched by its rows
+                    if (om[a] >> 8 || !om[a]) continue;
+                    double t1 = -1.0, bd = HUGE_VAL;
+                    for (int b = 0; b + 1 < e1.narcs; ++b)
+                        if ((uint16_t)(e1.S[b] ^ e1.S[b + 1]) == om[a] && fabs(e1.tau[b] - ot[a]) < bd) { bd = fabs(e1.tau[b] - ot[a]); t1 = e1.tau[b]; }
+                    // shortcut: a switch that vanished in the trial walk is not located (a row's two roots merging)
+                    if (t1 >= 0.0) cut(ot[a] - tau0[k], t1 - *tv[k], uj[k]);
                 }
             }
-        }
+            return ac;
+        };
         double zd[NY];                                   // Z d (Z_ is overwritten by the inner solves)
         for (int i = 0; i < ny; ++i) {
             double s = 0.0;
@@ -963,7 +968,9 @@ bool StateSolver::junctions(double* y, int max_its, int* outer) {
         for (int q = 0; q < nsa_; ++q) fix2s[q] = sa_[q].fix2;
         // shortcut: 1/256 (8 halvings, also the collapse test below) is fail-fast policy, as the continuation's hmin: halving
         // instead to the noise of |g| (al gn <= 2 ROWTOL vs) kept the converged set but took 2.2x the Newton steps
-        for (double al = amax; al >= amax / 256; al *= 0.5) {
+        bool located = false;
+        int sec = 0;
+        for (double al = 1.0; al >= 1.0 / 256; al *= 0.5) {
             for (int q = 0; q < nsa_; ++q) sa_[q].fix2 = fix2s[q];
             for (int k = 0; k < nu; ++k) *tv[k] = tau0[k] + al * d[k];
             for (int q = 0; q < nsa_; ++q) if (sa_[q].tp) sa_[q].t2 = sa_[q].t1;
@@ -976,7 +983,7 @@ bool StateSolver::junctions(double* y, int max_its, int* outer) {
                 for (int o = 0; o < q; ++o)
                     if (sa_[o].chain == s.chain && s.t1 < sa_[o].t2 && sa_[o].t1 < s.t2) bad = true;
                 if (!touch(s) && !s.tp && s.t2 - s.t1 <= TEPS * T) {   // collapse only if no shorter step avoids it
-                    if (al <= amax / 256) { collapsed_ = q; return false; }
+                    if (al <= 1.0 / 256) { collapsed_ = q; return false; }
                     bad = true;
                 }
             }
@@ -985,6 +992,11 @@ bool StateSolver::junctions(double* y, int max_its, int* outer) {
             double gt[2 * MAXSA], vt;
             int nt;
             if (!inner(y, max_its) || !gres(y, gt, &nt, &vt)) break;   // shorter steps rarely help: fail fast
+            // shortcut: 8 secant refinements of one crossing is policy (superlinear: rarely more than 2)
+            const double ac = crossing(al);
+            if (ac < al && sec < 8) { ++sec; located = true; al = 2 * ac; continue; }   // (the loop halves al)
+            // a located crossing is an event step: the residuals on either side are different models, not compared
+            if (located) { acc = true; break; }
             double tn = 0.0, t2 = 0.0, g2 = 0.0;
             for (int i = 0; i < nt; ++i) { tn = fmax(tn, fabs(gt[i])); t2 += gt[i] * gt[i]; }
             for (int i = 0; i < ng; ++i) g2 += g[i] * g[i];
