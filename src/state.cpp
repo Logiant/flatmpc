@@ -922,6 +922,28 @@ bool StateSolver::junctions(double* y, int max_its, int* outer) {
         for (int i = 0; i < ny; ++i) y0[i] = y[i];
         for (int k = 0; k < nu; ++k) tau0[k] = *tv[k];
         if (!lsq(J, g, ng, nu, N, d)) { strcpy(why_, "singular junction Jacobian"); return false; }
+        // Newton does not change the structure: a junction's residual is one polynomial model only inside its piece of the
+        // current walk, so the step (scaled as a whole, the Newton direction kept) takes each junction at most to the
+        // nearest event on the side it moves to. A junction reaching one is where the structure changes; the next
+        // iteration linearises the new one.
+        double amax = 1.0;
+        {
+            const Ev& e = ev_[0];
+            for (int k = 0; k < nu; ++k) {
+                if (d[k] == 0.0) continue;
+                const double tj = *tv[k];
+                // tj is known to its root's accuracy, ROWTOL vs over the residual's slope (as the walk's event times):
+                // events within it are the junction's own (a thrust switch it causes moves with it)
+                const double uj = TEPS * T + (k < ng && J[k * nu + k] != 0.0 ? ROWTOL * vs / fabs(J[k * nu + k]) : 0.0);
+                double lo = 0.0, hi = T;                 // the events either side of tj
+                for (int a = 0; a + 1 < e.narcs; ++a) {
+                    if (e.tau[a] < tj - uj) lo = fmax(lo, e.tau[a]);
+                    if (e.tau[a] > tj + uj) hi = fmin(hi, e.tau[a]);
+                }
+                const double room = d[k] > 0.0 ? hi - tj : tj - lo;
+                if (fabs(d[k]) > room) amax = fmin(amax, room / fabs(d[k]));
+            }
+        }
         double zd[NY];                                   // Z d (Z_ is overwritten by the inner solves)
         for (int i = 0; i < ny; ++i) {
             double s = 0.0;
@@ -932,7 +954,7 @@ bool StateSolver::junctions(double* y, int max_its, int* outer) {
         for (int q = 0; q < nsa_; ++q) fix2s[q] = sa_[q].fix2;
         // shortcut: 1/256 (8 halvings, also the collapse test below) is fail-fast policy, as the continuation's hmin: halving
         // instead to the noise of |g| (al gn <= 2 ROWTOL vs) kept the converged set but took 2.2x the Newton steps
-        for (double al = 1.0; al >= 1.0 / 256; al *= 0.5) {
+        for (double al = amax; al >= amax / 256; al *= 0.5) {
             for (int q = 0; q < nsa_; ++q) sa_[q].fix2 = fix2s[q];
             for (int k = 0; k < nu; ++k) *tv[k] = tau0[k] + al * d[k];
             for (int q = 0; q < nsa_; ++q) if (sa_[q].tp) sa_[q].t2 = sa_[q].t1;
@@ -945,7 +967,7 @@ bool StateSolver::junctions(double* y, int max_its, int* outer) {
                 for (int o = 0; o < q; ++o)
                     if (sa_[o].chain == s.chain && s.t1 < sa_[o].t2 && sa_[o].t1 < s.t2) bad = true;
                 if (!touch(s) && !s.tp && s.t2 - s.t1 <= TEPS * T) {   // collapse only if no shorter step avoids it
-                    if (al <= 1.0 / 256) { collapsed_ = q; return false; }
+                    if (al <= amax / 256) { collapsed_ = q; return false; }
                     bad = true;
                 }
             }
@@ -956,7 +978,7 @@ bool StateSolver::junctions(double* y, int max_its, int* outer) {
             if (!inner(y, max_its) || !gres(y, gt, &nt, &vt)) break;   // shorter steps rarely help: fail fast
             double tn = 0.0;
             for (int i = 0; i < nt; ++i) tn = fmax(tn, fabs(gt[i]));
-            if (nt != ng || tn < gn) { acc = true; break; }
+            if (nt != ng || tn < gn) { acc = true; break; }   // the residual falls (a lost junction is a collapse event)
         }
         if (!acc) {                                     // back to the last iterate, so the plan left behind is its plan
             for (int q = 0; q < nsa_; ++q) sa_[q].fix2 = fix2s[q];
