@@ -705,12 +705,12 @@ bool StateSolver::pzero(const double Pv[MAXM][MAXM], int j) const {
     return pj <= 64 * EPS * rj;
 }
 
-bool StateSolver::prow(const Ev& e, int a, int j, const double* c, const double* y) const {
+bool StateSolver::prow(const Ev& e, int a, int j, const double* c, const double* y, double t, double tol) const {
     double t0, t1, Wc[MAXM][4], Pv[MAXM][MAXM], Vv[MAXM][4], phi[2 * MAXM][4], sig[MAXM][4];
     bool has[2 * MAXM];
     base_.span(e.tau, e.narcs, a, &t0, &t1);
     wpoly(c, y, sa_, nsa_, 0.5 * (t0 + t1), Wc, e.S[a] >> 8);
-    return kkt(e.S[a], Wc, Pv, Vv, phi, has, sig) && pzero(Pv, j);
+    return kkt(e.S[a], Wc, Pv, Vv, phi, has, sig) && pzero(Pv, j) && fabs(pval(Vv[j], 4, t)) > tol;
 }
 
 // junction residuals v_j(t1-) and v_j(t2+) of the plan in ev_[0] (y converged, H_ its Newton matrix).
@@ -718,7 +718,7 @@ bool StateSolver::prow(const Ev& e, int a, int j, const double* c, const double*
 // theorem through the inner KKT: dg/dth = g_th - g_y H^-1 F_th. For fixed y every piece is a fixed
 // polynomial, so F_th is the jump of the integrand at th (thrust events inside a piece keep v continuous)
 // and g_th = v_j'(th). J may point into H_ (written only after H_ is factored).
-bool StateSolver::gres(const double* y, double* g, int* ng, double* vs, double* J, const double* zs, double* dgs) {
+bool StateSolver::gres(const double* y, double* g, int* ng, double* vs, double* J, const double* zs, double* dgs, bool* jf) {
     FLATMPC_PROF_SCOPE(S_GRES);
     const Solver& B = base_;
     const Problem& p = *B.p_;
@@ -798,6 +798,7 @@ bool StateSolver::gres(const double* y, double* g, int* ng, double* vs, double* 
             // control continuity: v_j(t1-) = 0, v_j(t2+) = 0 (v_j = 0 on the arc). This is dJ/dtj = 0
             // when the thrust rows active at the junction do not change.
             if (!J) {
+                if (jf) jf[k] = false;
                 if (tp) {
                     double gs = 0.0;
                     for (int s2 = 0; s2 < 2; ++s2) if (arc(ab + s2)) gs += pval(Vv[j], 4, tj);
@@ -813,6 +814,7 @@ bool StateSolver::gres(const double* y, double* g, int* ng, double* vs, double* 
                     tm[s] = 0.5 * (t0 + t1);
                     for (int l = 0; l < B.m_; ++l) vv[s][l] = pval(Vv[l], 4, tj);
                 }
+                if (jf) jf[k] = true;
                 g[k++] = ok ? jres(vv, tm, tj, &gt, &dn) : 0.0;
                 continue;
             }
@@ -834,6 +836,7 @@ bool StateSolver::gres(const double* y, double* g, int* ng, double* vs, double* 
             }
             g[k] = tp ? vv[0][j] + vv[1][j] : vv[side][j];
             jpk[k] = hj && !tp;
+            if (jf) jf[k] = jpk[k];
             if (jpk[k]) {
                 g[k] = jres(vv, tm, tj, &gtk[k], &jdn[k]);
                 for (int s = 0; s < 2; ++s) for (int l = 0; l < B.m_; ++l) jvv[k][s][l] = vv[s][l];
@@ -953,7 +956,8 @@ bool StateSolver::junctions(double* y, int max_its, int* outer) {
         double* const N = H_ + 4 * MAXSA * MAXSA;
         double g[2 * MAXSA], vs, y0[NY], tau0[2 * MAXSA], d[2 * MAXSA];
         int ng;
-        if (!gres(y, g, &ng, &vs, J)) { strcpy(why_, "junction not found in the walk"); return false; }
+        bool jf0[2 * MAXSA], jft[2 * MAXSA];               // per junction: the jump form (else continuity)
+        if (!gres(y, g, &ng, &vs, J, nullptr, nullptr, jf0)) { strcpy(why_, "junction not found in the walk"); return false; }
         double gn = 0.0;
         for (int i = 0; i < ng; ++i) gn = fmax(gn, fabs(g[i]));
         if (gn <= ROWTOL * vs) { jtol_ = ROWTOL * vs; return true; }   // v is known to the inner solve's ROWTOL (relative)
@@ -1008,21 +1012,20 @@ bool StateSolver::junctions(double* y, int max_its, int* outer) {
                     for (int k = 0; k < nu; ++k) s += Zc[i][k] * dt[k];
                     y[i] = y0[i] - s;
                 }
-                if (!inner(y, max_its) || !gres(y, gt, &nt, &vt)) { ok = false; break; }
+                if (!inner(y, max_its) || !gres(y, gt, &nt, &vt, nullptr, nullptr, nullptr, jft)) { ok = false; break; }
                 // walls of the trial's walk: the event nearest the junction's start between it and its new time (both
                 // ends' own bands excluded)
                 const Ev& e1 = ev_[0];
                 bool sat = false;
                 double cy[MAXN];
                 cvec(y, cy);
-                // a wall is an event that changes the junction's residual form: another junction, or a thrust event
-                // where the box starts / stops holding the junction's v_j (a held v_j = 0 makes the residual identically
-                // 0, a band of false roots). Other thrust switches keep the form (v is C0 there): no wall
+                // a wall is an event that changes the junction's residual form: where the box starts / stops holding the
+                // junction's v_j at a nonzero value (beyond v's accuracy ROWTOL vs: there v jumps, gres's jump junction).
+                // Other events keep the form, v_j C0 there: another chain's junction, a hold at 0 (clamped onto its edge,
+                // the residual is identically 0 there: a false root)
                 auto wall = [&](int a, int j) {
-                    for (int q = 0; q < nsa_; ++q)
-                        if ((!sa_[q].fix1 && fabs(sa_[q].t1 - e1.tau[a]) <= TEPS * T) ||
-                            (!sa_[q].fix2 && fabs(sa_[q].t2 - e1.tau[a]) <= TEPS * T)) return true;
-                    return prow(e1, a, j, cy, y) != prow(e1, a + 1, j, cy, y);
+                    const double ta = e1.tau[a], tl = ROWTOL * vs;
+                    return prow(e1, a, j, cy, y, ta, tl) != prow(e1, a + 1, j, cy, y, ta, tl);
                 };
                 for (int k = 0; k < nu; ++k) {
                     if (dt[k] == 0.0) continue;
@@ -1034,11 +1037,14 @@ bool StateSolver::junctions(double* y, int max_its, int* outer) {
                             wall(a, sa_[kq[k]].chain)) w = ta;
                     }
                     if (w != t1k) { dt[k] = w - t0k; sat = satk[k] = true; }
+                    // the residual's form flipped at the junction itself (its free side's hold at a nonzero value began /
+                    // ended there: no event between to clamp onto): a wall without an event time, approached by halving
+                    else if (nt == ng && jft[k] != jf0[k] && fabs(dt[k]) > uj[k]) { dt[k] *= 0.5; sat = satk[k] = true; }
                 }
                 if (!sat) break;
             }
             if (bad) continue;
-            if (!ok) break;                              // shorter steps rarely help: fail fast
+            if (!ok) continue;                           // the trial's inner solve failed: a shorter step
             double tn = 0.0, t2 = 0.0, g2 = 0.0;
             for (int i = 0; i < nt; ++i) { tn = fmax(tn, fabs(gt[i])); t2 += gt[i] * gt[i]; }
             for (int i = 0; i < ng; ++i) g2 += g[i] * g[i];

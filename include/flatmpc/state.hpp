@@ -119,7 +119,8 @@ private:
     int tieq_ = -1, tiec_ = -1;      // junctions (collapsed_ == -3): entry arc tieq_ met chain tiec_'s exit
     void sync(StateArc* a, int n) const;
     bool pzero(const double Pv[MAXM][MAXM], int j) const;   // projector row j zero to rounding: the thrust box holds v_j
-    bool prow(const Ev& e, int a, int j, const double* c, const double* y) const;   // pzero on arc a of e   // tied entries onto their exits (a tie whose exit is gone is dropped)
+    // arc a of e holds v_j at a nonzero value at t (pzero, |v_j(t)| > tol)
+    bool prow(const Ev& e, int a, int j, const double* c, const double* y, double t, double tol) const;   // tied entries onto their exits (a tie whose exit is gone is dropped)
     mutable bool jump_ = false;      // check: lpsign takes every arc (a stalled junction Newton: jump junction?)
 
     struct Hom;                      // continuation client (continuation() in state.cpp)
@@ -146,7 +147,7 @@ private:
     }
     double wsc(const double* c, const double* y, int j) const;
     bool gres(const double* y, double* g, int* ng, double* vs, double* J = nullptr, const double* zs = nullptr,
-              double* dgs = nullptr);
+              double* dgs = nullptr, bool* jf = nullptr);
     bool tangent(const double* y, double* dth, double* dy);
     bool touch(const StateArc& s) const { return s.fix2 && s.t1 >= base_.p_->T; }
     double tgt(int j, int side) const { const int i = base_.off_[j] + base_.p_->orders[j] - 1; return side > 0 ? xhi_[i] : xlo_[i]; }
