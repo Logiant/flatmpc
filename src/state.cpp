@@ -2470,6 +2470,22 @@ bool StateSolver::run(StateResult& r) {
                 why = why_;
                 break;
             }
+            // the saturated set on one bound is the union: an arc on the same bound that the (extended) violation overlaps
+            // is absorbed into it (two arcs growing together merge)
+            for (bool ab = true; ab;) {
+                ab = false;
+                for (int q = 0; q < nsa_ && !ab; ++q) {
+                    const StateArc& a = sa_[q];
+                    if (q == k || a.chain != wc || a.side != ws || a.tp || touch(a) || !(ta < a.t2 && tb > a.t1)) continue;
+                    ta = fmin(ta, a.t1);
+                    tb = fmax(tb, a.t2);
+                    const bool knew = k == nsa_;
+                    unsigned keep = gone;
+                    drop(q, y, &keep);
+                    if (knew) k = nsa_; else if (q < k) --k;
+                    ab = true;
+                }
+            }
             for (int q = 0; q < nsa_; ++q)
                 if (q != k && sa_[q].chain == wc && ta < sa_[q].t2 && tb > sa_[q].t1) why = "overlapping boundary arcs";
             if (why) break;
