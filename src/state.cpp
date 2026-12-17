@@ -2409,9 +2409,10 @@ bool StateSolver::run(StateResult& r) {
             // Cut it there on that side and solve the junctions again: they have more than one root, and the cut
             // starts Newton next to the one with eta >= 0
             pend = false;                                // Newton from the cut (saturating first undoes it)
-            if (sat_ && eg0_ > sa_[sq].t1 + TEPS * T && eg1_ < sa_[sq].t2 - TEPS * T && nsa_ < MAXSA) {
+            if (sat_ && !cut_ && eg0_ > sa_[sq].t1 + TEPS * T && eg1_ < sa_[sq].t2 - TEPS * T && nsa_ < MAXSA) {
                 // eta < 0 strictly inside the arc: the bound is inactive there, the arc splits; its gap starts as the
-                // stretch where eta < 0
+                // stretch where eta < 0. The homotopy's retry (cut_) cuts the arc's nearer end instead: where the split's gap
+                // has no root (the junctions close it, c07_T), the other arc order
                 StateArc nb = sa_[sq];
                 nb.t1 = eg1_; nb.fix1 = false; nb.tie = -1;
                 sa_[sq].t2 = eg0_; sa_[sq].fix2 = false;
