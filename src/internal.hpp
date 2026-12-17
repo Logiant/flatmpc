@@ -208,7 +208,9 @@ template <class R, class Trial> R ray_search(R slope, R D0, R Dn, R F20, Trial t
             continue;
         }
         if (st > 0) {
-            const bool up = D > D0 + 2 * Dn || (a * slope <= 2 * Dn && F2 < F20);
+            // an ascent is taken as the full step, or inside the ray once its slope has fallen to c2 of the start's (strong
+            // Wolfe curvature condition; shortcut: c2 = 0.9 is the standard Newton value, a declared hyperparameter)
+            const bool up = (D > D0 + 2 * Dn || (a * slope <= 2 * Dn && F2 < F20)) && (a == 1.0 || fabs(g) <= 0.9 * slope);
             if (a == lo || up || (a == 1.0 && g >= -gt) || fabs(g) <= gt) return a;
             if (g > 0) { lo = a; glo = g; if (last > 0) ghi *= 0.5; last = 1; }
             else { hi = a; ghi = g; hv = true; if (last < 0) glo *= 0.5; last = -1; }
