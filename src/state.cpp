@@ -946,8 +946,9 @@ bool StateSolver::tangent(const double* y, double* dth, double* dy) {
 // Experiment (sat_): Newton on the N free junction times, the N junction equations (gres: control continuity where a
 // side is free, the Hamiltonian jump where v jumps), exact Jacobian, full steps. Fails when a step leaves the valid
 // region (arc of length <= 0, overlap, outside (0, T)) or the inner solve fails: the homotopy then takes a shorter s step.
-// The junction Newton (newton0) first; where it fails other than at an arc order event, the Euler-Poisson solve (epn) from
-// the same start: it takes the kinks where a junction meets a thrust switch (c13), which the junction Newton cannot
+// The junction Newton (newton0) first; where it fails (also at an arc order event), the Euler-Poisson solve (epn) from the
+// same start: it takes the kinks where a junction meets a thrust switch (c13), which the junction Newton cannot. Both
+// failing: the junction Newton's arc order event, if it had one, goes to run
 bool StateSolver::newton(double* y, int max_its, int* outer) {
     const int ny = base_.n_ + nsa_;
     double ys[NY];
@@ -955,10 +956,23 @@ bool StateSolver::newton(double* y, int max_its, int* outer) {
     for (int i = 0; i < ny; ++i) ys[i] = y[i];
     for (int q = 0; q < nsa_; ++q) ss[q] = sa_[q];
     if (newton0(y, max_its, outer)) return true;
-    if (evt_[0] >= 0 || collapsed_ >= 0) return false;
+    if (collapsed_ >= 0) return false;
+    const int e0 = evt_[0], e1 = evt_[1], e2 = evt_[2];
+    double yf[NY];
+    StateArc sf[MAXSA];
+    for (int i = 0; i < ny; ++i) yf[i] = y[i];
+    for (int q = 0; q < nsa_; ++q) sf[q] = sa_[q];
     for (int i = 0; i < ny; ++i) y[i] = ys[i];
     for (int q = 0; q < nsa_; ++q) sa_[q] = ss[q];
-    return epn(y, max_its, outer);
+    if (epn(y, max_its, outer)) return true;
+    if (e0 >= 0 && evt_[0] < 0) {                        // epn failed without an event of its own: the junction Newton's
+        for (int i = 0; i < ny; ++i) y[i] = yf[i];
+        for (int q = 0; q < nsa_; ++q) sa_[q] = sf[q];
+        evt_[0] = e0; evt_[1] = e1; evt_[2] = e2;
+        pn_ = 0;
+        if (!inner(y, max_its)) return false;
+    }
+    return false;
 }
 
 // a prescribed set: valid thrust rows, at most m constraints with the pins
