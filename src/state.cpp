@@ -1260,6 +1260,7 @@ bool StateSolver::pres(const double* y, double* g, double* J, double* vs) {
 }
 
 bool StateSolver::newton0(double* y, int max_its, int* outer) {
+    cfix_ = false;
     const double T = base_.p_->T;
     const int ny = base_.n_ + nsa_;
     jtol_ = 0.0;
@@ -1288,7 +1289,18 @@ bool StateSolver::newton0(double* y, int max_its, int* outer) {
         for (int k = 0; k < nu; ++k) {
             double rm = 0.0;
             for (int b = 0; b < nu; ++b) rm = fmax(rm, fabs(J[k * nu + b]));
-            if (!(rm * T <= ROWTOL * vs && fabs(g[k]) <= ROWTOL * vs)) ix[nr++] = k;
+            if (!(rm * T <= ROWTOL * vs && fabs(g[k]) <= ROWTOL * vs)) { ix[nr++] = k; continue; }
+            // its equation holds identically, but a thrust key switches at the same instant: the time is that corner's
+            // (its row's multiplier reaching 0), which this Newton has no equation for; noted (cfix_) for run
+            {
+                const Ev& E = ev_[0];
+                int ab = -1;
+                double bd = HUGE_VAL;
+                for (int a = 0; a + 1 < E.narcs; ++a) { const double dd = fabs(E.tau[a] - *tv[k]); if (dd < bd) { bd = dd; ab = a; } }
+                if (ab >= 0 && bd <= TEPS * T && ((E.S[ab] ^ E.S[ab + 1]) & 0xFFu)) {
+                    cfix_ = true;                        // kept: the certificate judges; rejected, Euler-Poisson places it
+                }
+            }
         }
         double Jr[4 * MAXSA * MAXSA], dr[2 * MAXSA];
         for (int a = 0; a < nr; ++a) {
@@ -2230,6 +2242,7 @@ bool StateSolver::run(StateResult& r) {
     int cuts = 0, exits = 0;
     bool split = false;                                      // a split of the merged junctions tried (once per run)
     bool pend = true;                                        // sat_: arcs changed since the last Newton (saturate first)
+    int cfr = 0;                                             // Euler-Poisson retries at a corner junction
     seq[0] = 0;
     if (!inner(y, cap)) why = why_;
     for (int pass = 0; !why && pass < 3 * MAXSA + 3; ++pass) {
@@ -2531,6 +2544,13 @@ bool StateSolver::run(StateResult& r) {
                 }
                 continue;
             }
+        }
+        // a junction the junction Newton fixed sits on a thrust corner (its time is the corner's, not continuity's): the
+        // Euler-Poisson solve, which has that corner's equation, places it
+        if (!cert && sat_ && cfix_ && cfr < 2) {          // shortcut: 2 tries per run is policy
+            cfix_ = false;
+            ++cfr;
+            if (epn(y, cap, &r.outer)) continue;
         }
         if (!cert) { why = "no valid state multiplier (atom or band sign)"; break; }
         conv = true;

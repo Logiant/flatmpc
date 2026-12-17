@@ -126,6 +126,7 @@ private:
     mutable int nneg_ = 0, negq_[4 * MAXARC_E];
     mutable double neg_[4 * MAXARC_E][2];   // check(): where eta < 0 around the worst point (its piece)
     int evt_[3] = {-1, -1, -1};      // newton(): arc order event (kind, arc, other arc)
+    bool cfix_ = false;              // newton0 fixed a junction whose time is a coincident thrust corner's
     bool sat_ = false;               // experiment (env SAT): saturation arcs + square Newton on the junction times only
     bool newton(double* y, int max_its, int* outer);      // check: lpsign takes every arc (a stalled junction Newton: jump junction?)
     bool newton0(double* y, int max_its, int* outer);     // the junction Newton (newton: it, then epn where it fails)
