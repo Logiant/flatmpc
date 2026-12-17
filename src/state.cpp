@@ -2477,7 +2477,8 @@ bool StateSolver::run(StateResult& r) {
             s.t2 = s.fix2 ? T : tb;
             if (k == nsa_) y[n + nsa_++] = 0.0;
             ++r.inserted;
-            pend = true;
+            pend = !cut_;                                // the homotopy's retry: one insertion, then Newton (saturating every
+                                                         // violation first can build an order Newton cannot undo, c03_T45)
             const bool ok = inner(y, cap);
             if (!ok) {
                 strncpy(det, why_, sizeof det - 1); det[sizeof det - 1] = 0;
