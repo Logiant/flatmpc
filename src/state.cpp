@@ -17,7 +17,8 @@ namespace flatmpc {
 // No heap, no virtuals: P is a plain struct whose calls inline. P provides, for its last accepted point:
 //   void back();                        working point := last accepted point
 //   void predict(double s, double s1);  move the working point along the exact (IFT) path tangent to s1
-//   bool correct(double s1);            Newton corrector at s1 with its events (structure births and deaths)
+//   bool correct(double s1, bool fine); Newton corrector at s1 with its events (structure births and deaths); fine: ds
+//                                       cannot be halved again
 //   void accept();                      last accepted point := working point (now at s1)
 //   bool spent() const;                 iteration budget exhausted: stop now
 //   void restart();                     the direct step 0 -> 1 failed (e.g. rebase the s = 0 problem)
@@ -30,7 +31,7 @@ template <class P> double continuation(P& p, double hmin = 1.0 / 256) {
         const double s1 = (s + ds >= 1.0) ? 1.0 : s + ds;
         p.back();
         p.predict(s, s1);
-        if (p.correct(s1)) {
+        if (p.correct(s1, ds * 0.5 < hmin)) {
             if (s1 >= 1.0) return 1.0;
             p.accept();
             s = s1;
@@ -1547,7 +1548,19 @@ double StateSolver::scan(const double* c, const double* y, int j, int side, doub
     const double T = B.p_->T, b = bnd(j, side);
     double top = B.x0_[B.off_[j] + B.p_->orders[j] - 1], worst = -HUGE_VAL, V[MAXM][4];
     *ta = 0.0; *tb = T;
-    bool pend = tw >= 0.0;
+    pina_ = pinb_ = false;
+    bool pend = tw >= 0.0, prevpin = false;
+    int tbp = -2;                                        // the piece whose last monotone part ended the violation
+    // dip_: the run of f > 0 through tw has a local minimum below a peak on each side by more than the box acceptance
+    // (shallower, the two are one violation to it). The current run: start r0, peak pk, deepest such minimum cand
+    const double dtol = TOL_X * fmax(fabs(b), xsc(B.off_[j] + B.p_->orders[j] - 1));
+    double r0 = -1.0, pk = -HUGE_VAL, cand = HUGE_VAL;
+    bool fd = false;
+    dip_ = false;
+    auto runend = [&](double t) {
+        dip_ |= fd && r0 >= 0.0 && r0 <= tw && t >= tw;
+        r0 = -1.0; pk = -HUGE_VAL; cand = HUGE_VAL; fd = false;
+    };
     for (int a = 0; a < e.narcs; ++a) {
         double t0, t1, av[4], fp[5], red[4], pts[6];
         base_.span(e.tau, e.narcs, a, &t0, &t1);
@@ -1561,8 +1574,11 @@ double StateSolver::scan(const double* c, const double* y, int j, int side, doub
         double dfp[4];                                // fp' (monotone between the crossings of av)
         for (int p = 0; p < 4; ++p) dfp[p] = (p + 1) * fp[p + 1];
         if (e.S[a] & (1u << (8 + j))) {                  // pinned: on the bound, so it bounds a violation next to it
-            if (t1 <= tw) *ta = t1;
-            else if (pend && t0 >= tw) { *tb = t0; pend = false; }
+            if (t1 <= tw) { *ta = t1; pina_ = true; }
+            else if (pend && t0 >= tw) { *tb = t0; pend = false; pinb_ = true; }
+            else if (tbp == a - 1) pinb_ = true;          // the violation ran up to this arc's entry
+            prevpin = true;
+            runend(t0);
             top = topn;
             continue;
         }
@@ -1580,17 +1596,26 @@ double StateSolver::scan(const double* c, const double* y, int j, int side, doub
         double fprev = pval(fp, 5, 0.0);
         for (int i = 0; i < np; ++i) {
             const double f = pval(fp, 5, pts[i]);
+            if (f <= 0) runend(t0 + pts[i]);
+            else {
+                if (r0 < 0.0) r0 = t0 + pts[i];
+                fd |= f - cand > dtol;
+                pk = fmax(pk, f);
+                if (pk - f > dtol) cand = fmin(cand, f);
+            }
             if (f > worst) { worst = f; *twout = t0 + pts[i]; }
             if (i > 0 && (fprev > 0) != (f > 0)) {           // monotone piece: one crossing
                 const double x = t0 + poly_zero(fp, dfp, 5, pts[i - 1], pts[i]);
-                if (f > 0 && x <= tw) *ta = x;
+                if (f > 0 && x <= tw) { *ta = x; pina_ = prevpin && i == 1; }   // the first monotone part after an arc: its exit
                 // the last monotone piece to T staying within TOL_X of the bound: the state is on it up to T
-                if (f <= 0 && pend && x >= tw) { *tb = (a + 1 == e.narcs && i + 1 == np && f >= -TOL_X * fmax(fabs(b), xsc(B.off_[j] + B.p_->orders[j] - 1))) ? T : x; pend = false; }
+                if (f <= 0 && pend && x >= tw) { *tb = (a + 1 == e.narcs && i + 1 == np && f >= -TOL_X * fmax(fabs(b), xsc(B.off_[j] + B.p_->orders[j] - 1))) ? T : x; pend = false; if (i + 1 == np) tbp = a; }
             }
             fprev = f;
         }
+        prevpin = false;
         top = topn;
     }
+    runend(T);
     return worst;
 }
 
@@ -2240,6 +2265,9 @@ bool StateSolver::run(StateResult& r) {
     nsa_ = (r.nsa >= 0 && r.nsa <= MAXSA) ? r.nsa : 0;
     for (int q = 0; q < nsa_; ++q) sa_[q] = r.sa[q];
     const char* why = nullptr;
+    bool dipm = false;                                       // a violation with a dip (scan: dip_) was saturated as one
+    int rgc = -1, rgs = 0;                                   // evh_: a touch released here (its regrowth is no birth)
+    double rgt = 0.0;
     bool conv = false;
     char seq[160], det[64];
     unsigned gone = 0;                                       // chains whose boundary arc collapsed
@@ -2387,6 +2415,7 @@ bool StateSolver::run(StateResult& r) {
         }
         if (sev && release_ >= 0 && (touch(sa_[release_]) || sa_[release_].tp)) {
             pend = true;         // touch with the wrong sign: the bound is not active
+            if (evh_ && sa_[release_].tp) { rgc = sa_[release_].chain; rgs = sa_[release_].side; rgt = sa_[release_].t1; }
             drop(release_, y, &gone);
             if (!inner(y, cap)) why = why_;
             continue;
@@ -2407,16 +2436,22 @@ bool StateSolver::run(StateResult& r) {
             continue;
         }
         const bool late = sq >= 0 && st >= 0.5 * (sa_[sq].t1 + sa_[sq].t2);
-        if (cut_ && viol > TOL_X) ps = 0.0;            // fallback: the sign of an infeasible plan waits for the insertion
-        if (sev && (sat_ || cut_) && ps > TOL_SIGN && sq >= 0 && (late ? !sa_[sq].fix2 : !sa_[sq].fix1 && sa_[sq].tie < 0) && cuts++ < 2 * MAXSA) {
+        if (sev && sat_ && ps > TOL_SIGN && sq >= 0 && (late ? !sa_[sq].fix2 : !sa_[sq].fix1 && sa_[sq].tie < 0) && cuts++ < 2 * MAXSA) {
             // eta < 0 at st: the arc holds the state on the bound where it would leave it.
             // Cut it there on that side and solve the junctions again: they have more than one root, and the cut
             // starts Newton next to the one with eta >= 0
             pend = false;                                // Newton from the cut (saturating first undoes it)
-            if (sat_ && !cut_ && eg0_ > sa_[sq].t1 + TEPS * T && eg1_ < sa_[sq].t2 - TEPS * T && nsa_ < MAXSA) {
+            // the arc came from a violation with a dip: two births the step joined (their arcs apart, a free arc between
+            // them; split here, Newton closes that gap: the false root where both junctions hold trivially, r09 of the
+            // TinyMPC-matched set). The continuation halves the step until they are born apart (at its shortest step
+            // they are one violation to it: split as below)
+            if (sat_ && dipm && !fine_ && eg0_ > sa_[sq].t1 + TEPS * T && eg1_ < sa_[sq].t2 - TEPS * T) {
+                why = "multiplier sign inside an arc saturated over a dip (two births in one step)";
+                break;
+            }
+            if (sat_ && eg0_ > sa_[sq].t1 + TEPS * T && eg1_ < sa_[sq].t2 - TEPS * T && nsa_ < MAXSA) {
                 // eta < 0 strictly inside the arc: the bound is inactive there, the arc splits; its gap starts as the
-                // stretch where eta < 0. The homotopy's retry (cut_) cuts the arc's nearer end instead: where the split's gap
-                // has no root (the junctions close it, c07_T), the other arc order
+                // stretch where eta < 0
                 StateArc nb = sa_[sq];
                 nb.t1 = eg1_; nb.fix1 = false; nb.tie = -1;
                 sa_[sq].t2 = eg0_; sa_[sq].fix2 = false;
@@ -2443,25 +2478,44 @@ bool StateSolver::run(StateResult& r) {
             break;
         }
         if (viol > TOL_X) {
-            // a terminal touch on this chain grows into the arc; a violation next to an arc on the same bound
-            // (gap shorter than the arc) extends that arc: the free arc between them dies
-            // another arc of the chain between arc q and [ta, tb]: the gap is not one free arc (no extension across it)
-            auto between = [&](int q, double t0, double t1) {
-                const double g0 = fmin(sa_[q].t2, t1), g1 = fmax(sa_[q].t1, t0);   // the gap between them
-                for (int o = 0; o < nsa_; ++o)
-                    if (o != q && sa_[o].chain == wc && sa_[o].t1 < fmax(g0, g1) && sa_[o].t2 > fmin(g0, g1)) return true;
-                return false;
-            };
+            dipm |= dip_;
+            // a terminal touch on this chain grows into the arc; a violation that runs into an arc on the same bound
+            // (its start / end is that arc's exit / entry: scan) extends that arc; one apart from it is a new arc (a birth)
+            int qa = -1, qb = -1;                        // the arcs whose exit / entry bound the violation (the nearest)
+            for (int q = 0; q < nsa_; ++q) {
+                const StateArc& a = sa_[q];
+                if (a.chain != wc || a.side != ws || touch(a) || a.tp) continue;
+                if (pina_ && (qa < 0 || fabs(a.t2 - ta) < fabs(sa_[qa].t2 - ta))) qa = q;
+                if (pinb_ && (qb < 0 || fabs(a.t1 - tb) < fabs(sa_[qb].t1 - tb))) qb = q;
+            }
             int k = nsa_;
             for (int q = 0; q < nsa_; ++q) {
                 const StateArc& a = sa_[q];
                 if (a.chain != wc) continue;
                 if (touch(a) && tb >= T) k = q;
                 else if (a.tp && a.side == ws && ta <= a.t1 && a.t1 <= tb) k = q;   // a touch inside the violation
-                else if (a.side == ws && !touch(a) && fmax(a.t1 - tb, ta - a.t2) < a.t2 - a.t1 && !between(q, ta, tb)) {
+                else if (q == qa || q == qb) {
                     k = q;
                     ta = fmin(ta, a.t1);
                     tb = fmax(tb, a.t2);
+                }
+            }
+            if (evh_ && k == nsa_) {
+                // a birth only if a feasible stretch (f < -box acceptance at the gap's middle) separates it from each arc
+                // on this bound (else that arc's end moves: extension), and it is not the regrowth of a touch released here
+                double c[MAXN];
+                cvec(y, c);
+                const double bb = bnd(wc, ws), dt = TOL_X * fmax(fabs(bb), xsc(B.off_[wc] + B.p_->orders[wc] - 1));
+                for (int q = 0; q < nsa_ && k == nsa_; ++q) {
+                    const StateArc& a = sa_[q];
+                    if (a.chain != wc || a.side != ws || a.tp || touch(a)) continue;
+                    const double g0 = a.t2 <= ta ? a.t2 : tb, g1 = a.t2 <= ta ? ta : a.t1;   // the gap between them
+                    if (g1 <= g0 || ws * (topat(c, y, wc, 0.5 * (g0 + g1)) - bb) >= -dt) { k = q; ta = fmin(ta, a.t1); tb = fmax(tb, a.t2); }
+                }
+                if (k == nsa_ && !(rgc == wc && rgs == ws && ta <= rgt && rgt <= tb)) {
+                    bc_ = wc; bs_ = ws; bg_ = peak(y, wc, ws, tw, &btw_);   // the lobe at the worst point
+                    why = "birth";
+                    break;
                 }
             }
             if (k == MAXSA) { why = "state arc capacity FLATMPC_MAXSA exceeded"; break; }
@@ -2497,8 +2551,7 @@ bool StateSolver::run(StateResult& r) {
             s.t2 = s.fix2 ? T : tb;
             if (k == nsa_) y[n + nsa_++] = 0.0;
             ++r.inserted;
-            pend = !cut_;                                // the homotopy's retry: one insertion, then Newton (saturating every
-                                                         // violation first can build an order Newton cannot undo, c03_T45)
+            pend = true;
             const bool ok = inner(y, cap);
             if (!ok) {
                 strncpy(det, why_, sizeof det - 1); det[sizeof det - 1] = 0;
@@ -2725,8 +2778,9 @@ struct StateSolver::Hom {
         for (int i = 0; i < S.base_.n_ + nb; ++i) r.y[i] = yb[i];
     }
     void predict(double s, double s1) { if (!S.sat_) S.predict(r, s1 - s); }
-    bool correct(double s1) {
+    bool correct(double s1, bool fine) {
         S.hs_ = s1;
+        S.fine_ = fine;
         for (int q = 0; q < r.nsa; ++q) r.sa[q].b = S.bnd(r.sa[q].chain, r.sa[q].side);
         ++r.steps;
         return S.run(r);
@@ -2747,13 +2801,15 @@ __attribute__((noinline)) bool StateSolver::homotopy(StateResult& r) {
     for (int i = 0; i < base_.n_; ++i) h.yb[i] = r.y[i];
     double y0[MAXN];
     for (int i = 0; i < base_.n_; ++i) y0[i] = r.y[i];
-    double s = continuation(h);
-    if (s < 1.0 && its_ < cap_) {                       // stalled: once more from s = 0 with the cut at eta < 0
-        h.nb = 0;
-        for (int i = 0; i < base_.n_; ++i) h.yb[i] = y0[i];
-        cut_ = true;
-        s = continuation(h);
-        cut_ = false;
+    const double s = continuation(h);
+    if (s < 1.0 && its_ < cap_) {
+        // stalled: the event homotopy from the last accepted point (optimal for b(s), the same bounds), else from the
+        // arc-free plan
+        h.back();
+        if (s > 0.0 && (evhom(r, s) || its_ >= cap_)) return r.converged;
+        r.nsa = 0;
+        for (int i = 0; i < base_.n_; ++i) r.y[i] = y0[i];
+        return evhom(r, 0.0);
     }
     if (s < 1.0) {
         stalled(r, s);
@@ -2765,6 +2821,7 @@ __attribute__((noinline)) bool StateSolver::homotopy(StateResult& r) {
         r.converged = false;
     }
     hs_ = 1.0;
+    fine_ = true;
     r.iterations = its_;
     return r.converged;
 }
@@ -2782,6 +2839,172 @@ bool StateSolver::solve(StateResult& r) {
     r.cost = HUGE_VAL;
     if (!cold(r)) return false;
     return homotopy(r);
+}
+
+double StateSolver::topat(const double* c, const double* y, int j, double t) const {
+    const Ev& e = ev_[0];
+    double top = base_.x0_[base_.off_[j] + base_.p_->orders[j] - 1], V[MAXM][4], av[4];
+    for (int a = 0; a < e.narcs; ++a) {
+        double t0, t1;
+        base_.span(e.tau, e.narcs, a, &t0, &t1);
+        if (t0 >= t) break;
+        const double L = fmin(t1, t) - t0;
+        if (!(L > 0)) continue;
+        vpoly(e.S, e.tau, e.narcs, a, c, y, sa_, nsa_, V);
+        shift(V[j], 4, t0, av);
+        top += (((av[3] * L / 4 + av[2] / 3) * L + av[1] / 2) * L + av[0]) * L;
+    }
+    return top;
+}
+
+// The free state's local maxima of side (top_j - b) (where an arc holds j, f = 0 by construction: no birth there):
+// interior ones (side v_j falling through 0), a plateau's end (v_j zero to its accuracy at a breakpoint), and T if
+// rising into it. near < 0: the largest; else the one nearest near (a birth's lobe, tracked in s)
+double StateSolver::peak(const double* y, int j, int side, double near, double* tw) const {
+    const Ev& e = ev_[0];
+    const double b = bnd(j, side);
+    double c[MAXN], V[MAXM][4], av[4], fp[5], best = -HUGE_VAL, bd = HUGE_VAL;
+    cvec(y, c);
+    double top = base_.x0_[base_.off_[j] + base_.p_->orders[j] - 1];
+    *tw = -1.0;
+    auto cand = [&](double t, double f) {
+        if (near < 0.0 ? f > best : fabs(t - near) < bd) { best = f; bd = fabs(t - near); *tw = t; }
+    };
+    for (int a = 0; a < e.narcs; ++a) {
+        double t0, t1;
+        base_.span(e.tau, e.narcs, a, &t0, &t1);
+        const double L = t1 - t0;
+        if (!(L > 0)) continue;
+        vpoly(e.S, e.tau, e.narcs, a, c, y, sa_, nsa_, V);
+        shift(V[j], 4, t0, av);
+        fp[0] = side * (top - b);
+        for (int p = 0; p < 4; ++p) fp[p + 1] = side * av[p] / (p + 1);
+        top = side * pval(fp, 5, L) + b;
+        if (e.S[a] & (1u << (8 + j))) continue;
+        double red[4];
+        int k;
+        const double tol = ROWTOL * pscale(V[j], 4, t1);
+        const int rl = strip(av, 4, L, tol, red, &k);
+        if (rl > 0) {
+            Cross cr;
+            crossings(red, rl, k, L, tol, cr);
+            for (int i = 0; i < cr.n; ++i) {
+                const double x = cr.root[i];
+                if (x > 0 && x < L && side * ((3 * av[3] * x + 2 * av[2]) * x + av[1]) < 0) cand(t0 + x, pval(fp, 5, x));
+            }
+        }
+        const double vL = side * pval(av, 4, L);
+        const bool pin1 = a + 1 < e.narcs && (e.S[a + 1] & (1u << (8 + j)));
+        if (!pin1 && (fabs(vL) <= tol || (a + 1 == e.narcs && vL > 0))) cand(t1, pval(fp, 5, L));
+    }
+    return best;
+}
+
+// Event homotopy from the arc-free plan in r (solve's fallback). Steps in s on the junction solver (no saturation: its
+// touch / arc / death events); a new violation apart from the arcs (run: a birth) is located in s, where the bound's
+// free maximum g(s) (peak) reaches 0 (Illinois to the box acceptance), and born there as an interior touch at the peak
+// with atom 0 (the impulse: regular in s where a new arc of length 0 is not), which the corrector carries and grow()
+// widens into its arc.
+bool StateSolver::evhom(StateResult& r, double s0) {
+    Hom h{*this, r, 0};
+    const int n = base_.n_;
+    h.accept();                                          // the start point: r (arc-free at s0 = 0)
+    if (s0 <= 0.0) { hs_ = 1.0; start(h.yb); }           // s = 0: each bound at the arc-free plan's peak over its target
+    sat_ = false;
+    evh_ = true;
+    // step floor: s resolved to the box acceptance (the bound moves by TOL_X of its range): finer than the bound
+    // homotopy's policy floor, the events it located too late (a gap closing past a merge, an arc dying in one step)
+    const double hmin = TOL_X;
+    double s = s0, ds = 1.0 - s0;
+    int births = 0;
+    bool done = false;
+    while (its_ < cap_) {
+        const double s1 = fmin(s + ds, 1.0);
+        h.back(); h.predict(s, s1); bc_ = -1;
+        if (h.correct(s1, false)) {
+            if (s1 >= 1.0) { done = true; break; }
+            h.accept(); s = s1; ds = fmin(2 * ds, 1.0 - s);
+            continue;
+        }
+        // a birth whose lobe lies on an arc of its bound at s: that arc died within the step (too long), no birth
+        for (int q = 0; q < h.nb && bc_ >= 0; ++q)
+            if (h.sb[q].chain == bc_ && h.sb[q].side == bs_ && h.sb[q].t1 <= btw_ && btw_ <= h.sb[q].t2) bc_ = -1;
+        if (bc_ < 0) {
+            // two arcs on one bound growing together: the step may cross their merge (gap 0, no junction order there).
+            // Retry it with the closest such pair as one arc (kept only if it converges)
+            int mq = -1, mo = -1;
+            for (int q = 0; q < h.nb; ++q)
+                for (int o = 0; o < h.nb; ++o)
+                    if (o != q && h.sb[o].chain == h.sb[q].chain && h.sb[o].side == h.sb[q].side && !h.sb[q].tp && !h.sb[o].tp &&
+                        h.sb[o].t1 >= h.sb[q].t2 && (mq < 0 || h.sb[o].t1 - h.sb[q].t2 < h.sb[mo].t1 - h.sb[mq].t2)) { mq = q; mo = o; }
+            if (mq >= 0) {
+                h.back();
+                r.sa[mq].t2 = r.sa[mo].t2; r.sa[mq].fix2 = r.sa[mo].fix2;
+                for (int i = mo; i + 1 < r.nsa; ++i) { r.sa[i] = r.sa[i + 1]; r.y[n + i] = r.y[n + i + 1]; }
+                --r.nsa;
+                bc_ = -1;
+                if (h.correct(s1, false)) {
+                    if (s1 >= 1.0) { done = true; break; }
+                    h.accept(); s = s1; ds = fmin(2 * ds, 1.0 - s);
+                    continue;
+                }
+            }
+            if ((ds *= 0.5) < hmin) break;
+            continue;
+        }
+        // a birth in (s, s1]: g(lo) < 0, g(hi) > 0 (wl, wh: Illinois weights of the end kept twice)
+        int j = bc_, sd = bs_, last = 0;
+        double lo = s, hi = s1, ghi = bg_, glo = 0.0, wl = 0.0, wh = ghi, tw = -1.0, btw = btw_;   // btw: the lobe's time
+        bool lost = false, relo = true;
+        for (int it = 0; it < 100 && !lost; ++it) {
+            if (relo) {                                  // g at lo for this bound (its plan is the accepted one)
+                h.back(); bc_ = -1;
+                if (!h.correct(lo, false)) { lost = true; break; }
+                glo = wl = peak(r.y, j, sd, btw, &tw);
+                relo = false;
+            }
+            if (glo >= -TOL_X * fmax(fabs(bnd(j, sd)), xsc(base_.off_[j] + base_.p_->orders[j] - 1))) break;
+            if (hi - lo <= TEPS) { lost = true; break; }
+            double sm = (lo * wh - hi * wl) / (wh - wl);
+            if (!(sm > lo && sm < hi)) sm = 0.5 * (lo + hi);
+            h.back(); h.predict(s, sm); bc_ = -1;
+            if (h.correct(sm, false)) {
+                h.accept(); s = lo = sm; glo = wl = peak(r.y, j, sd, btw, &tw);
+                btw = tw;
+                if (last == -1) wh *= 0.5;
+                last = -1;
+            } else if (bc_ >= 0) {
+                hi = sm; ghi = wh = bg_; btw = btw_;
+                if (bc_ != j || bs_ != sd) { j = bc_; sd = bs_; relo = true; last = 0; continue; }   // another bound's, earlier
+                if (last == 1) wl *= 0.5;
+                last = 1;
+            } else lost = true;
+        }
+        if (lost || ++births > 4 * MAXSA || r.nsa >= MAXSA) break;
+        StateArc a{};                                    // born at s: a touch at the peak, atom 0
+        a.chain = (int8_t)j; a.side = (int8_t)sd; a.fix1 = a.fix2 = false; a.tp = true; a.tie = -1;
+        a.t1 = a.t2 = tw; a.b = bnd(j, sd);
+        r.sa[r.nsa] = a; r.y[n + r.nsa] = 0.0; ++r.nsa;
+        bc_ = -1;
+        if (!h.correct(s, false)) break;
+        h.accept();
+        ds = fmax(hi - s, hmin);
+    }
+    if (!done) {
+        stalled(r, s);
+        h.back();
+        hs_ = s;
+        nsa_ = r.nsa;
+        for (int q = 0; q < nsa_; ++q) sa_[q] = r.sa[q];
+        if (evaluate(r.y, ev_[0], false)) fill(r);
+        r.converged = false;
+    }
+    sat_ = true;
+    evh_ = false;
+    hs_ = 1.0;
+    fine_ = true;
+    r.iterations = its_;
+    return r.converged;
 }
 
 void StateSolver::eval_u(const StateResult& r, double t, double u[MAXM]) const {

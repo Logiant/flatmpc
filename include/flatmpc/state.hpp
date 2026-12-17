@@ -96,6 +96,7 @@ private:
     mutable int death_ = -1;         // check(): arc whose whole multiplier -side Delta < 0 (run drops it)
     mutable double relt_[MAXSA];     // per arc: where side * sigma last falls through 0 (its exit estimate), -1: none
     double hs_ = 1.0;                // homotopy parameter s: bound(s) = s target + (1 - s) lo_ / hi_
+    bool fine_ = true;               // the continuation's step cannot be halved (or no continuation): run splits a dip's arc
     int nsa_;                        // working arcs (copied to / from StateResult)
     StateArc sa_[MAXSA];
     int ny_;
@@ -115,7 +116,6 @@ private:
     double jtol_ = 0.0;              // junctions(): the stop it accepted |v_j| at (ROWTOL vs, stalled: BOXTOL vs); 0: none
     double xtol(int j) const;        // exit-atom tolerance: jtol_ times d sigma_j / d v (row j of R)
     int collapsed_;                  // junctions: arc that collapsed; -2: stalled at a solved plan
-    bool cut_ = false;               // run: cut an arc where eta < 0 (fallback after a stalled continuation)
     int tieq_ = -1, tiec_ = -1;      // junctions (collapsed_ == -3): entry arc tieq_ met chain tiec_'s exit
     void sync(StateArc* a, int n) const;
     bool pzero(const double Pv[MAXM][MAXM], int j) const;   // projector row j zero to rounding: the thrust box holds v_j
@@ -123,6 +123,8 @@ private:
     bool prow(const Ev& e, int a, int j, const double* c, const double* y, double t, double tol) const;   // tied entries onto their exits (a tie whose exit is gone is dropped)
     mutable bool jump_ = false;
     mutable double eg0_ = 0.0, eg1_ = 0.0;
+    // scan: the violation has a local minimum over the bound (dip_); its start / end is an arc's exit / entry (pina_, pinb_)
+    mutable bool dip_ = false, pina_ = false, pinb_ = false;
     mutable int nneg_ = 0, negq_[4 * MAXARC_E];
     mutable double neg_[4 * MAXARC_E][2];   // check(): where eta < 0 around the worst point (its piece)
     int evt_[3] = {-1, -1, -1};      // newton(): arc order event (kind, arc, other arc)
@@ -144,6 +146,13 @@ private:
     struct Hom;                      // continuation client (continuation() in state.cpp)
     bool run(StateResult& r);
     bool homotopy(StateResult& r);
+    bool evhom(StateResult& r, double s0);   // event homotopy (homotopy's fallback) from s0: births located in s, born as touches
+    // max of side (top_j - b) off the arcs of j (near >= 0: the local maximum nearest that time; *tw: where)
+    double peak(const double* y, int j, int side, double near, double* tw) const;
+    double topat(const double* c, const double* y, int j, double t) const;   // top state of chain j at t (plan ev_[0])
+    bool evh_ = false;               // run: a new violation apart from the arcs is a birth (bc_, bs_; peak bg_ at btw_)
+    int bc_ = -1, bs_ = 0;
+    double bg_ = 0.0, btw_ = 0.0;
     bool cold(StateResult& r);
     void wpoly(const double* c, const double* y, const StateArc* sa, int nsa, double tm, double Wc[MAXM][4],
                uint16_t zero = 0) const;
