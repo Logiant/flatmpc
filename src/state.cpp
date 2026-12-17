@@ -965,10 +965,14 @@ bool StateSolver::newton(double* y, int max_its, int* outer) {
     for (int i = 0; i < ny; ++i) y[i] = ys[i];
     for (int q = 0; q < nsa_; ++q) sa_[q] = ss[q];
     if (epn(y, max_its, outer)) return true;
-    if (e0 >= 0 && evt_[0] < 0) {                        // epn failed without an event of its own: the junction Newton's
-        for (int i = 0; i < ny; ++i) y[i] = yf[i];
-        for (int q = 0; q < nsa_; ++q) sa_[q] = sf[q];
+    if (evt_[0] < 0 || e0 >= 0) {                        // epn failed without an event of its own (or the junction Newton
+        for (int i = 0; i < ny; ++i) y[i] = yf[i];       // had one): back to the junction Newton's state and event, its
+        for (int q = 0; q < nsa_; ++q) sa_[q] = sf[q];   // plan evaluated again (epn leaves its own walk in ev_[0])
         evt_[0] = e0; evt_[1] = e1; evt_[2] = e2;
+        pn_ = 0;
+        if (!inner(y, max_its)) return false;
+        if (e0 < 0) strcpy(why_, "junction Newton and Euler-Poisson solve failed");
+    } else {                                             // epn's own arc order event: its plan, evaluated
         pn_ = 0;
         if (!inner(y, max_its)) return false;
     }
