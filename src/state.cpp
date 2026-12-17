@@ -1224,7 +1224,12 @@ double StateSolver::scan(const double* c, const double* y, int j, int side, doub
         const double topn = side * pval(fp, 5, L) + b;   // top(t1)
         double dfp[4];                                // fp' (monotone between the crossings of av)
         for (int p = 0; p < 4; ++p) dfp[p] = (p + 1) * fp[p + 1];
-        if (e.S[a] & (1u << (8 + j))) { top = topn; continue; }   // pinned: on the bound
+        if (e.S[a] & (1u << (8 + j))) {                  // pinned: on the bound, so it bounds a violation next to it
+            if (t1 <= tw) *ta = t1;
+            else if (pend && t0 >= tw) { *tb = t0; pend = false; }
+            top = topn;
+            continue;
+        }
         int np = 0, k;
         pts[np++] = 0.0;
         // av = shift(V_j, t0): its terms sum to pscale(V_j, t1) (>= pscale(av, L)), in v units; v known to ROWTOL of them
