@@ -372,6 +372,13 @@ bool StateSolver::pset(const double Wc[MAXM][4], uint16_t pin, double t, double 
 // Event walk (Solver::walk) on each piece between boundary-arc junctions
 bool StateSolver::walk(const double* c, const double* y, Ev& e) const {
     FLATMPC_PROF_SCOPE(S_WALK);
+    if (pn_) {                                           // prescribed structure: no event detection
+        for (int i = 0; i + 1 < pn_; ++i) if (!(ptau_[i] > (i ? ptau_[i - 1] : 0.0)) || !(ptau_[i] < base_.p_->T)) return false;
+        e.narcs = pn_;
+        for (int a = 0; a < pn_; ++a) e.S[a] = pS_[a];
+        for (int i = 0; i + 1 < pn_; ++i) e.tau[i] = ptau_[i];
+        return true;
+    }
     const Solver& B = base_;
     const double T = B.p_->T;
     double bp[2 * MAXSA + 2];
@@ -939,7 +946,306 @@ bool StateSolver::tangent(const double* y, double* dth, double* dy) {
 // Experiment (sat_): Newton on the N free junction times, the N junction equations (gres: control continuity where a
 // side is free, the Hamiltonian jump where v jumps), exact Jacobian, full steps. Fails when a step leaves the valid
 // region (arc of length <= 0, overlap, outside (0, T)) or the inner solve fails: the homotopy then takes a shorter s step.
+// The junction Newton (newton0) first; where it fails other than at an arc order event, the Euler-Poisson solve (epn) from
+// the same start: it takes the kinks where a junction meets a thrust switch (c13), which the junction Newton cannot
 bool StateSolver::newton(double* y, int max_its, int* outer) {
+    const int ny = base_.n_ + nsa_;
+    double ys[NY];
+    StateArc ss[MAXSA];
+    for (int i = 0; i < ny; ++i) ys[i] = y[i];
+    for (int q = 0; q < nsa_; ++q) ss[q] = sa_[q];
+    if (newton0(y, max_its, outer)) return true;
+    if (evt_[0] >= 0 || collapsed_ >= 0) return false;
+    for (int i = 0; i < ny; ++i) y[i] = ys[i];
+    for (int q = 0; q < nsa_; ++q) sa_[q] = ss[q];
+    return epn(y, max_its, outer);
+}
+
+// a prescribed set: valid thrust rows, at most m constraints with the pins
+static bool pvalid(uint16_t S, int m, const bool* finite) {
+    if (!valid_set(S & 0xFFu, m, finite)) return false;
+    int na = 0;
+    for (int k = 0; k < 16; ++k) na += (S >> k) & 1u;
+    return na <= m;                                      // kkt's limit (thrust rows act on the inputs, not on the chains)
+}
+
+// a prescribed set the KKT can take: pvalid and its rows (with the pins) independent (kkt's QR; independent of w)
+bool StateSolver::pok(uint16_t S) const {
+    if (!pvalid(S, base_.m_, base_.finite_)) return false;
+    double Wc[MAXM][4] = {}, Vv[MAXM][4], phi[2 * MAXM][4], sig[MAXM][4];
+    bool has[2 * MAXM];
+    return kkt(S, Wc, nullptr, Vv, phi, has, sig);
+}
+
+// the walk's plan as a classical structure: one change per breakpoint. A breakpoint where several change (coincident) is
+// split: releases (keys held on its left) just before it, the pin change at it, catches just after, h0 apart
+bool StateSolver::pstruct(const Ev& E0, double h0, int* pn, uint16_t* pS, double* ptau, int* pj) const {
+    const double T = base_.p_->T;
+    Ev E = {};                                           // walk breakpoints that coincide (to rounding): one breakpoint
+    E.narcs = 0;
+    for (int a = 0; a < E0.narcs; ++a) {
+        if (a && E.narcs > 1 && E0.tau[a - 1] - E.tau[E.narcs - 2] <= TEPS * T) { E.S[E.narcs - 1] = E0.S[a]; continue; }
+        if (a) E.tau[E.narcs - 1] = E0.tau[a - 1];
+        E.S[E.narcs++] = E0.S[a];
+    }
+    int n = 0;
+    pS[n++] = E.S[0];
+    for (int a = 1; a < E.narcs; ++a) {
+        const double tb = E.tau[a - 1], lo = n > 1 ? ptau[n - 2] : 0.0, hi = a < E.narcs - 1 ? E.tau[a] : T;
+        const uint16_t L = pS[n - 1], R = E.S[a];
+        const unsigned ch = L ^ R, keys = ch & 0xFFu, pin = ch & ~0xFFu;
+        if (!ch) continue;
+        if (pin & (pin - 1)) return false;               // two pins at one instant
+        int nr = 0, nc = 0;
+        for (int k = 0; k < 8; ++k) if ((keys >> k) & 1u) { if ((L >> k) & 1u) ++nr; else ++nc; }
+        const double hl = fmin(h0, (tb - lo) / (nr + 1)), hr = fmin(h0, (hi - tb) / (nc + 1));
+        uint16_t cur = L;
+        int ir = 0, ic = 0;
+        for (int k = 0; k < 8; ++k)
+            if (((keys >> k) & 1u) && ((L >> k) & 1u)) {
+                if (n >= MAXARC_E) return false;
+                cur = (uint16_t)(cur & ~(1u << k));
+                ptau[n - 1] = (pin || nc) ? tb - hl * (nr - ir) : tb - hl * (nr - 1 - ir); pj[n - 1] = -1; ++ir;
+                pS[n++] = cur;
+            }
+        if (pin) {
+            if (n >= MAXARC_E) return false;
+            cur = (uint16_t)(cur ^ pin);
+            ptau[n - 1] = tb; pj[n - 1] = -1;
+            for (int q = 0; q < nsa_; ++q) {
+                if (!sa_[q].fix1 && fabs(sa_[q].t1 - tb) <= TEPS * T) pj[n - 1] = 2 * q;
+                if (!sa_[q].fix2 && fabs(sa_[q].t2 - tb) <= TEPS * T) pj[n - 1] = 2 * q + 1;
+            }
+            if (pj[n - 1] < 0) return false;
+            pS[n++] = cur;
+        }
+        for (int k = 0; k < 8; ++k)
+            if (((keys >> k) & 1u) && !((L >> k) & 1u)) {
+                if (n >= MAXARC_E) return false;
+                cur = (uint16_t)(cur | (1u << k));
+                ptau[n - 1] = (pin || nr) ? tb + hr * (ic + 1) : tb + hr * ic; pj[n - 1] = -1; ++ic;
+                pS[n++] = cur;
+            }
+        for (int i = 0; i < n; ++i) if (!pok(pS[i])) return false;
+    }
+    *pn = n;
+    return true;
+}
+
+// Euler-Poisson solve: the walk proposes the structure; every breakpoint (junction, thrust event) is an unknown with its
+// corner equation (pres), Newton on all of them with y from the inner KKT; a piece Newton insists on collapsing is a
+// structure change: the events are reordered by their new times (two toggles of one key that cross close their interval,
+// an event past 0 / T joins the end set), a first crossing stopping the step half way and a repeated one taking effect;
+// a junction past 0 / T or past its arc's other end is run's arc event. Converged: the walk must reproduce the structure,
+// else its structure is solved next
+bool StateSolver::epn(double* y, int max_its, int* outer) {
+    const double T = base_.p_->T;
+    for (int q = 0; q < nsa_; ++q) if (sa_[q].tp || touch(sa_[q])) return newton0(y, max_its, outer);
+    evt_[0] = -1; jtol_ = 0.0; collapsed_ = -1;
+    const double h0 = sqrt(EPS) * T;                     // shortcut: a split breakpoint's first sliver (policy)
+    for (int round = 0; round < 8; ++round) {
+        pn_ = 0;
+        if (!inner(y, max_its)) return false;
+        if (!pstruct(ev_[0], h0, &pn_, pS_, ptau_, pj_)) { pn_ = 0; strcpy(why_, "EP: structure not classical"); return false; }
+        psync();
+        int lev[2] = {-1, -1};                           // the arc event the last step stopped at
+        bool lastx = false;                              // the last step stopped at a crossing
+        bool conv = false;
+        for (int it = 0; it < 60; ++it) {                // shortcut: 60 iterations is policy
+            if (!inner(y, max_its)) { pn_ = 0; return false; }
+            const int nb = pn_ - 1;
+            static double g[MAXJ_E], J[MAXJ_E * MAXJ_E], d[MAXJ_E];
+            double vs;
+            if (!pres(y, g, J, &vs)) { pn_ = 0; strcpy(why_, "EP: residual"); return false; }
+            double gn = 0.0;
+            for (int i = 0; i < nb; ++i) gn = fmax(gn, fabs(g[i]));
+            if (gn <= ROWTOL * vs) { conv = true; jtol_ = ROWTOL * vs; break; }
+            ++*outer;
+            for (int i = 0; i < nb; ++i) d[i] = -g[i];
+            if (!lu_solve(J, nb, nb, d, 1, 1)) { pn_ = 0; strcpy(why_, "EP: singular J"); return false; }
+            // the full step with the events reordered by their new times (each breakpoint carries its change: a key toggle
+            // or a pin): two toggles of one key that cross close their interval; a thrust event past 0 / T joins the end set;
+            // a junction past 0 / T or an entry past its exit is run's event. An invalid set: the step is cut instead
+            bool took = false;
+            for (int tr = 0; tr < 40 && !took; ++tr) {   // shortcut: 40 halvings is policy
+                if (tr) for (int i = 0; i < nb; ++i) d[i] *= 0.5;     // the order this step implies is no structure: shorter
+                double nt[MAXJ_E];
+                unsigned chg[MAXJ_E];
+                bool rm[MAXJ_E] = {};
+                for (int i = 0; i < nb; ++i) { nt[i] = ptau_[i] + d[i]; chg[i] = pS_[i] ^ pS_[i + 1]; }
+                for (int i = 0; i < nb; ++i) {           // same-key toggles crossing: the next toggle of that key
+                    if (rm[i] || (chg[i] >> 8)) continue;
+                    for (int k = i + 1; k < nb; ++k) if (!rm[k] && chg[k] == chg[i]) { if (nt[k] <= nt[i]) rm[i] = rm[k] = true; break; }
+                }
+                int ev = -1, eq = -1;
+                for (int i = 0; i < nb && ev < 0; ++i) {
+                    if (rm[i] || pj_[i] < 0) continue;
+                    const bool ent = !(pj_[i] & 1);              // entry past 0 / exit past T: the arc reaches the end;
+                    if (nt[i] <= 0.0) { ev = ent ? 0 : 2; eq = pj_[i] >> 1; }   // an exit past 0 / entry past T: it collapses
+                    else if (nt[i] >= T) { ev = ent ? 2 : 1; eq = pj_[i] >> 1; }
+                    else if (!(pj_[i] & 1))
+                        for (int k = 0; k < nb; ++k) if (pj_[k] == pj_[i] + 1 && nt[k] <= nt[i]) { ev = 2; eq = pj_[i] >> 1; }
+                }
+                if (ev >= 0 && ev == lev[0] && eq == lev[1]) { evt_[0] = ev; evt_[1] = eq; evt_[2] = -1; pn_ = 0; strcpy(why_, "Newton: arc order event"); return false; }
+                lev[0] = ev; lev[1] = eq;
+                if (ev >= 0) {                           // a first crossing: the step stops half way to that boundary
+                    double al = 1.0;
+                    for (int i = 0; i < nb; ++i) {
+                        if (pj_[i] < 0 || (pj_[i] >> 1) != eq) continue;
+                        if (ev == 0 && d[i] < 0.0) al = fmin(al, 0.5 * ptau_[i] / -d[i]);
+                        if (ev == 1 && d[i] > 0.0) al = fmin(al, 0.5 * (T - ptau_[i]) / d[i]);
+                        if (ev == 2 && !(pj_[i] & 1))
+                            for (int k = 0; k < nb; ++k) if (pj_[k] == pj_[i] + 1 && d[i] > d[k]) al = fmin(al, 0.5 * (ptau_[k] - ptau_[i]) / (d[i] - d[k]));
+                    }
+                    for (int i = 0; i < nb; ++i) { d[i] *= al; nt[i] = ptau_[i] + d[i]; }
+                    for (int i = 0; i < nb; ++i) rm[i] = false;
+                    for (int i = 0; i < nb; ++i) {
+                        if (rm[i] || (chg[i] >> 8)) continue;
+                        for (int k = i + 1; k < nb; ++k) if (!rm[k] && chg[k] == chg[i]) { if (nt[k] <= nt[i]) rm[i] = rm[k] = true; break; }
+                    }
+                }
+                int ord[MAXJ_E], no = 0;
+                uint16_t S0 = pS_[0];
+                for (int i = 0; i < nb; ++i) {
+                    if (rm[i]) continue;
+                    if (nt[i] <= 0.0) { S0 ^= (uint16_t)chg[i]; continue; }
+                    if (nt[i] >= T) continue;
+                    ord[no++] = i;
+                }
+                for (int i = 1; i < no; ++i) for (int k = i; k > 0 && nt[ord[k - 1]] > nt[ord[k]]; --k) { const int x = ord[k]; ord[k] = ord[k - 1]; ord[k - 1] = x; }
+                uint16_t nS[MAXARC_E];
+                double ntau[MAXJ_E];
+                int npj[MAXJ_E];
+                bool okS = pok(S0);
+                nS[0] = S0;
+                for (int k = 0; k < no && okS; ++k) {
+                    nS[k + 1] = (uint16_t)(nS[k] ^ chg[ord[k]]);
+                    ntau[k] = nt[ord[k]]; npj[k] = pj_[ord[k]];
+                    okS = pok(nS[k + 1]) && (k == 0 || ntau[k] > ntau[k - 1]);
+                }
+                bool reord = no != nb;
+                for (int k = 0; k < no && !reord; ++k) reord = ord[k] != k;
+                if (okS && reord && !lastx) {            // a first crossing: the step stops half way to it (fraction to the
+                    double am = 1.0;                     // boundary on the piece lengths); a repeated one changes the structure
+                    for (int a = 0; a <= nb; ++a) {
+                        const double L = (a < nb ? ptau_[a] : T) - (a ? ptau_[a - 1] : 0.0), rate = (a < nb ? d[a] : 0.0) - (a ? d[a - 1] : 0.0);
+                        if (rate < 0.0) am = fmin(am, L / -rate);
+                    }
+                    for (int i = 0; i < nb; ++i) ptau_[i] += 0.5 * am * d[i];
+                    psync();
+                    lastx = true; took = true;
+                    break;
+                }
+                if (okS) {
+                    lastx = false;
+                    pn_ = no + 1;
+                    for (int k = 0; k <= no; ++k) pS_[k] = nS[k];
+                    for (int k = 0; k < no; ++k) { ptau_[k] = ntau[k]; pj_[k] = npj[k]; }
+                    psync();
+                    took = true;
+                }
+            }
+            if (took) continue;
+            pn_ = 0;
+            strcpy(why_, "EP: no step to a valid structure");
+            return false;
+        }
+        if (!conv) { pn_ = 0; strcpy(why_, "EP: iteration cap"); return false; }
+        uint16_t PS[MAXARC_E];
+        const int PN = pn_;
+        for (int a = 0; a < PN; ++a) PS[a] = pS_[a];
+        pn_ = 0;
+        if (!inner(y, max_its)) return false;            // the walk on its own
+        int wn, wj[MAXJ_E];
+        uint16_t wS[MAXARC_E];
+        double wt[MAXJ_E];
+        bool same = pstruct(ev_[0], h0, &wn, wS, wt, wj) && wn == PN;
+        for (int a = 0; same && a < PN; ++a) same = wS[a] == PS[a];
+        if (same) return true;
+    }
+    strcpy(why_, "EP: structure rounds");
+    return false;
+}
+
+void StateSolver::psync() {
+    for (int i = 0; i + 1 < pn_; ++i) if (pj_[i] >= 0) { StateArc& a = sa_[pj_[i] >> 1]; (pj_[i] & 1 ? a.t2 : a.t1) = ptau_[i]; }
+}
+
+// all breakpoints of the prescribed structure: junction (pin change): v_j on the free side; thrust event (one key changes):
+// the key's row function on its free side. J by the implicit function theorem through the inner KKT (as gres)
+bool StateSolver::pres(const double* y, double* g, double* J, double* vs) {
+    const Solver& B = base_;
+    const Problem& p = *B.p_;
+    const Ev& e = ev_[0];
+    const int n = B.n_, ny = n + nsa_, nb = pn_ - 1;
+    double c[MAXN], t0, t1, Wc[MAXM][4], Pv[MAXM][MAXM], Vv[MAXM][4], phi[2 * MAXM][4], sig[MAXM][4];
+    bool has[2 * MAXM];
+    cvec(y, c);
+    auto arc = [&](int a) {
+        base_.span(e.tau, e.narcs, a, &t0, &t1);
+        wpoly(c, y, sa_, nsa_, 0.5 * (t0 + t1), Wc, e.S[a] >> 8);
+        return kkt(e.S[a], Wc, Pv, Vv, phi, has, sig);
+    };
+    *vs = 0.0;
+    for (int a = 0; a < e.narcs; ++a) { if (!arc(a)) return false; for (int j = 0; j < B.m_; ++j) *vs = fmax(*vs, pscale(Vv[j], 4, t0)); }
+    int li[NY];
+    for (int l = 0; l < B.m_; ++l) for (int r = 0; r < p.orders[l]; ++r) li[B.off_[l] + r] = l;
+    for (int q = 0; q < nsa_; ++q) li[n + q] = sa_[q].chain;
+    static double Fth[NY][MAXJ_E], pg[MAXJ_E][MAXM], gtk[MAXJ_E], tmk[MAXJ_E];
+    for (int i = 0; i < nb; ++i) {
+        const double tj = e.tau[i];
+        const unsigned ch = e.S[i] ^ e.S[i + 1];
+        double vv[2][MAXM], tm[2], P2[2][MAXM][MAXM], vd[2][MAXM];
+        for (int s2 = 0; s2 < 2; ++s2) {
+            if (!arc(i + s2)) return false;
+            tm[s2] = 0.5 * (t0 + t1);
+            for (int l = 0; l < B.m_; ++l) {
+                vv[s2][l] = pval(Vv[l], 4, tj);
+                vd[s2][l] = (3 * Vv[l][3] * tj + 2 * Vv[l][2]) * tj + Vv[l][1];
+                for (int l2 = 0; l2 < B.m_; ++l2) P2[s2][l][l2] = Pv[l][l2];
+            }
+        }
+        double ak[MAXM], rhs = 0.0;
+        int fs;
+        if (ch >> 8) {                                   // junction of chain j: v_j on the side without the pin
+            int j = 0;
+            while (!((ch >> (8 + j)) & 1u)) ++j;
+            fs = ((e.S[i] >> (8 + j)) & 1u) ? 1 : 0;
+            for (int l = 0; l < B.m_; ++l) ak[l] = l == j;
+        } else {                                         // thrust event: the one key's row function on the side it is free
+            int kk = 0;
+            while (!((ch >> kk) & 1u)) ++kk;
+            if (ch & ~(1u << kk)) return false;          // two keys at one breakpoint: not a classical corner
+            fs = ((e.S[i] >> kk) & 1u) ? 1 : 0;
+            for (int l = 0; l < B.m_; ++l) { double s2 = B.rI_ ? B.rows_[kk][l] : 0.0; for (int i2 = 0; i2 <= l && !B.rI_; ++i2) s2 += B.rows_[kk][i2] * B.Lc_[l][i2]; ak[l] = s2; }
+            rhs = B.rhs_[kk];
+        }
+        double gv = -rhs, gd = 0.0;
+        for (int l = 0; l < B.m_; ++l) { gv += ak[l] * vv[fs][l]; gd += ak[l] * vd[fs][l]; }
+        g[i] = gv; gtk[i] = gd; tmk[i] = tm[fs];
+        for (int l2 = 0; l2 < B.m_; ++l2) { double s2 = 0.0; for (int l = 0; l < B.m_; ++l) s2 += ak[l] * P2[fs][l][l2]; pg[i][l2] = s2; }
+        for (int i2 = 0; i2 < ny; ++i2) Fth[i2][i] = wbasis(i2, tj, tm[0]) * vv[0][li[i2]] - wbasis(i2, tj, tm[1]) * vv[1][li[i2]];
+    }
+    if (!J) return true;
+    hfin();
+    if (B.qf_)
+        for (int i = 0; i < n; ++i)
+            for (int a = 0; a < nb; ++a) { double f = 0.0; for (int jj = i; jj < n; ++jj) f += B.Cf_[i * MAXN + jj] * Fth[jj][a]; Fth[i][a] = f; }
+    if (!lu_solve(H_, ny, NY, &Fth[0][0], nb, MAXJ_E)) return false;
+    for (int a = 0; a < nb; ++a) {
+        double gy[NY];
+        for (int i2 = 0; i2 < ny; ++i2) gy[i2] = pg[a][li[i2]] * wbasis(i2, e.tau[a], tmk[a]);
+        if (B.qf_) for (int i = 0; i < n; ++i) { double h = 0.0; for (int jj = i; jj < n; ++jj) h += B.Cf_[i * MAXN + jj] * gy[jj]; gy[i] = h; }
+        for (int b = 0; b < nb; ++b) {
+            double s2 = (a == b) ? gtk[a] : 0.0;
+            for (int i2 = 0; i2 < ny; ++i2) s2 -= gy[i2] * Fth[i2][b];
+            J[a * nb + b] = s2;
+        }
+    }
+    return true;
+}
+
+bool StateSolver::newton0(double* y, int max_its, int* outer) {
     const double T = base_.p_->T;
     const int ny = base_.n_ + nsa_;
     jtol_ = 0.0;
@@ -1934,7 +2240,11 @@ bool StateSolver::run(StateResult& r) {
                 const int q = evt_[1];
                 StateArc& a = sa_[q];
                 if (evt_[0] == 1) { a.t2 = T; a.fix2 = true; }                  // exit at T: the arc rides to T
-                else if (evt_[0] == 0) { a.t1 = 0.0; a.fix1 = true; }           // entry at 0: from the start
+                else if (evt_[0] == 0) {                                        // entry at 0: from the start, only with
+                    const double top = base_.x0_[base_.off_[a.chain] + base_.p_->orders[a.chain] - 1];   // x0 on the bound
+                    if (fabs(top - a.b) <= TOL_X * fmax(fabs(a.b), xsc(base_.off_[a.chain] + base_.p_->orders[a.chain] - 1))) { a.t1 = 0.0; a.fix1 = true; }
+                    else drop(q, y, &gone);                                     // (no entry condition): else the violation re-inserts it
+                }
                 else if (evt_[0] == 2) {                                        // length 0: a touch (the bound active
                     if (a.fix2) a.t1 = T;                                       // at one instant); riding to T: the
                     else if (a.fix1) drop(q, y, &gone);                         // terminal touch; from 0: gone
@@ -2150,6 +2460,15 @@ bool StateSolver::run(StateResult& r) {
         }
         if (sat_ && pend) { pend = false; continue; }     // saturated: now Newton on the times
         if (pp > BOXTOL) { why = "PMP verification failed"; break; }
+        {                                                    // an arc from 0 has no entry condition: x0 must be on its bound
+            bool bad0 = false;
+            for (int q = 0; q < nsa_; ++q) {
+                if (!sa_[q].fix1) continue;
+                const double top = base_.x0_[base_.off_[sa_[q].chain] + base_.p_->orders[sa_[q].chain] - 1];
+                bad0 |= fabs(top - sa_[q].b) > TOL_X * fmax(fabs(sa_[q].b), xsc(base_.off_[sa_[q].chain] + base_.p_->orders[sa_[q].chain] - 1));
+            }
+            if (bad0) { why = "arc from 0 with x0 off its bound"; break; }
+        }
         if (hiidx_ >= 0 && hs_ >= 1.0) {                    // homotopy: only the target problem must hold
             snprintf(why_, sizeof why_, "unsupported constraint order: flat state %d violates its bound (relative degree > 1)", hiidx_);
             why = why_;

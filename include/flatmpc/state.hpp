@@ -128,6 +128,17 @@ private:
     int evt_[3] = {-1, -1, -1};      // newton(): arc order event (kind, arc, other arc)
     bool sat_ = false;               // experiment (env SAT): saturation arcs + square Newton on the junction times only
     bool newton(double* y, int max_its, int* outer);      // check: lpsign takes every arc (a stalled junction Newton: jump junction?)
+    bool newton0(double* y, int max_its, int* outer);     // the junction Newton (newton: it, then epn where it fails)
+    // Euler-Poisson solve (epn): a prescribed structure (pieces pS_, breakpoints ptau_), every breakpoint an unknown
+    int pn_ = 0;
+    uint16_t pS_[MAXARC_E];
+    double ptau_[MAXJ_E];
+    int pj_[MAXJ_E];                 // breakpoint i: -1 thrust event, else 2 q + side of the state arc it is
+    void psync();
+    bool pres(const double* y, double* g, double* J, double* vs);
+    bool epn(double* y, int max_its, int* outer);
+    bool pok(uint16_t S) const;
+    bool pstruct(const Ev& E, double h0, int* pn, uint16_t* pS, double* ptau, int* pj) const;
 
     struct Hom;                      // continuation client (continuation() in state.cpp)
     bool run(StateResult& r);
