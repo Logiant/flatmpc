@@ -7,6 +7,7 @@
 
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 namespace flatmpc {
@@ -935,6 +936,102 @@ bool StateSolver::tangent(const double* y, double* dth, double* dy) {
     return true;
 }
 
+// Experiment (sat_): Newton on the N free junction times, the N junction equations (gres: control continuity where a
+// side is free, the Hamiltonian jump where v jumps), exact Jacobian, full steps. Fails when a step leaves the valid
+// region (arc of length <= 0, overlap, outside (0, T)) or the inner solve fails: the homotopy then takes a shorter s step.
+bool StateSolver::newton(double* y, int max_its, int* outer) {
+    const double T = base_.p_->T;
+    const int ny = base_.n_ + nsa_;
+    jtol_ = 0.0;
+    evt_[0] = -1;
+    int last[3] = {-1, -1, -1};                          // the boundary that limited the previous step
+    for (int it = 0; it < 40; ++it) {                    // shortcut: 40 iterations is policy
+        double* tv[2 * MAXSA];
+        int nu = 0;
+        for (int q = 0; q < nsa_; ++q) {
+            if (!sa_[q].fix1 && !touch(sa_[q])) tv[nu++] = &sa_[q].t1;
+            if (!sa_[q].fix2 && !sa_[q].tp) tv[nu++] = &sa_[q].t2;
+        }
+        double* const J = H_;
+        double g[2 * MAXSA], d[2 * MAXSA], vs;
+        int ng;
+        if (!gres(y, g, &ng, &vs, J)) { strcpy(why_, "junction not found in the walk"); return false; }
+        if (ng != nu) { strcpy(why_, "junction system not square"); return false; }
+        double gn = 0.0;
+        for (int i = 0; i < ng; ++i) gn = fmax(gn, fabs(g[i]));
+        if (gn <= ROWTOL * vs) { jtol_ = ROWTOL * vs; return true; }
+        ++*outer;
+        // a junction whose equation holds identically (its row moves its residual by less than the residual's accuracy
+        // ROWTOL vs over the whole horizon, and the residual is within it: v_j held there) has a free time: it is fixed and
+        // its row and column leave the system (Newton on the N' informative junctions)
+        int ix[2 * MAXSA], nr = 0;
+        for (int k = 0; k < nu; ++k) {
+            double rm = 0.0;
+            for (int b = 0; b < nu; ++b) rm = fmax(rm, fabs(J[k * nu + b]));
+            if (!(rm * T <= ROWTOL * vs && fabs(g[k]) <= ROWTOL * vs)) ix[nr++] = k;
+        }
+        double Jr[4 * MAXSA * MAXSA], dr[2 * MAXSA];
+        for (int a = 0; a < nr; ++a) {
+            dr[a] = -g[ix[a]];
+            for (int b = 0; b < nr; ++b) Jr[a * nr + b] = J[ix[a] * nu + ix[b]];
+        }
+        if (!lu_solve(Jr, nr, nr, dr, 1, 1)) { strcpy(why_, "singular junction Jacobian"); return false; }
+        for (int k = 0; k < nu; ++k) d[k] = 0.0;
+        for (int a = 0; a < nr; ++a) d[ix[a]] = dr[a];
+        // the step keeps the arc order: cut to half the distance to the first boundary of it (an arc's length, an entry
+        // at 0, an exit at T, two arcs of a chain meeting). shortcut: the 1/2 (fraction to the boundary) is policy
+        {
+            double dd[MAXSA][2] = {}, amax = HUGE_VAL;
+            for (int q = 0, k = 0; q < nsa_; ++q) {
+                if (!sa_[q].fix1 && !touch(sa_[q])) dd[q][0] = d[k++];
+                if (!sa_[q].fix2 && !sa_[q].tp) dd[q][1] = d[k++];
+                if (sa_[q].tp) dd[q][1] = dd[q][0];
+            }
+            int id[3] = {-1, -1, -1};                    // the limiting boundary: kind (0 entry at 0, 1 exit at T,
+            auto lim = [&](double gap, double rate, int kd, int q, int o) {   // 2 arc length, 3 gap to arc o), arc q
+                if (rate < 0.0 && gap / -rate < amax) { amax = gap / -rate; id[0] = kd; id[1] = q; id[2] = o; }
+            };
+            for (int q = 0; q < nsa_; ++q) {
+                const StateArc& a = sa_[q];
+                if (!a.fix1 && !touch(a)) lim(a.t1, dd[q][0], 0, q, -1);
+                if (!a.fix2) lim(T - a.t2, -dd[q][1], 1, q, -1);
+                if (!touch(a) && !a.tp) lim(a.t2 - a.t1, dd[q][1] - dd[q][0], 2, q, -1);
+                for (int o = 0; o < nsa_; ++o)
+                    if (o != q && sa_[o].chain == a.chain && sa_[o].t2 <= a.t1) lim(a.t1 - sa_[o].t2, dd[q][0] - dd[o][1], 3, q, o);
+            }
+            if (amax >= 1.0) id[0] = -1;
+            // Newton insists on crossing the same boundary of the arc order twice in a row: the structure changes there
+            // (an event of the homotopy, run() applies it); a first crossing is cut half way (an overshoot, e.g. a new
+            // arc's length from its saturation interval). shortcut: the 1/2 (fraction to the boundary) is policy
+            if (id[0] >= 0 && id[0] == last[0] && id[1] == last[1] && id[2] == last[2]) {
+                for (int k = 0; k < 3; ++k) evt_[k] = id[k];
+                strcpy(why_, "Newton: arc order event");
+                return false;
+            }
+            for (int k = 0; k < 3; ++k) last[k] = id[k];
+            if (amax < 1.0) for (int k = 0; k < nu; ++k) d[k] *= 0.5 * amax;
+        }
+        for (int i = 0; i < ny; ++i) {                   // first-order predictor dy = -Z dth (Z_ from gres)
+            double sz = 0.0;
+            for (int k = 0; k < nu; ++k) sz += Z_[i * ZC + k] * d[k];
+            y[i] -= sz;
+        }
+        for (int k = 0; k < nu; ++k) *tv[k] += d[k];
+        for (int q = 0; q < nsa_; ++q) {
+            StateArc& a = sa_[q];
+            if (a.tp) a.t2 = a.t1;
+            if (!a.fix1 && !touch(a) && a.t1 <= TEPS * T) { strcpy(why_, "Newton step: entry at 0"); return false; }
+            if (!a.fix2 && !a.tp && a.t2 >= T * (1 - TEPS)) { strcpy(why_, "Newton step: exit at T"); return false; }
+            if (!touch(a) && !a.tp && a.t2 - a.t1 <= TEPS * T) { collapsed_ = q; strcpy(why_, "Newton step: arc collapsed"); return false; }
+            for (int o = 0; o < q; ++o)
+                if (sa_[o].chain == a.chain && a.t1 < sa_[o].t2 && sa_[o].t1 < a.t2) { strcpy(why_, "Newton step overlapped arcs"); return false; }
+        }
+        if (!inner(y, max_its)) return false;
+    }
+    strcpy(why_, "junction Newton iteration cap");
+    return false;
+}
+
 // Newton (exact Jacobian, gres) on the free junction times: dJ/dt = 0 at each (see gres).
 // false with collapsed_ = q: arc q collapsed (t2 <= t1).
 bool StateSolver::junctions(double* y, int max_its, int* outer) {
@@ -1281,7 +1378,8 @@ double StateSolver::check(const double* y, int* wc, int* ws, double* ta, double*
     xbad_ = xdep_ = false;
     xdp_ = 0;
     xq_ = -1;
-    struct Worst { double v, t; int q; } wps = {0.0, 0.0, -1}, wpd = wps;   // where eta < 0 is worst (the cut)
+    nneg_ = 0;
+    struct Worst { double v, t; int q; double g0, g1; } wps = {0.0, 0.0, -1, 0.0, 0.0}, wpd = wps;   // where eta < 0 is worst (the cut); g0, g1: eta < 0 around it on its piece
     auto up = [](Worst& w, const Worst& o) { if (o.v > w.v) w = o; };
     uint32_t dall = 0, dbad = 0;                         // dependent pinned pieces; those whose computed signs fail
     uint16_t tchs[MAXARC_E];                             // per dependent piece: its touching rows
@@ -1315,7 +1413,7 @@ double StateSolver::check(const double* y, int* wc, int* ws, double* ta, double*
             kkt(e.S[a], Wc, nullptr, Vv, phi, has, sig);
         }
         double pz = 0.0;                                 // dp: this piece's sign test and release
-        Worst wpz = {0.0, 0.0, -1};
+        Worst wpz = {0.0, 0.0, -1, 0.0, 0.0};
         int rq = -1;
         for (int q = 0; q < nsa_; ++q) {
             const int j = sa_[q].chain;
@@ -1336,7 +1434,20 @@ double StateSolver::check(const double* y, int* wc, int* ws, double* ta, double*
             double& pq = dp ? pz : ps;
             const double pv = (sa_[q].side > 0 ? mx : -mn) / nrm;
             pq = fmax(pq, pv);
-            up(dp ? wpz : wps, Worst{pv, t0 + (sa_[q].side > 0 ? tx : tn), q});
+            {                                            // where eta < 0 on this piece (side * dd > 0): its intervals
+                real rr[4];
+                double br[4] = {0.0};
+                int nb = 1;
+                const int nr = roots_le2(dd, 3, rr);
+                for (int i = 0; i < nr; ++i) if (rr[i] > 0.0 && rr[i] < L) br[nb++] = rr[i];
+                br[nb++] = L;
+                for (int i = 1; i < nb; ++i) for (int k = i; k > 1 && br[k - 1] > br[k]; --k) { const double x = br[k]; br[k] = br[k - 1]; br[k - 1] = x; }
+                for (int i = 0; i + 1 < nb; ++i)
+                    if (sa_[q].side * pval(dd, 3, 0.5 * (br[i] + br[i + 1])) > 0.0 && nneg_ < 4 * MAXARC_E) {
+                        negq_[nneg_] = q; neg_[nneg_][0] = t0 + br[i]; neg_[nneg_++][1] = t0 + br[i + 1];
+                    }
+            }
+            up(dp ? wpz : wps, Worst{pv, t0 + (sa_[q].side > 0 ? tx : tn), q, 0.0, 0.0});
             // arc riding to T: sigma_j(T) is the terminal atom of the multiplier, side * sigma_j(T) >= 0;
             // otherwise the arc must leave the bound before T
             if (sa_[q].fix2 && t1 >= T && sa_[q].side * pval(bb, 4, L) < -TOL_SIGN * nrm * T) (dp ? rq : release_) = q;
@@ -1393,6 +1504,17 @@ double StateSolver::check(const double* y, int* wc, int* ws, double* ta, double*
     *psign = ps;
     *ppmp = pp / base_.R_;
     *sq = wps.q;
+    eg0_ = eg1_ = wps.t;                                 // the connected eta < 0 stretch of arc sq around st
+    for (bool grew = true; grew && wps.q >= 0;) {
+        grew = false;
+        for (int i = 0; i < nneg_; ++i) {
+            if (negq_[i] != wps.q) continue;
+            if (neg_[i][0] <= eg1_ + TEPS * T && neg_[i][1] >= eg0_ - TEPS * T &&
+                (neg_[i][0] < eg0_ || neg_[i][1] > eg1_)) {
+                eg0_ = fmin(eg0_, neg_[i][0]); eg1_ = fmax(eg1_, neg_[i][1]); grew = true;
+            }
+        }
+    }
     *st = wps.t;
     return worst;
 }
@@ -1782,6 +1904,7 @@ bool StateSolver::run(StateResult& r) {
     unsigned gone = 0;                                       // chains whose boundary arc collapsed
     int cuts = 0, exits = 0;
     bool split = false;                                      // a split of the merged junctions tried (once per run)
+    bool pend = true;                                        // sat_: arcs changed since the last Newton (saturate first)
     seq[0] = 0;
     if (!inner(y, cap)) why = why_;
     for (int pass = 0; !why && pass < 3 * MAXSA + 3; ++pass) {
@@ -1799,7 +1922,44 @@ bool StateSolver::run(StateResult& r) {
                     merged = true;
                 }
         }
-        if (nsa_) {
+        if (sat_ && nsa_ && !pend) {
+            collapsed_ = -1;
+            const bool nok = newton(y, cap, &r.outer);
+            if (!nok && evt_[0] >= 0) {                    // an arc order event at the boundary Newton insists on crossing
+                const int q = evt_[1];
+                StateArc& a = sa_[q];
+                if (evt_[0] == 1) { a.t2 = T; a.fix2 = true; }                  // exit at T: the arc rides to T
+                else if (evt_[0] == 0) { a.t1 = 0.0; a.fix1 = true; }           // entry at 0: from the start
+                else if (evt_[0] == 2) {                                        // length 0: a touch (the bound active
+                    if (a.fix2) a.t1 = T;                                       // at one instant); riding to T: the
+                    else if (a.fix1) drop(q, y, &gone);                         // terminal touch; from 0: gone
+                    else { a.t1 = a.t2 = 0.5 * (a.t1 + a.t2); a.tp = true; a.tie = -1; }
+                }
+                else {                                                          // gap closed: one arc
+                    const int o = evt_[2];
+                    sa_[o].t2 = a.t2; sa_[o].fix2 = a.fix2;
+                    unsigned keep = gone;
+                    drop(q, y, &keep);
+                }
+                if (!inner(y, cap)) { why = why_; break; }
+                pend = false;                               // Newton on the new order first
+                continue;
+            }
+            if (!nok && collapsed_ >= 0) {                  // death: the arc collapsed to a point, it goes (saturation
+                drop(collapsed_, y, &gone);                 // brings it back if the violation returns)
+                if (!inner(y, cap)) { why = why_; break; }
+                pend = true;
+                continue;
+            }
+            if (!nok) {
+                strncpy(det, why_, sizeof det - 1); det[sizeof det - 1] = 0;
+                sequence(ev_[0].S, ev_[0].narcs, sa_, nsa_, ev_[0].tau, seq, sizeof seq);
+                snprintf(why_, sizeof why_, "arc order rejected: %s (%s)", seq, det);
+                why = why_;
+                break;
+            }
+        }
+        if (nsa_ && !sat_) {
             collapsed_ = -1;
             if (!junctions(y, cap, &r.outer)) {
                 if (collapsed_ >= 0) {                       // collapsed arc: q = 1 touch = drop it
@@ -1852,7 +2012,7 @@ bool StateSolver::run(StateResult& r) {
                 }
             }
         }
-        if (!jump_ && grow(y)) {                         // growth: a touch became an arc
+        if (!sat_ && !jump_ && grow(y)) {                         // growth: a touch became an arc
             if (!inner(y, cap)) why = why_;
             continue;
         }
@@ -1868,18 +2028,25 @@ bool StateSolver::run(StateResult& r) {
             if (!(viol <= TOL_X && ps <= TOL_SIGN && pp <= BOXTOL && release_ < 0 && Fn <= ROWTOL * ev_[0].scale)) break;
             why = nullptr;
         }
-        if (death_ >= 0) {                                   // death: the arc goes; a violation re-inserts it
+        if (sat_ && (viol > TOL_X || pend)) ps = 0.0;       // sat_: saturate first, signs after Newton
+        // sat_: the multiplier-sign events act on a solved, saturated plan (else its signs mean nothing yet). A death
+        // re-saturates; a cut / release / exit move is a new start for Newton (the other root), solved before saturating
+        const bool sev = !sat_ || (!pend && viol <= TOL_X);
+        if (sev && death_ >= 0) {                                     // death: the arc goes; a violation re-inserts it
+            pend = true;
             unsigned keep = gone;
             drop(death_, y, &keep);
             if (!inner(y, cap)) why = why_;
             continue;
         }
-        if (release_ >= 0 && (touch(sa_[release_]) || sa_[release_].tp)) {         // touch with the wrong sign: the bound is not active
+        if (sev && release_ >= 0 && (touch(sa_[release_]) || sa_[release_].tp)) {
+            pend = true;         // touch with the wrong sign: the bound is not active
             drop(release_, y, &gone);
             if (!inner(y, cap)) why = why_;
             continue;
         }
-        if (release_ >= 0) {                                 // exit before T: free t2
+        if (sev && release_ >= 0) {                          // exit before T: free t2
+            pend = false;
             StateArc& s = sa_[release_];
             s.fix2 = false;
             // first-order exit: where side * sigma falls through 0 (a smooth exit has no atom: sigma(t2-) = 0).
@@ -1895,10 +2062,22 @@ bool StateSolver::run(StateResult& r) {
         }
         const bool late = sq >= 0 && st >= 0.5 * (sa_[sq].t1 + sa_[sq].t2);
         if (cut_ && viol > TOL_X) ps = 0.0;            // fallback: the sign of an infeasible plan waits for the insertion
-        if (cut_ && ps > TOL_SIGN && sq >= 0 && (late ? !sa_[sq].fix2 : !sa_[sq].fix1 && sa_[sq].tie < 0) && cuts++ < 2 * MAXSA) {
+        if (sev && (sat_ || cut_) && ps > TOL_SIGN && sq >= 0 && (late ? !sa_[sq].fix2 : !sa_[sq].fix1 && sa_[sq].tie < 0) && cuts++ < 2 * MAXSA) {
             // eta < 0 at st: the arc holds the state on the bound where it would leave it.
             // Cut it there on that side and solve the junctions again: they have more than one root, and the cut
             // starts Newton next to the one with eta >= 0
+            pend = false;                                // Newton from the cut (saturating first undoes it)
+            if (sat_ && eg0_ > sa_[sq].t1 + TEPS * T && eg1_ < sa_[sq].t2 - TEPS * T && nsa_ < MAXSA) {
+                // eta < 0 strictly inside the arc: the bound is inactive there, the arc splits; its gap starts as the
+                // stretch where eta < 0
+                StateArc nb = sa_[sq];
+                nb.t1 = eg1_; nb.fix1 = false; nb.tie = -1;
+                sa_[sq].t2 = eg0_; sa_[sq].fix2 = false;
+                sa_[nsa_] = nb;
+                y[n + nsa_++] = 0.0;
+                if (!inner(y, cap)) { why = why_; break; }
+                continue;
+            }
             StateArc& s = sa_[sq];
             const double mid = 0.5 * (s.t1 + s.t2), eps = TEPS * T;
             if (late) s.t2 = st < s.t2 - eps ? st : 0.5 * (mid + s.t2);
@@ -1939,7 +2118,7 @@ bool StateSolver::run(StateResult& r) {
                 }
             }
             if (k == MAXSA) { why = "state arc capacity FLATMPC_MAXSA exceeded"; break; }
-            if (gone & (1u << wc)) {                         // the arc collapsed but the violation is back
+            if (!sat_ && (gone & (1u << wc))) {             // the arc collapsed but the violation is back
                 snprintf(why_, sizeof why_, "arc order rejected: %s (boundary arc on %c collapsed, violation remains)", seq, CH[wc]);
                 why = why_;
                 break;
@@ -1955,6 +2134,7 @@ bool StateSolver::run(StateResult& r) {
             s.t2 = s.fix2 ? T : tb;
             if (k == nsa_) y[n + nsa_++] = 0.0;
             ++r.inserted;
+            pend = true;
             const bool ok = inner(y, cap);
             if (!ok) {
                 strncpy(det, why_, sizeof det - 1); det[sizeof det - 1] = 0;
@@ -1963,6 +2143,7 @@ bool StateSolver::run(StateResult& r) {
             }
             continue;
         }
+        if (sat_ && pend) { pend = false; continue; }     // saturated: now Newton on the times
         if (pp > BOXTOL) { why = "PMP verification failed"; break; }
         if (hiidx_ >= 0 && hs_ >= 1.0) {                    // homotopy: only the target problem must hold
             snprintf(why_, sizeof why_, "unsupported constraint order: flat state %d violates its bound (relative degree > 1)", hiidx_);
@@ -1983,6 +2164,7 @@ bool StateSolver::run(StateResult& r) {
             // shortcut: no crossing of side * sigma inside the arc (or 2 MAXSA moves spent, policy): rejected
             if (te > sa_[xq_].t1 + TEPS * T && te < sa_[xq_].t2 - TEPS * T && exits++ < 2 * MAXSA) {
                 sa_[xq_].t2 = te;
+                pend = false;
                 if (!inner(y, cap)) {
                     strncpy(det, why_, sizeof det - 1); det[sizeof det - 1] = 0;
                     snprintf(why_, sizeof why_, "arc order rejected: exit moved to the multiplier's zero (%s)", det);
@@ -1995,7 +2177,7 @@ bool StateSolver::run(StateResult& r) {
         }
         // entry: an arc whose state already sits on its bound before t1 (held by the thrust box alone) starts where it
         // touched down; the junctions cannot place it (v_j = 0 there anyway), the multiplier signs (the certificate) do
-        if (!cert && hs_ >= 1.0 && exits < 2 * MAXSA) {   // shortcut: 2 MAXSA moves per run is policy
+        if (!sat_ && !cert && hs_ >= 1.0 && exits < 2 * MAXSA) {   // shortcut: 2 MAXSA moves per run is policy
             bool moved = false;
             for (int q = 0; q < nsa_; ++q) {
                 if (sa_[q].fix1 || touch(sa_[q]) || sa_[q].tp || sa_[q].tie >= 0) continue;
@@ -2053,6 +2235,7 @@ bool StateSolver::run(StateResult& r) {
 
 bool StateSolver::solve_warm(StateResult& r, int max_its, double dt) {
     FLATMPC_PROF_SCOPE(S_WARM);
+    sat_ = true;                                         // the math solver (saturation + square Newton)
     if (!isfinite(dt)) { r.converged = false; r.failure = "dt not finite"; return false; }
     const double T = base_.p_->T;
     const int n = base_.n_;
@@ -2161,7 +2344,7 @@ struct StateSolver::Hom {
         for (int q = 0; q < nb; ++q) r.sa[q] = sb[q];
         for (int i = 0; i < S.base_.n_ + nb; ++i) r.y[i] = yb[i];
     }
-    void predict(double s, double s1) { S.predict(r, s1 - s); }
+    void predict(double s, double s1) { if (!S.sat_) S.predict(r, s1 - s); }
     bool correct(double s1) {
         S.hs_ = s1;
         for (int q = 0; q < r.nsa; ++q) r.sa[q].b = S.bnd(r.sa[q].chain, r.sa[q].side);
@@ -2209,6 +2392,7 @@ __attribute__((noinline)) bool StateSolver::homotopy(StateResult& r) {
 // Cold solve: tier 1, then the bound continuation. The first step is s = 0 -> 1, i.e. the direct solve.
 bool StateSolver::solve(StateResult& r) {
     FLATMPC_PROF_SCOPE(S_SOLVE);
+    sat_ = true;                                         // the math solver (saturation + square Newton)
     hs_ = 1.0;
     its_ = 0;
     cap_ = 1 << 30;

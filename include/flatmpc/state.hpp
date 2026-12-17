@@ -121,7 +121,13 @@ private:
     bool pzero(const double Pv[MAXM][MAXM], int j) const;   // projector row j zero to rounding: the thrust box holds v_j
     // arc a of e holds v_j at a nonzero value at t (pzero, |v_j(t)| > tol)
     bool prow(const Ev& e, int a, int j, const double* c, const double* y, double t, double tol) const;   // tied entries onto their exits (a tie whose exit is gone is dropped)
-    mutable bool jump_ = false;      // check: lpsign takes every arc (a stalled junction Newton: jump junction?)
+    mutable bool jump_ = false;
+    mutable double eg0_ = 0.0, eg1_ = 0.0;
+    mutable int nneg_ = 0, negq_[4 * MAXARC_E];
+    mutable double neg_[4 * MAXARC_E][2];   // check(): where eta < 0 around the worst point (its piece)
+    int evt_[3] = {-1, -1, -1};      // newton(): arc order event (kind, arc, other arc)
+    bool sat_ = false;               // experiment (env SAT): saturation arcs + square Newton on the junction times only
+    bool newton(double* y, int max_its, int* outer);      // check: lpsign takes every arc (a stalled junction Newton: jump junction?)
 
     struct Hom;                      // continuation client (continuation() in state.cpp)
     bool run(StateResult& r);
