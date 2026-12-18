@@ -1678,6 +1678,13 @@ bool StateSolver::junctions(double* y, int max_its, int* outer) {
     tieq_ = -1;
     bool onw[2 * MAXSA] = {};                            // junction saturated onto a wall by the last accepted step
     int nprev = -1;
+    // a cycle: the iteration is a deterministic map of (junction times, wall flags), y following from the times by the
+    // inner solve, so an iterate equal to an earlier one (each time to its own accuracy uj) repeats from there and reaches
+    // no root: a proof of non-convergence, no threshold of its own. Brent's detection: one saved iterate, renewed at
+    // powers of two (finds any cycle within twice its start plus its period)
+    double cyt[2 * MAXSA];
+    bool cyw[2 * MAXSA];
+    int cyn = -1, cypow = 1;
     for (int it = 0; it < 40; ++it) {                    // shortcut: 40 iterations is policy, not derived
         double* tv[2 * MAXSA];
         int nu = 0, kq[2 * MAXSA], ks[2 * MAXSA];        // unknown k: arc kq, entry (ks 0) / exit (1)
@@ -1708,6 +1715,15 @@ bool StateSolver::junctions(double* y, int max_its, int* outer) {
         // within it is the junction's own (a thrust switch it causes moves with it)
         for (int k = 0; k < nu; ++k) uj[k] = TEPS * T + (k < ng && J[k * nu + k] != 0.0 ? ROWTOL * vs / fabs(J[k * nu + k]) : 0.0);
         if (nu != nprev) for (int k = 0; k < nu; ++k) onw[k] = false;   // other unknowns: no wall carried over
+        bool cyc = cyn == nu;
+        for (int k = 0; k < nu && cyc; ++k) cyc = fabs(tau0[k] - cyt[k]) <= uj[k] && cyw[k] == onw[k];
+        if (cyc) {                                       // as a stall: this iterate is a solved plan, its residual not zero
+            if (gn <= BOXTOL * vs) { jtol_ = BOXTOL * vs; return true; }
+            collapsed_ = tieq_ >= 0 ? -3 : -2;
+            strcpy(why_, "junction Newton cycles");
+            return false;
+        }
+        if (it + 1 == cypow) { cypow *= 2; cyn = nu; for (int k = 0; k < nu; ++k) { cyt[k] = tau0[k]; cyw[k] = onw[k]; } }
         nprev = nu;
         bool satk[2 * MAXSA];
         for (int i = 0; i < ny; ++i) for (int k = 0; k < nu; ++k) Zc[i][k] = Z_[i * ZC + k];   // Z_ is overwritten by inner
