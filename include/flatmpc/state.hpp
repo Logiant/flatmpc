@@ -166,6 +166,9 @@ private:
              double phi[2 * MAXM][4], bool has[2 * MAXM], double sig[MAXM][4]) const;
     bool pset(const double Wc[MAXM][4], uint16_t pin, double t, double L, uint16_t ev, uint16_t* out) const;
     bool walk(const double* c, const double* y, Ev& e) const;
+    bool wseg(const double Wc[MAXM][4], uint16_t pin, double ta, double tb, double Ts, Ev& e, int& ns) const;
+    bool touchres(const double Wm[MAXM][4], const double Wp[MAXM][4], uint16_t pin, double tc, int j, double* g,
+                  double* pa, double* pb, double* gt) const;   // touch junction: v_j over the atom's segment
     void cvec(const double* y, double* c) const;
     bool evaluate(const double* y, Ev& e, bool wantH);
     bool integrate(const double* c, const double* y, Ev& e, bool wantH);
