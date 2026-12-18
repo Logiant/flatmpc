@@ -1808,6 +1808,7 @@ bool StateSolver::junctions(double* y, int max_its, int* outer) {
             if (leave || tn < gn || (nt == ng && tn <= gn + ROWTOL * vs && t2 < g2)) {
                 acc = true;
                 for (int k = 0; k < nu; ++k) onw[k] = satk[k];
+                for (int q = 0; q < nsa_; ++q) if (sa_[q].tp && touch(sa_[q])) sa_[q].tp = false;   // a touch saturated at T: terminal
                 // an exit saturated onto another chain's entry (or the reverse): they met (a merge if Newton then stalls)
                 for (int k = 0; k < nu; ++k)
                     for (int k2 = 0; k2 < nu && satk[k]; ++k2)
@@ -2661,7 +2662,11 @@ bool StateSolver::run(StateResult& r) {
             if (!nok && evt_[0] >= 0) {                    // an arc order event at the boundary Newton insists on crossing
                 const int q = evt_[1];
                 StateArc& a = sa_[q];
-                if (evt_[0] == 1) { a.t2 = T; a.fix2 = true; }                  // exit at T: the arc rides to T
+                if (a.tp && evt_[0] <= 1) {                                     // a touch has no length: at T its atom is the mass
+                    if (evt_[0] == 1) { a.tp = false; a.t1 = a.t2 = T; a.fix2 = true; }   // at T (the terminal touch); at 0 it acts
+                    else drop(q, y, &gone);                                     // on the fixed x0 only: gone (as from 0 below)
+                }
+                else if (evt_[0] == 1) { a.t2 = T; a.fix2 = true; }             // exit at T: the arc rides to T
                 else if (evt_[0] == 0) {                                        // entry at 0: from the start, only with
                     const double top = base_.x0_[base_.off_[a.chain] + base_.p_->orders[a.chain] - 1];   // x0 on the bound
                     if (fabs(top - a.b) <= TOL_X * fmax(fabs(a.b), xsc(base_.off_[a.chain] + base_.p_->orders[a.chain] - 1))) { a.t1 = 0.0; a.fix1 = true; }
@@ -2674,7 +2679,7 @@ bool StateSolver::run(StateResult& r) {
                 }
                 else {                                                          // gap closed: one arc
                     const int o = evt_[2];
-                    sa_[o].t2 = a.t2; sa_[o].fix2 = a.fix2;
+                    sa_[o].t2 = a.t2; sa_[o].fix2 = a.fix2; sa_[o].tp = false;   // (o a touch: it becomes the arc's entry, its atom the entry's)
                     unsigned keep = gone;
                     drop(q, y, &keep);
                 }
