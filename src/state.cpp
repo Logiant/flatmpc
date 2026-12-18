@@ -1048,7 +1048,11 @@ bool StateSolver::newton(double* y, int max_its, int* outer) {
     for (int q = 0; q < nsa_; ++q) sf[q] = sa_[q];
     for (int i = 0; i < ny; ++i) y[i] = ys[i];
     for (int q = 0; q < nsa_; ++q) sa_[q] = ss[q];
-    if (epn(y, max_its, outer)) return true;
+    // epn has no touch form (it would rerun the junction Newton from this same start); else ev_[0] is still the failed
+    // trial's walk, which epn's first inner replaces
+    bool tch = false;
+    for (int q = 0; q < nsa_; ++q) tch |= sa_[q].tp || touch(sa_[q]);
+    if (!tch && epn(y, max_its, outer)) return true;
     if (evt_[0] < 0 || e0 >= 0) {                        // epn failed without an event of its own (or the junction Newton
         for (int i = 0; i < ny; ++i) y[i] = yf[i];       // had one): back to the junction Newton's state and event, its
         for (int q = 0; q < nsa_; ++q) sa_[q] = sf[q];   // plan evaluated again (epn leaves its own walk in ev_[0])
@@ -1214,7 +1218,8 @@ int StateSolver::unswap(const double* y, double h0) {
 // else its structure is solved next
 bool StateSolver::epn(double* y, int max_its, int* outer) {
     const double T = base_.p_->T;
-    for (int q = 0; q < nsa_; ++q) if (sa_[q].tp || touch(sa_[q])) return newton0(y, max_its, outer);
+    for (int q = 0; q < nsa_; ++q)                       // a touch: no Euler-Poisson form; the junction Newton from this
+        if (sa_[q].tp || touch(sa_[q])) return inner(y, max_its) && newton0(y, max_its, outer);   // iterate's own walk
     evt_[0] = -1; jtol_ = 0.0; collapsed_ = -1;
     // a split breakpoint's events start one resolvable piece apart: 2 TEPS T is the shortest piece the walk does not merge
     // as collapsed (TEPS T), inside each event's own root accuracy ROWTOL vs / |g'| (the plan is unchanged to its
@@ -3318,8 +3323,10 @@ bool StateSolver::evhom(StateResult& r, double s0) {
         }
         if (lost || ++births > 4 * MAXSA || r.nsa >= MAXSA) break;
         StateArc a{};                                    // born at s: a touch at the peak, atom 0
-        a.chain = (int8_t)j; a.side = (int8_t)sd; a.fix1 = a.fix2 = false; a.tp = true; a.tie = -1;
-        a.t1 = a.t2 = tw; a.b = bnd(j, sd);
+        // a peak at T (the state still rising there) has no right side: the terminal touch (its multiplier the terminal
+        // atom), not an interior one
+        a.chain = (int8_t)j; a.side = (int8_t)sd; a.fix1 = false; a.fix2 = tw >= base_.p_->T; a.tp = !a.fix2; a.tie = -1;
+        a.t1 = a.t2 = a.fix2 ? base_.p_->T : tw; a.b = bnd(j, sd);
         r.sa[r.nsa] = a; r.y[n + r.nsa] = 0.0; ++r.nsa;
         bc_ = -1;
         if (!h.correct(s, false)) break;
