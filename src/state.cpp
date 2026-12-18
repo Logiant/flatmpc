@@ -3211,6 +3211,24 @@ __attribute__((noinline)) bool StateSolver::homotopy(StateResult& r) {
 }
 
 // Cold solve: tier 1, then the bound continuation. The first step is s = 0 -> 1, i.e. the direct solve.
+// x(0) = x0 is fixed and the box holds on all of [0, T]: a bounded state of x0 beyond its bound by more than the box
+// acceptance (TOL_X, relative to max(|b|, xsc), as x0 on a bound for an arc from 0) proves the problem infeasible before
+// any iteration (else the homotopy can only stall on it: the closed-loop bench's cold fallback spent 360 ms so). Checked by
+// solve(); solve_warm is bounded by its budget and its iterate is the caller's best effort (MpcPlan applies it), so it
+// keeps iterating (policy, not this proof). false: r carries the failure
+bool StateSolver::x0in(StateResult& r) const {
+    for (int i = 0; i < base_.n_; ++i) {
+        const double x = base_.x0_[i];
+        const double lo = isfinite(xlo_[i]) ? xlo_[i] - x : 0.0, hi = isfinite(xhi_[i]) ? x - xhi_[i] : 0.0;
+        if (fmax(lo, hi) > TOL_X * fmax(fabs(lo > hi ? xlo_[i] : xhi_[i]), xsc(i))) {   // beyond the violated bound
+            r.converged = false; r.cost = HUGE_VAL; r.iterations = 0;
+            r.failure = "x0 outside the state box (infeasible)";
+            return false;
+        }
+    }
+    return true;
+}
+
 bool StateSolver::solve(StateResult& r) {
     FLATMPC_PROF_SCOPE(S_SOLVE);
     sat_ = true;                                         // the math solver (saturation + square Newton)
@@ -3221,7 +3239,7 @@ bool StateSolver::solve(StateResult& r) {
     r.outer = 0;
     r.converged = false;
     r.cost = HUGE_VAL;
-    if (!cold(r)) return false;
+    if (!x0in(r) || !cold(r)) return false;
     return homotopy(r);
 }
 

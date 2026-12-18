@@ -160,6 +160,7 @@ private:
     int bc_ = -1, bs_ = 0;
     double bg_ = 0.0, btw_ = 0.0;
     bool cold(StateResult& r);
+    bool x0in(StateResult& r) const;   // solve: x0 inside the state box (else infeasible)
     void wpoly(const double* c, const double* y, const StateArc* sa, int nsa, double tm, double Wc[MAXM][4],
                uint16_t zero = 0) const;
     bool kkt(uint16_t S, const double Wc[MAXM][4], double Pv[MAXM][MAXM], double Vv[MAXM][4],
