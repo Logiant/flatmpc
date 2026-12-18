@@ -2543,12 +2543,23 @@ bool StateSolver::run(StateResult& r) {
                 if (pina_ && (qa < 0 || fabs(a.t2 - ta) < fabs(sa_[qa].t2 - ta))) qa = q;
                 if (pinb_ && (qb < 0 || fabs(a.t1 - tb) < fabs(sa_[qb].t1 - tb))) qb = q;
             }
+            // one violation with [ta, tb] unless a feasible stretch (f < -box acceptance at the gap's middle) separates them
+            double c[MAXN];
+            cvec(y, c);
+            const double bb = bnd(wc, ws), dt = TOL_X * fmax(fabs(bb), xsc(B.off_[wc] + B.p_->orders[wc] - 1));
+            auto joined = [&](double g0, double g1) { return g1 <= g0 || ws * (topat(c, y, wc, 0.5 * (g0 + g1)) - bb) >= -dt; };
             int k = nsa_;
             for (int q = 0; q < nsa_; ++q) {
                 const StateArc& a = sa_[q];
                 if (a.chain != wc) continue;
                 if (touch(a) && tb >= T) k = q;
-                else if (a.tp && a.side == ws && ta <= a.t1 && a.t1 <= tb) k = q;   // a touch inside the violation
+                else if (a.tp && a.side == ws && (a.t1 < ta ? joined(a.t1, ta) : joined(tb, a.t1))) {
+                    // a touch the violation reaches: it grows into the arc. Its crossing next to the touch is the touch to
+                    // the junctions' accuracy (a lobe ending 1e-12 short of it is no feasible gap: r06's arc | touch | arc)
+                    k = q;
+                    ta = fmin(ta, a.t1);
+                    tb = fmax(tb, a.t1);
+                }
                 else if (q == qa || q == qb) {
                     k = q;
                     ta = fmin(ta, a.t1);
@@ -2558,14 +2569,10 @@ bool StateSolver::run(StateResult& r) {
             if (evh_ && k == nsa_) {
                 // a birth only if a feasible stretch (f < -box acceptance at the gap's middle) separates it from each arc
                 // on this bound (else that arc's end moves: extension), and it is not the regrowth of a touch released here
-                double c[MAXN];
-                cvec(y, c);
-                const double bb = bnd(wc, ws), dt = TOL_X * fmax(fabs(bb), xsc(B.off_[wc] + B.p_->orders[wc] - 1));
                 for (int q = 0; q < nsa_ && k == nsa_; ++q) {
                     const StateArc& a = sa_[q];
                     if (a.chain != wc || a.side != ws || a.tp || touch(a)) continue;
-                    const double g0 = a.t2 <= ta ? a.t2 : tb, g1 = a.t2 <= ta ? ta : a.t1;   // the gap between them
-                    if (g1 <= g0 || ws * (topat(c, y, wc, 0.5 * (g0 + g1)) - bb) >= -dt) { k = q; ta = fmin(ta, a.t1); tb = fmax(tb, a.t2); }
+                    if (a.t2 <= ta ? joined(a.t2, ta) : joined(tb, a.t1)) { k = q; ta = fmin(ta, a.t1); tb = fmax(tb, a.t2); }
                 }
                 if (k == nsa_ && !(rgc == wc && rgs == ws && ta <= rgt && rgt <= tb)) {
                     bc_ = wc; bs_ = ws; bg_ = peak(y, wc, ws, tw, &btw_);   // the lobe at the worst point
@@ -2812,7 +2819,7 @@ __attribute__((noinline)) void StateSolver::predict(StateResult& r, double h) {
     }
     sync(a, nsa_);
     for (int q = 0; q < nsa_; ++q) {
-        if (a[q].fix2 && a[q].t1 >= T * (1 - TEPS)) a[q].t1 = T;   // entry reached T: terminal touch
+        // an entry reaching T (a terminal touch) is a structure change the tangent does not know: no prediction
         if ((!a[q].fix1 && a[q].t1 <= TEPS * T) || (!touch(a[q]) && !a[q].tp && a[q].t2 - a[q].t1 <= TEPS * T) ||
             (!a[q].fix2 && a[q].t2 >= T * (1 - TEPS))) return;
         for (int o = 0; o < q; ++o)
