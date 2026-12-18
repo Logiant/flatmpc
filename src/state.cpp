@@ -897,27 +897,57 @@ bool StateSolver::gres(const double* y, double* g, int* ng, double* vs, double* 
     return true;
 }
 
-// (J^T J + lam I) d = -J^T g with a tiny lam: Newton when J (ng x nu, row-major) is regular; a junction
-// that does not move its residual (e.g. entry inside a fully saturated arc, where v_j = 0 anyway) stays put
-static bool lsq(const double* J, const double* g, int ng, int nu, double* N, double* d) {
-    double dm = 0.0;
-    for (int a = 0; a < nu; ++a) {
-        double s = 0.0;
-        for (int i = 0; i < ng; ++i) s -= J[i * nu + a] * g[i];
-        d[a] = s;
-        for (int b = 0; b < nu; ++b) {
-            double t = 0.0;
-            for (int i = 0; i < ng; ++i) t += J[i * nu + a] * J[i * nu + b];
-            N[a * nu + b] = t;
+// Least squares J d = -g (J: ng x nu, row-major, unchanged) by Householder QR with column pivoting, on J itself (no
+// normal equations: they square J's conditioning). A junction column whose remaining norm r satisfies r T <= rtol (moving
+// it across the whole horizon changes the residual by less than the residual is known to) is invisible to the residual:
+// it and the weaker ones stay put (d = 0). Newton when J is regular. W: ng (nu + 1) scratch.
+static bool lsq(const double* J, const double* g, int ng, int nu, double rtol, double T, double* W, double* d) {
+    double* A = W;                                       // A[i * nu + j]
+    double* b = W + ng * nu;
+    int perm[2 * MAXSA];
+    for (int i = 0; i < ng * nu; ++i) A[i] = J[i];
+    for (int i = 0; i < ng; ++i) b[i] = -g[i];
+    for (int j = 0; j < nu; ++j) { perm[j] = j; d[j] = 0.0; }
+    const int kmax = ng < nu ? ng : nu;
+    int r = 0;
+    for (; r < kmax; ++r) {
+        int jp = r;
+        double best = -1.0;
+        for (int j = r; j < nu; ++j) {                   // remaining column norms, recomputed (nu <= 2 MAXSA)
+            double s = 0.0;
+            for (int i = r; i < ng; ++i) s += A[i * nu + j] * A[i * nu + j];
+            if (s > best) { best = s; jp = j; }
         }
-        dm = fmax(dm, N[a * nu + a]);
+        const double nrm = sqrt(best);
+        if (!(nrm * T > rtol)) break;                    // NaN stops too
+        if (jp != r) {
+            for (int i = 0; i < ng; ++i) { double t = A[i * nu + r]; A[i * nu + r] = A[i * nu + jp]; A[i * nu + jp] = t; }
+            int t = perm[r]; perm[r] = perm[jp]; perm[jp] = t;
+        }
+        const double alpha = A[r * nu + r] > 0.0 ? -nrm : nrm;   // reflector v = x - alpha e1, no cancellation
+        A[r * nu + r] -= alpha;
+        const double vv = -A[r * nu + r] * alpha;        // v'v / 2 = nrm^2 - alpha x0 = -alpha v0
+        for (int j = r + 1; j < nu; ++j) {
+            double s = 0.0;
+            for (int i = r; i < ng; ++i) s += A[i * nu + r] * A[i * nu + j];
+            s /= vv;
+            for (int i = r; i < ng; ++i) A[i * nu + j] -= s * A[i * nu + r];
+        }
+        double s = 0.0;
+        for (int i = r; i < ng; ++i) s += A[i * nu + r] * b[i];
+        s /= vv;
+        for (int i = r; i < ng; ++i) b[i] -= s * A[i * nu + r];
+        A[r * nu + r] = alpha;                           // R's diagonal (below it: v, dead)
     }
-    // shortcut: Levenberg damping 1e-10 relative (a rank cut near 1e-5 of the largest singular value of J). The weak
-    // columns are rows at J's rounding (a junction whose v_j does not move: ~5e-11 of 1e5 terms, sign random); damping at
-    // J's term rounding bound cuts those but misses Z = H^-1 F_th's error (H's conditioning, entries 3x above it): 6 of
-    // the tier-2 cases lost. Upgrade: J's bound with a condition estimate of H.
-    for (int a = 0; a < nu; ++a) N[a * nu + a] += 1e-10 * dm;
-    return lu_solve(N, nu, nu, d, 1, 1);
+    double z[2 * MAXSA];
+    for (int k = r - 1; k >= 0; --k) {
+        double s = b[k];
+        for (int j = k + 1; j < r; ++j) s -= A[k * nu + j] * z[j];
+        z[k] = s / A[k * nu + k];
+    }
+    for (int k = 0; k < r; ++k) d[perm[k]] = z[k];
+    for (int j = 0; j < nu; ++j) if (!isfinite(d[j])) return false;
+    return true;
 }
 
 // Path tangent of the continuation at a converged point (y, junction times) for the current bounds b(s):
@@ -935,7 +965,7 @@ bool StateSolver::tangent(const double* y, double* dth, double* dy) {
     hfin();
     if (!lu_solve(H_, ny, NY, dy, 1, 1)) return false;
     if (!evaluate(y, ev_[0], true) || !gres(y, g, &ng, &vs, H_, dy, dgs)) return false;
-    if (ng && !lsq(H_, dgs, ng, ng, H_ + 4 * MAXSA * MAXSA, dth)) return false;
+    if (ng && !lsq(H_, dgs, ng, ng, ROWTOL * vs, base_.p_->T, H_ + 4 * MAXSA * MAXSA, dth)) return false;
     for (int i = 0; i < ny; ++i) {
         double s = dy[i];
         for (int k = 0; k < ng; ++k) s += Z_[i * ZC + k] * dth[k];
@@ -1398,7 +1428,7 @@ bool StateSolver::junctions(double* y, int max_its, int* outer) {
         ++*outer;
         for (int i = 0; i < ny; ++i) y0[i] = y[i];
         for (int k = 0; k < nu; ++k) tau0[k] = *tv[k];
-        if (!lsq(J, g, ng, nu, N, d)) { strcpy(why_, "singular junction Jacobian"); return false; }
+        if (!lsq(J, g, ng, nu, ROWTOL * vs, T, N, d)) { strcpy(why_, "singular junction Jacobian"); return false; }
         // Hard walls, read after the step: Newton does not change the structure. A junction's residual is one polynomial
         // model only inside its piece, so a junction that the step took past an event (a thrust switch or another
         // junction) of the trial's walk is saturated onto it, and the plan is evaluated again there (the events move with
