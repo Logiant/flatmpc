@@ -910,7 +910,7 @@ bool StateSolver::gres(const double* y, double* g, int* ng, double* vs, double* 
 static bool lsq(const double* J, const double* g, int ng, int nu, double rtol, double T, double* W, double* d) {
     double* A = W;                                       // A[i * nu + j]
     double* b = W + ng * nu;
-    int perm[2 * MAXSA];
+    int perm[MAXJ_E > 2 * MAXSA ? MAXJ_E : 2 * MAXSA];
     for (int i = 0; i < ng * nu; ++i) A[i] = J[i];
     for (int i = 0; i < ng; ++i) b[i] = -g[i];
     for (int j = 0; j < nu; ++j) { perm[j] = j; d[j] = 0.0; }
@@ -945,7 +945,7 @@ static bool lsq(const double* J, const double* g, int ng, int nu, double rtol, d
         for (int i = r; i < ng; ++i) b[i] -= s * A[i * nu + r];
         A[r * nu + r] = alpha;                           // R's diagonal (below it: v, dead)
     }
-    double z[2 * MAXSA];
+    double z[MAXJ_E > 2 * MAXSA ? MAXJ_E : 2 * MAXSA];
     for (int k = r - 1; k >= 0; --k) {
         double s = b[k];
         for (int j = k + 1; j < r; ++j) s -= A[k * nu + j] * z[j];
@@ -1052,14 +1052,20 @@ bool StateSolver::pstruct(const Ev& E0, double h0, int* pn, uint16_t* pS, double
         const unsigned ch = L ^ R, keys = ch & 0xFFu, pin = ch & ~0xFFu;
         if (!ch) continue;
         if (pin & (pin - 1)) return false;               // two pins at one instant
-        // a forced swap: a key on the pin's free side that cannot be active with the pin (pok fails) is replaced by it
-        // at one instant, with the pin's condition only (its multiplier jumps; notes 2026-12-18): it stays in the
-        // pin's breakpoint. Other keys have their own conditions and times
+        // forced swaps: the multipliers may jump only along e_j (notes 2026-12-18), so the keys on the pin's free side
+        // that together with the pin's side are dependent (e_j in the span of the kept rows and them) are replaced by
+        // the pin at one instant, with its condition only: they stay in the pin's breakpoint. The forced ones are those
+        // in the dependency (removing one restores independence); a dependency no single key resolves forces all of
+        // them. Other keys have their own conditions and times
         unsigned fk = 0;
         if (pin) {
             const uint16_t P = (R & pin) ? R : L, F = (R & pin) ? L : R;
-            for (int k = 0; k < 8; ++k)
-                if ((keys >> k) & 1u && (F >> k) & 1u && !pok((uint16_t)(P | (1u << k)))) fk |= 1u << k;
+            const unsigned rel = keys & F;               // keys active on the free side only
+            if (rel && !pok((uint16_t)(P | rel))) {
+                for (int k = 0; k < 8; ++k)
+                    if ((rel >> k) & 1u && pok((uint16_t)(P | (rel & ~(1u << k))))) fk |= 1u << k;
+                if (!fk) fk = rel;
+            }
         }
         const unsigned ks = keys & ~fk;
         int nr = 0, nc = 0;
@@ -1108,10 +1114,10 @@ bool StateSolver::epn(double* y, int max_its, int* outer) {
     const double T = base_.p_->T;
     for (int q = 0; q < nsa_; ++q) if (sa_[q].tp || touch(sa_[q])) return newton0(y, max_its, outer);
     evt_[0] = -1; jtol_ = 0.0; collapsed_ = -1;
-    // shortcut: a split breakpoint's first sliver (policy). Derived window (notes 2026-12-18): above TEPS T (resolvable),
-    // within each event's root accuracy ROWTOL vs / |g'| (plan unchanged); sqrt(EPS) T lies above it. 2 TEPS T lost one
-    // case of the matched set (c03 box N = 20): to be root-caused
-    const double h0 = sqrt(EPS) * T;
+    // a split breakpoint's events start one resolvable piece apart: 2 TEPS T is the shortest piece the walk does not merge
+    // as collapsed (TEPS T), inside each event's own root accuracy ROWTOL vs / |g'| (the plan is unchanged to its
+    // tolerance; notes 2026-12-18). Pieces within their ends' accuracy do not limit the step (see the crossings below)
+    const double h0 = 2 * TEPS * T;
     for (int round = 0; round < 8; ++round) {
         pn_ = 0;
         if (!inner(y, max_its)) return false;
@@ -1120,24 +1126,54 @@ bool StateSolver::epn(double* y, int max_its, int* outer) {
         int lev[2] = {-1, -1};                           // the arc event the last step stopped at
         bool lastx = false;                              // the last step stopped at a crossing
         bool conv = false;
+        // step acceptance: a step must lower |g| (max norm, v units); else it is halved from the point it left, until no
+        // event moves beyond its own accuracy uj (then there is no descent along it). The point left: s*
+        static double ys[NY], dp[MAXJ_E], ujs[MAXJ_E], sptau[MAXJ_E];
+        static uint16_t spS[MAXARC_E];
+        static int spj[MAXJ_E];
+        int spn = 0, slev[2] = {-1, -1};
+        bool slastx = false, hp = false;
+        double gp = HUGE_VAL;
+        const int ny = base_.n_ + nsa_;
         for (int it = 0; it < 60; ++it) {                // shortcut: 60 iterations is policy
             if (!inner(y, max_its)) { pn_ = 0; return false; }
-            const int nb = pn_ - 1;
-            static double g[MAXJ_E], J[MAXJ_E * MAXJ_E], d[MAXJ_E];
+            int nb = pn_ - 1;
+            static double g[MAXJ_E], J[MAXJ_E * MAXJ_E], d[MAXJ_E], uj[MAXJ_E];
             double vs;
             if (!pres(y, g, J, &vs)) { pn_ = 0; strcpy(why_, "EP: residual"); return false; }
             double gn = 0.0;
             for (int i = 0; i < nb; ++i) gn = fmax(gn, fabs(g[i]));
             if (gn <= ROWTOL * vs) { conv = true; jtol_ = ROWTOL * vs; break; }
-            ++*outer;
-            for (int i = 0; i < nb; ++i) d[i] = -g[i];
-            if (!lu_solve(J, nb, nb, d, 1, 1)) { pn_ = 0; strcpy(why_, "EP: singular J"); return false; }
+            if (hp && !(gn < gp)) {                      // no descent: back to the point left, half the step
+                for (int i = 0; i < ny; ++i) y[i] = ys[i];
+                pn_ = spn; nb = pn_ - 1;
+                for (int i = 0; i < pn_; ++i) pS_[i] = spS[i];
+                for (int i = 0; i < nb; ++i) { ptau_[i] = sptau[i]; pj_[i] = spj[i]; }
+                psync();
+                lev[0] = slev[0]; lev[1] = slev[1]; lastx = slastx;
+                bool moves = false;
+                for (int i = 0; i < nb; ++i) { d[i] = 0.5 * dp[i]; uj[i] = ujs[i]; moves |= fabs(d[i]) > uj[i]; }
+                if (!moves) { pn_ = 0; strcpy(why_, "EP: no descent"); return false; }
+            } else {
+                ++*outer;
+                // event i's time is known to its root's accuracy: ROWTOL vs over its residual's slope (as junctions' uj)
+                for (int i = 0; i < nb; ++i) uj[i] = TEPS * T + (J[i * nb + i] != 0.0 ? ROWTOL * vs / fabs(J[i * nb + i]) : 0.0);
+                static double W[MAXJ_E * (MAXJ_E + 1)];   // (as the junction Newton: an event that does not move the residual stays put)
+                if (!lsq(J, g, nb, nb, ROWTOL * vs, T, W, d)) { pn_ = 0; strcpy(why_, "EP: singular J"); return false; }
+                gp = gn; hp = true;
+                for (int i = 0; i < ny; ++i) ys[i] = y[i];
+                spn = pn_;
+                for (int i = 0; i < pn_; ++i) spS[i] = pS_[i];
+                for (int i = 0; i < nb; ++i) { sptau[i] = ptau_[i]; spj[i] = pj_[i]; ujs[i] = uj[i]; }
+                slev[0] = lev[0]; slev[1] = lev[1]; slastx = lastx;
+            }
             // the full step with the events reordered by their new times (each breakpoint carries its change: a key toggle
             // or a pin): two toggles of one key that cross close their interval; a thrust event past 0 / T joins the end set;
             // a junction past 0 / T or an entry past its exit is run's event. An invalid set: the step is cut instead
-            bool took = false;
+            bool took = false, hw = false, cut = false;  // hw: the step was cut half way to a crossing (cut: just now)
             for (int tr = 0; tr < 40 && !took; ++tr) {   // shortcut: 40 halvings is policy
-                if (tr) for (int i = 0; i < nb; ++i) d[i] *= 0.5;     // the order this step implies is no structure: shorter
+                if (tr && !cut) for (int i = 0; i < nb; ++i) d[i] *= 0.5;    // the order this step implies is no structure: shorter
+                cut = false;
                 double nt[MAXJ_E];
                 unsigned chg[MAXJ_E];
                 bool rm[MAXJ_E] = {};
@@ -1194,19 +1230,26 @@ bool StateSolver::epn(double* y, int max_its, int* outer) {
                 }
                 bool reord = no != nb;
                 for (int k = 0; k < no && !reord; ++k) reord = ord[k] != k;
-                if (okS && reord && !lastx) {            // a first crossing: the step stops half way to it (fraction to the
+                // a piece no longer than its ends' accuracy is not resolved (the events of a split breakpoint): its ends
+                // reorder freely; only a resolved piece's crossing is a boundary
+                auto resolved = [&](int a, double L) { return L > (a ? uj[a - 1] : 0.0) + (a < nb ? uj[a] : 0.0); };
+                bool xres = false;
+                for (int a = 0; a <= nb && reord; ++a) {
+                    const double L = (a < nb ? ptau_[a] : T) - (a ? ptau_[a - 1] : 0.0), rate = (a < nb ? d[a] : 0.0) - (a ? d[a - 1] : 0.0);
+                    xres |= L + rate < 0.0 && resolved(a, L);
+                }
+                if (okS && xres && !lastx) {             // a first crossing: the step stops half way to it (fraction to the
                     double am = 1.0;                     // boundary on the piece lengths); a repeated one changes the structure
                     for (int a = 0; a <= nb; ++a) {
                         const double L = (a < nb ? ptau_[a] : T) - (a ? ptau_[a - 1] : 0.0), rate = (a < nb ? d[a] : 0.0) - (a ? d[a - 1] : 0.0);
-                        if (rate < 0.0) am = fmin(am, L / -rate);
+                        if (rate < 0.0 && resolved(a, L)) am = fmin(am, L / -rate);
                     }
-                    for (int i = 0; i < nb; ++i) ptau_[i] += 0.5 * am * d[i];
-                    psync();
-                    lastx = true; took = true;
-                    break;
+                    for (int i = 0; i < nb; ++i) d[i] *= 0.5 * am;   // unresolved pieces may still cross: reordered below
+                    hw = cut = true;
+                    continue;
                 }
                 if (okS) {
-                    lastx = false;
+                    lastx = hw;
                     pn_ = no + 1;
                     for (int k = 0; k <= no; ++k) pS_[k] = nS[k];
                     for (int k = 0; k < no; ++k) { ptau_[k] = ntau[k]; pj_[k] = npj[k]; }
@@ -1214,6 +1257,7 @@ bool StateSolver::epn(double* y, int max_its, int* outer) {
                     took = true;
                 }
             }
+            for (int i = 0; i < nb; ++i) dp[i] = d[i];   // the step taken (halved from s* if it does not descend)
             if (took) continue;
             pn_ = 0;
             strcpy(why_, "EP: no step to a valid structure");
