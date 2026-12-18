@@ -1079,8 +1079,10 @@ bool StateSolver::newton(double* y, int max_its, int* outer) {
     StateArc sf[MAXSA];
     for (int i = 0; i < ny; ++i) yf[i] = y[i];
     for (int q = 0; q < nsa_; ++q) sf[q] = sa_[q];
-    for (int i = 0; i < ny; ++i) y[i] = ys[i];
-    for (int q = 0; q < nsa_; ++q) sa_[q] = ss[q];
+    if (e0 < 0) {                                        // not an arc-order event: epn from the start; after one, from the
+        for (int i = 0; i < ny; ++i) y[i] = ys[i];       // iterate that reached the boundary (its progress kept)
+        for (int q = 0; q < nsa_; ++q) sa_[q] = ss[q];
+    }
     // epn has no touch form (it would rerun the junction Newton from this same start); else ev_[0] is still the failed
     // trial's walk, which epn's first inner replaces
     bool tch = false;
@@ -1526,7 +1528,6 @@ bool StateSolver::newton0(double* y, int max_its, int* outer) {
     const int ny = base_.n_ + nsa_;
     jtol_ = 0.0;
     evt_[0] = -1;
-    int last[3] = {-1, -1, -1};                          // the boundary that limited the previous step
     for (int it = 0; it < 40; ++it) {                    // shortcut: 40 iterations is policy
         double* tv[2 * MAXSA];
         int nu = 0;
@@ -1571,8 +1572,8 @@ bool StateSolver::newton0(double* y, int max_its, int* outer) {
         if (!lu_solve(Jr, nr, nr, dr, 1, 1)) { strcpy(why_, "singular junction Jacobian"); return false; }
         for (int k = 0; k < nu; ++k) d[k] = 0.0;
         for (int a = 0; a < nr; ++a) d[ix[a]] = dr[a];
-        // the step keeps the arc order: cut to half the distance to the first boundary of it (an arc's length, an entry
-        // at 0, an exit at T, two arcs of a chain meeting). shortcut: the 1/2 (fraction to the boundary) is policy
+        // the step keeps the arc order: one that reaches a boundary of it (an arc's length, an entry at 0, an exit at T,
+        // two arcs of a chain meeting) is a structure question, handed on
         {
             double dd[MAXSA][2] = {}, amax = HUGE_VAL;
             for (int q = 0, k = 0; q < nsa_; ++q) {
@@ -1593,16 +1594,14 @@ bool StateSolver::newton0(double* y, int max_its, int* outer) {
                     if (o != q && sa_[o].chain == a.chain && sa_[o].t2 <= a.t1) lim(a.t1 - sa_[o].t2, dd[q][0] - dd[o][1], 3, q, o);
             }
             if (amax >= 1.0) id[0] = -1;
-            // Newton insists on crossing the same boundary of the arc order twice in a row: the structure changes there
-            // (an event of the homotopy, run() applies it); a first crossing is cut half way (an overshoot, e.g. a new
-            // arc's length from its saturation interval). shortcut: the 1/2 (fraction to the boundary) is policy
-            if (id[0] >= 0 && id[0] == last[0] && id[1] == last[1] && id[2] == last[2]) {
+            // a step that reaches a boundary of the arc order leaves the junction model's domain: the structure question
+            // goes on from here (newton(): the Euler-Poisson solve from this iterate, else run() applies the event). Its
+            // undamped steps cannot tell an overshoot from a real crossing (notes 2026-12-18: newton0 vs epn)
+            if (id[0] >= 0) {
                 for (int k = 0; k < 3; ++k) evt_[k] = id[k];
                 strcpy(why_, "Newton: arc order event");
                 return false;
             }
-            for (int k = 0; k < 3; ++k) last[k] = id[k];
-            if (amax < 1.0) for (int k = 0; k < nu; ++k) d[k] *= 0.5 * amax;
         }
         for (int i = 0; i < ny; ++i) {                   // first-order predictor dy = -Z dth (Z_ from gres)
             double sz = 0.0;
