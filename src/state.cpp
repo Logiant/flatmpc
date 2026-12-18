@@ -803,7 +803,45 @@ bool StateSolver::touchres(const double Wm[MAXM][4], const double Wp[MAXM][4], u
 // theorem through the inner KKT: dg/dth = g_th - g_y H^-1 F_th. For fixed y every piece is a fixed
 // polynomial, so F_th is the jump of the integrand at th (thrust events inside a piece keep v continuous)
 // and g_th = v_j'(th). J may point into H_ (written only after H_ is factored).
+// gres: the touch junctions first (tpre: touchres and its segment walk), then the rest (gres_) with them in tq. Two frames
+// side by side, not nested: gres_'s arrays are not on the stack under the segment walk
 bool StateSolver::gres(const double* y, double* g, int* ng, double* vs, double* J, const double* zs, double* dgs, bool* jf) {
+    Tch tq[MAXSA];
+    tpre(y, J != nullptr, tq);
+    return gres_(y, g, ng, vs, J, zs, dgs, jf, tq);
+}
+
+// the touch junctions of the plan in ev_[0] (as gres_ finds them): touchres at each, with its derivatives if wantJ;
+// ok false where a piece's KKT or touchres fails (gres_: residual 0 without J, failure with it)
+__attribute__((noinline)) void StateSolver::tpre(const double* y, bool wantJ, Tch* tq) const {
+    const Ev& e = ev_[0];
+    const double T = base_.p_->T;
+    double c[MAXN], Wm[MAXM][4], Wc[MAXM][4], Pv[MAXM][MAXM], Vv[MAXM][4], phi[2 * MAXM][4], sig[MAXM][4];
+    bool has[2 * MAXM];
+    cvec(y, c);
+    auto arc = [&](int a, double (*W)[4]) {
+        double t0, t1;
+        base_.span(e.tau, e.narcs, a, &t0, &t1);
+        wpoly(c, y, sa_, nsa_, 0.5 * (t0 + t1), W, e.S[a] >> 8);
+        return kkt(e.S[a], W, Pv, Vv, phi, has, sig);
+    };
+    for (int q = 0; q < nsa_; ++q) {
+        Tch& t = tq[q];
+        t.ok = false; t.g = 0.0;
+        if (!sa_[q].tp || sa_[q].fix1 || touch(sa_[q]) || sa_[q].tie >= 0) continue;
+        const double tj = sa_[q].t1;
+        int ab = -1;
+        double bd = HUGE_VAL;
+        for (int a = 0; a + 1 < e.narcs; ++a) if (fabs(e.tau[a] - tj) < bd) { bd = fabs(e.tau[a] - tj); ab = a; }
+        if (ab < 0 || bd > TEPS * T) continue;
+        if (!arc(ab, Wm) || !arc(ab + 1, Wc)) continue;
+        t.ok = touchres(Wm, Wc, e.S[ab] >> 8, tj, sa_[q].chain, &t.g, wantJ ? t.pa : nullptr, t.pb, &t.gt);
+        if (!t.ok) t.g = 0.0;
+    }
+}
+
+__attribute__((noinline)) bool StateSolver::gres_(const double* y, double* g, int* ng, double* vs, double* J, const double* zs,
+                                                  double* dgs, bool* jf, const Tch* tq) {
     FLATMPC_PROF_SCOPE(S_GRES);
     const Solver& B = base_;
     const Problem& p = *B.p_;
@@ -858,15 +896,7 @@ bool StateSolver::gres(const double* y, double* g, int* ng, double* vs, double* 
             // when the thrust rows active at the junction do not change.
             if (!J) {
                 if (jf) jf[k] = false;
-                if (tp) {
-                    double Wm[MAXM][4], gs = 0.0;
-                    if (arc(ab)) {
-                        for (int l = 0; l < B.m_; ++l) for (int r = 0; r < 4; ++r) Wm[l][r] = Wc[l][r];
-                        if (!arc(ab + 1) || !touchres(Wm, Wc, e.S[ab] >> 8, tj, j, &gs, nullptr, nullptr, nullptr)) gs = 0.0;
-                    }
-                    g[k++] = gs;
-                    continue;
-                }
+                if (tp) { g[k++] = tq[q].g; continue; }   // (0 where it failed)
                 if (!arc(side == 0 ? ab : ab + 1)) { g[k++] = 0.0; continue; }
                 if (!ld && !held(j, pval(Vv[j], 4, tj))) { g[k++] = pval(Vv[j], 4, tj); continue; }
                 double vv[2][MAXM], tm[2], gt, dn;
@@ -880,16 +910,19 @@ bool StateSolver::gres(const double* y, double* g, int* ng, double* vs, double* 
                 g[k++] = ok ? jres(vv, tm, tj, &gt, &dn) : 0.0;
                 continue;
             }
-            double vv[2][MAXM], tm[2], Wm[MAXM][4], gtp = 0.0;
+            double vv[2][MAXM], tm[2], gtp = 0.0;
             bool hj = false;                             // a jump junction: v_j held on the free side
             for (int s = 0; s < 2; ++s) {                // s = 0: arc left of tj, 1: right
                 if (!arc(ab + s)) return false;
                 tm[s] = 0.5 * (t0 + t1);
                 for (int l = 0; l < B.m_; ++l) vv[s][l] = pval(Vv[l], 4, tj);
                 const double gd = (3 * Vv[j][3] * tj + 2 * Vv[j][2]) * tj + Vv[j][1];
-                if (tp) {                                // touch: the segment between both sides (touchres)
-                    if (!s) for (int l = 0; l < B.m_; ++l) for (int r = 0; r < 4; ++r) Wm[l][r] = Wc[l][r];
-                    else if (!touchres(Wm, Wc, e.S[ab] >> 8, tj, j, &gtp, pg[k], pgb[k], &gtk[k])) return false;
+                if (tp) {                                // touch: the segment between both sides (tpre's touchres)
+                    if (s) {
+                        if (!tq[q].ok) return false;
+                        for (int l = 0; l < B.m_; ++l) { pg[k][l] = tq[q].pa[l]; pgb[k][l] = tq[q].pb[l]; }
+                        gtk[k] = tq[q].gt; gtp = tq[q].g;
+                    }
                 } else if (s == side) {
                     for (int l = 0; l < B.m_; ++l) pg[k][l] = Pv[j][l];
                     gtk[k] = gd;
@@ -1419,8 +1452,10 @@ bool StateSolver::pres(const double* y, double* g, double* J, double* vs) {
     int li[NY];
     for (int l = 0; l < B.m_; ++l) for (int r = 0; r < p.orders[l]; ++r) li[B.off_[l] + r] = l;
     for (int q = 0; q < nsa_; ++q) li[n + q] = sa_[q].chain;
-    static double Fth[NY][MAXJ_E], pg[MAXJ_E][MAXM], gtk[MAXJ_E], tmk[MAXJ_E], jv[MAXJ_E][2][MAXM], jtm[MAXJ_E][2], jdn[MAXJ_E];
-    static bool jp[MAXJ_E];
+    // a jump is a pin breakpoint (at most 2 MAXSA of them): its v and piece midpoints in slot jx[i] (-1: none)
+    static double Fth[NY][MAXJ_E], pg[MAXJ_E][MAXM], gtk[MAXJ_E], tmk[MAXJ_E], jv[2 * MAXSA][2][MAXM], jtm[2 * MAXSA][2], jdn[2 * MAXSA];
+    static int jx[MAXJ_E];
+    int njx = 0;
     for (int i = 0; i < nb; ++i) {
         const double tj = e.tau[i];
         const unsigned ch = e.S[i] ^ e.S[i + 1];
@@ -1454,10 +1489,12 @@ bool StateSolver::pres(const double* y, double* g, double* J, double* vs) {
         double gv = -rhs, gd = 0.0;
         for (int l = 0; l < B.m_; ++l) { gv += ak[l] * vv[fs][l]; gd += ak[l] * vd[fs][l]; }
         g[i] = gv; gtk[i] = gd; tmk[i] = tm[fs];
-        jp[i] = hj;
+        jx[i] = -1;
         if (hj) {                                        // the jump form (notes 2026-12-18: a forced swap whose row held v_j)
-            g[i] = jumpres(c, y, vv, tm, tj, &gtk[i], &jdn[i]);
-            for (int s2 = 0; s2 < 2; ++s2) { jtm[i][s2] = tm[s2]; for (int l = 0; l < B.m_; ++l) jv[i][s2][l] = vv[s2][l]; }
+            if (njx >= 2 * MAXSA) return false;
+            const int x = jx[i] = njx++;
+            g[i] = jumpres(c, y, vv, tm, tj, &gtk[i], &jdn[x]);
+            for (int s2 = 0; s2 < 2; ++s2) { jtm[x][s2] = tm[s2]; for (int l = 0; l < B.m_; ++l) jv[x][s2][l] = vv[s2][l]; }
         }
         for (int l2 = 0; l2 < B.m_; ++l2) { double s2 = 0.0; for (int l = 0; l < B.m_; ++l) s2 += ak[l] * P2[fs][l][l2]; pg[i][l2] = s2; }
         for (int i2 = 0; i2 < ny; ++i2) Fth[i2][i] = wbasis(i2, tj, tm[0]) * vv[0][li[i2]] - wbasis(i2, tj, tm[1]) * vv[1][li[i2]];
@@ -1471,7 +1508,7 @@ bool StateSolver::pres(const double* y, double* g, double* J, double* vs) {
     for (int a = 0; a < nb; ++a) {
         double gy[NY];
         for (int i2 = 0; i2 < ny; ++i2)
-            gy[i2] = jp[a] ? -(wbasis(i2, e.tau[a], jtm[a][0]) * jv[a][0][li[i2]] - wbasis(i2, e.tau[a], jtm[a][1]) * jv[a][1][li[i2]]) / jdn[a]
+            gy[i2] = jx[a] >= 0 ? -(wbasis(i2, e.tau[a], jtm[jx[a]][0]) * jv[jx[a]][0][li[i2]] - wbasis(i2, e.tau[a], jtm[jx[a]][1]) * jv[jx[a]][1][li[i2]]) / jdn[jx[a]]
                            : pg[a][li[i2]] * wbasis(i2, e.tau[a], tmk[a]);
         if (B.qf_) for (int i = 0; i < n; ++i) { double h = 0.0; for (int jj = i; jj < n; ++jj) h += B.Cf_[i * MAXN + jj] * gy[jj]; gy[i] = h; }
         for (int b = 0; b < nb; ++b) {
@@ -1590,6 +1627,49 @@ bool StateSolver::newton0(double* y, int max_its, int* outer) {
 
 // Newton (exact Jacobian, gres) on the free junction times: dJ/dt = 0 at each (see gres).
 // false with collapsed_ = q: arc q collapsed (t2 <= t1).
+// junctions(): the end of each junction's linearisation piece in the iterate's walk (ev_[0], y0), as step limits klo / khi
+// (see there). Its own frame (noinline): the KKT arrays are not on the stack while junctions() calls gres
+__attribute__((noinline)) void StateSolver::klims(const double* y0, const double* tau0, const double* d, const double* uj,
+                                                  const int* kq, const int* ks, int nu, double* klo, double* khi) const {
+    const double T = base_.p_->T;
+    const Ev& e0 = ev_[0];
+    double c0[MAXN];
+    cvec(y0, c0);
+    auto prj = [&](int a, int j, double* r) {
+        double t0, t1, Wc[MAXM][4], Pv[MAXM][MAXM], Vv[MAXM][4], phi[2 * MAXM][4], sig[MAXM][4];
+        bool has[2 * MAXM];
+        base_.span(e0.tau, e0.narcs, a, &t0, &t1);
+        wpoly(c0, y0, sa_, nsa_, 0.5 * (t0 + t1), Wc, e0.S[a] >> 8);
+        if (!kkt(e0.S[a], Wc, Pv, Vv, phi, has, sig)) return false;
+        for (int l = 0; l < base_.m_; ++l) r[l] = Pv[j][l];
+        return true;
+    };
+    auto kink = [&](int a, int j) {              // Pv[j] differs between pieces a and a + 1
+        double r0[MAXM], r1[MAXM], df = 0.0, rj = 0.0;
+        if (!prj(a, j, r0) || !prj(a + 1, j, r1)) return false;
+        for (int l = 0; l < base_.m_; ++l) {
+            double r = 0.0;
+            for (int kk = 0; kk < base_.m_; ++kk) r += fabs(base_.Lci_[kk][j] * base_.Lci_[kk][l]);
+            df = fmax(df, fabs(r0[l] - r1[l])); rj = fmax(rj, r);
+        }
+        return df > 64 * EPS * rj;
+    };
+    for (int k = 0; k < nu; ++k) {
+        klo[k] = -HUGE_VAL; khi[k] = HUGE_VAL;
+        const StateArc& a = sa_[kq[k]];
+        const int j = a.chain;
+        int ab = -1;
+        double bd = HUGE_VAL;
+        for (int b = 0; b + 1 < e0.narcs; ++b) if (fabs(e0.tau[b] - tau0[k]) < bd) { bd = fabs(e0.tau[b] - tau0[k]); ab = b; }
+        if (ab < 0 || bd > TEPS * T) continue;
+        const bool left = a.tp || ks[k] == 0, right = a.tp || ks[k] == 1;   // the free side(s)
+        if (left && d[k] < 0.0 && ab >= 1 && e0.tau[ab - 1] < tau0[k] - uj[k] && kink(ab - 1, j))
+            klo[k] = e0.tau[ab - 1] - tau0[k] - 2 * uj[k];
+        if (right && d[k] > 0.0 && ab + 2 < e0.narcs && e0.tau[ab + 1] > tau0[k] + uj[k] && kink(ab + 1, j))
+            khi[k] = e0.tau[ab + 1] - tau0[k] + 2 * uj[k];
+    }
+}
+
 bool StateSolver::junctions(double* y, int max_its, int* outer) {
     FLATMPC_PROF_SCOPE(S_JUNCTIONS);
     const double T = base_.p_->T;
@@ -1641,44 +1721,7 @@ bool StateSolver::junctions(double* y, int max_its, int* outer) {
         // projector row Pv[j] changes there (beyond Pv's rounding, pzero's). Such an end is no event of the trial's walk
         // (past it the piece is gone), so the step stops just past it (2 uj: the next linearisation is on the new piece)
         double klo[2 * MAXSA], khi[2 * MAXSA];
-        {
-            const Ev& e0 = ev_[0];
-            double c0[MAXN];
-            cvec(y0, c0);
-            auto prj = [&](int a, int j, double* r) {
-                double t0, t1, Wc[MAXM][4], Pv[MAXM][MAXM], Vv[MAXM][4], phi[2 * MAXM][4], sig[MAXM][4];
-                bool has[2 * MAXM];
-                base_.span(e0.tau, e0.narcs, a, &t0, &t1);
-                wpoly(c0, y0, sa_, nsa_, 0.5 * (t0 + t1), Wc, e0.S[a] >> 8);
-                if (!kkt(e0.S[a], Wc, Pv, Vv, phi, has, sig)) return false;
-                for (int l = 0; l < base_.m_; ++l) r[l] = Pv[j][l];
-                return true;
-            };
-            auto kink = [&](int a, int j) {              // Pv[j] differs between pieces a and a + 1
-                double r0[MAXM], r1[MAXM], df = 0.0, rj = 0.0;
-                if (!prj(a, j, r0) || !prj(a + 1, j, r1)) return false;
-                for (int l = 0; l < base_.m_; ++l) {
-                    double r = 0.0;
-                    for (int kk = 0; kk < base_.m_; ++kk) r += fabs(base_.Lci_[kk][j] * base_.Lci_[kk][l]);
-                    df = fmax(df, fabs(r0[l] - r1[l])); rj = fmax(rj, r);
-                }
-                return df > 64 * EPS * rj;
-            };
-            for (int k = 0; k < nu; ++k) {
-                klo[k] = -HUGE_VAL; khi[k] = HUGE_VAL;
-                const StateArc& a = sa_[kq[k]];
-                const int j = a.chain;
-                int ab = -1;
-                double bd = HUGE_VAL;
-                for (int b = 0; b + 1 < e0.narcs; ++b) if (fabs(e0.tau[b] - tau0[k]) < bd) { bd = fabs(e0.tau[b] - tau0[k]); ab = b; }
-                if (ab < 0 || bd > TEPS * T) continue;
-                const bool left = a.tp || ks[k] == 0, right = a.tp || ks[k] == 1;   // the free side(s)
-                if (left && d[k] < 0.0 && ab >= 1 && e0.tau[ab - 1] < tau0[k] - uj[k] && kink(ab - 1, j))
-                    klo[k] = e0.tau[ab - 1] - tau0[k] - 2 * uj[k];
-                if (right && d[k] > 0.0 && ab + 2 < e0.narcs && e0.tau[ab + 1] > tau0[k] + uj[k] && kink(ab + 1, j))
-                    khi[k] = e0.tau[ab + 1] - tau0[k] + 2 * uj[k];
-            }
-        }
+        klims(y0, tau0, d, uj, kq, ks, nu, klo, khi);
         double afl = 1.0 / 256;
         for (int k = 0; k < nu; ++k) if (d[k] != 0.0) afl = fmin(afl, uj[k] / fabs(d[k]));
         for (double al = 1.0; al >= afl; al *= 0.5) {

@@ -184,6 +184,10 @@ private:
     double wsc(const double* c, const double* y, int j) const;
     bool gres(const double* y, double* g, int* ng, double* vs, double* J = nullptr, const double* zs = nullptr,
               double* dgs = nullptr, bool* jf = nullptr);
+    struct Tch { double g, gt, pa[MAXM], pb[MAXM]; bool ok; };   // a touch junction's residual (touchres), for gres_
+    void tpre(const double* y, bool wantJ, Tch* tq) const;
+    bool gres_(const double* y, double* g, int* ng, double* vs, double* J, const double* zs, double* dgs, bool* jf,
+               const Tch* tq);
     bool tangent(const double* y, double* dth, double* dy);
     bool touch(const StateArc& s) const { return s.fix2 && s.t1 >= base_.p_->T; }
     double tgt(int j, int side) const { const int i = base_.off_[j] + base_.p_->orders[j] - 1; return side > 0 ? xhi_[i] : xlo_[i]; }
@@ -197,6 +201,8 @@ private:
     void stalled(StateResult& r, double s);
     void drop(int q, double* y, unsigned* gone);
     bool junctions(double* y, int max_its, int* outer);
+    void klims(const double* y0, const double* tau0, const double* d, const double* uj, const int* kq, const int* ks, int nu,
+               double* klo, double* khi) const;   // junctions: step limits at the ends of the linearisation pieces
     double scan(const double* c, const double* y, int j, int side, double tw, double* twout, double* ta, double* tb) const;
     double touchdown(const double* c, const double* y, int q) const;
     double liftoff(const double* c, const double* y, int q) const;
