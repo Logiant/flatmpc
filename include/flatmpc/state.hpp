@@ -142,6 +142,8 @@ private:
     int pj_[MAXJ_E];                 // breakpoint i: -1 thrust event, else 2 q + side of the state arc it is
     void psync();
     bool pres(const double* y, double* g, double* J, double* vs);
+    double jumpres(const double* c, const double* y, const double (*vv)[MAXM], const double* tm, double tj, double* gt,
+                   double* dn) const;   // the jump junction residual (gres, pres)
     bool epn(double* y, int max_its, int* outer);
     bool pok(uint16_t S) const;
     bool pstruct(const Ev& E, double h0, int* pn, uint16_t* pS, double* ptau, int* pj) const;

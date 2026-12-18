@@ -722,6 +722,38 @@ bool StateSolver::prow(const Ev& e, int a, int j, const double* c, const double*
     return kkt(e.S[a], Wc, Pv, Vv, phi, has, sig) && pzero(Pv, j) && fabs(pval(Vv[j], 4, t)) > tol;
 }
 
+// jump junction residual at tj (v on both sides vv, tm their pieces' midpoints): dJ/dtj = phi(tj-) - phi(tj+),
+// phi = 1/2 v'Rv - w'v (the dual integrand; the Hamiltonian's jump), a simple root where v jumps. In v units: divided by
+// |R (v- - v+)| (*dn). *gt its time derivative (envelope theorem) -wdot . (v- - v+) / dn; its y derivative is -F_th / dn.
+double StateSolver::jumpres(const double* c, const double* y, const double (*vv)[MAXM], const double* tm, double tj,
+                            double* gt, double* dn) const {
+    const Solver& B = base_;
+    const Problem& p = *B.p_;
+    const int n = B.n_;
+    // raw w (Wc is Lc^-1 w) at t on the piece holding tm, and its time derivative (the Delta steps are constant)
+    auto wraw = [&](double t, double tmm, double* w, double* wd) {
+        for (int l = 0; l < B.m_; ++l) {
+            double s = 0.0, d = 0.0, tp = 1.0;
+            for (int r = 0; r < p.orders[l]; ++r) { s += c[B.off_[l] + r] * tp; if (r + 1 < p.orders[l]) d += (r + 1) * c[B.off_[l] + r + 1] * tp; tp *= t; }
+            for (int q = 0; q < nsa_; ++q) if (sa_[q].chain == l && !sa_[q].fix1 && tmm < sa_[q].t1) s += y[n + q];
+            w[l] = s; wd[l] = d;
+        }
+    };
+    double w0[MAXM], w1[MAXM], wd[MAXM], dv[MAXM], ph = 0.0, d = 0.0, rn = 0.0;
+    wraw(tj, tm[0], w0, wd);
+    wraw(tj, tm[1], w1, wd);
+    for (int l = 0; l < B.m_; ++l) dv[l] = vv[0][l] - vv[1][l];
+    for (int l = 0; l < B.m_; ++l) {
+        const double r0 = B.rI_ ? vv[0][l] : B.vR(l, vv[0]), r1 = B.rI_ ? vv[1][l] : B.vR(l, vv[1]);
+        ph += 0.5 * (vv[0][l] * r0 - vv[1][l] * r1) - (w0[l] * vv[0][l] - w1[l] * vv[1][l]);
+        d -= wd[l] * dv[l];
+        rn = fmax(rn, fabs(B.rI_ ? dv[l] : B.vR(l, dv)));
+    }
+    *dn = rn > 0.0 ? rn : 1.0;
+    *gt = d / *dn;
+    return ph / *dn;
+}
+
 // junction residuals v_j(t1-) and v_j(t2+) of the plan in ev_[0] (y converged, H_ its Newton matrix).
 // With J: their exact Jacobian in the free junction times (row-major, ng x ng), by the implicit function
 // theorem through the inner KKT: dg/dth = g_th - g_y H^-1 F_th. For fixed y every piece is a fixed
@@ -742,38 +774,12 @@ bool StateSolver::gres(const double* y, double* g, int* ng, double* vs, double* 
         wpoly(c, y, sa_, nsa_, 0.5 * (t0 + t1), Wc, e.S[a] >> 8);
         return kkt(e.S[a], Wc, Pv, Vv, phi, has, sig);
     };
-    // raw w (Wc is Lc^-1 w) at t on the piece holding tm, and its time derivative (the Delta steps are constant)
-    auto wraw = [&](double t, double tm, double* w, double* wd) {
-        for (int l = 0; l < B.m_; ++l) {
-            double s = 0.0, d = 0.0, tp = 1.0;
-            for (int r = 0; r < p.orders[l]; ++r) { s += c[B.off_[l] + r] * tp; if (r + 1 < p.orders[l]) d += (r + 1) * c[B.off_[l] + r + 1] * tp; tp *= t; }
-            for (int q = 0; q < nsa_; ++q) if (sa_[q].chain == l && !sa_[q].fix1 && tm < sa_[q].t1) s += y[n + q];
-            w[l] = s; wd[l] = d;
-        }
-    };
     // Junction kinds, by the free side (before an entry, after an exit): v_j free there (w moves it) -> v continuous,
     // control continuity; v_j held by the thrust box (its projector row 0 to rounding) at 0 -> continuity holds
     // identically (the time is left to the certificate's touchdown); held at a value beyond v's precision (ROWTOL vs)
     // -> v jumps (a constraint-to-constraint junction): only the state is smooth, the jump junction.
     auto held = [&](int j, double vj) { return pzero(Pv, j) && fabs(vj) > ROWTOL * *vs; };
-    // jump junction residual: dJ/dtj = phi(tj-) - phi(tj+), phi = 1/2 v'Rv - w'v (the dual integrand; the Hamiltonian's
-    // jump), a simple root where v jumps. In v units: divided by |R (v- - v+)|. Its time derivative (envelope theorem)
-    // -wdot . (v- - v+), its y derivative -F_th (the integrand's jump, as below).
-    auto jres = [&](const double (*vv)[MAXM], const double* tm, double tj, double* gt, double* dn) {
-        double w0[MAXM], w1[MAXM], wd[MAXM], dv[MAXM], ph = 0.0, d = 0.0, rn = 0.0;
-        wraw(tj, tm[0], w0, wd);
-        wraw(tj, tm[1], w1, wd);
-        for (int l = 0; l < B.m_; ++l) dv[l] = vv[0][l] - vv[1][l];
-        for (int l = 0; l < B.m_; ++l) {
-            const double r0 = B.rI_ ? vv[0][l] : B.vR(l, vv[0]), r1 = B.rI_ ? vv[1][l] : B.vR(l, vv[1]);
-            ph += 0.5 * (vv[0][l] * r0 - vv[1][l] * r1) - (w0[l] * vv[0][l] - w1[l] * vv[1][l]);
-            d -= wd[l] * dv[l];
-            rn = fmax(rn, fabs(B.rI_ ? dv[l] : B.vR(l, dv)));
-        }
-        *dn = rn > 0.0 ? rn : 1.0;
-        *gt = d / *dn;
-        return ph / *dn;
-    };
+    auto jres = [&](const double (*vv)[MAXM], const double* tm, double tj, double* gt, double* dn) { return jumpres(c, y, vv, tm, tj, gt, dn); };
     int k = 0;
     *vs = 0.0;                                   // v's rounding scale: the terms of v_j(t0) over the arcs
     for (int a = 0; a < e.narcs; ++a) {
@@ -1027,7 +1033,8 @@ bool StateSolver::pok(uint16_t S) const {
 }
 
 // the walk's plan as a classical structure: one change per breakpoint. A breakpoint where several change (coincident) is
-// split: releases (keys held on its left) just before it, the pin change at it, catches just after, h0 apart
+// split: releases (keys held on its left) just before it, the pin change (with its forced swaps) at it, catches just
+// after, h0 apart
 bool StateSolver::pstruct(const Ev& E0, double h0, int* pn, uint16_t* pS, double* ptau, int* pj) const {
     const double T = base_.p_->T;
     Ev E = {};                                           // walk breakpoints that coincide (to rounding): one breakpoint
@@ -1045,13 +1052,23 @@ bool StateSolver::pstruct(const Ev& E0, double h0, int* pn, uint16_t* pS, double
         const unsigned ch = L ^ R, keys = ch & 0xFFu, pin = ch & ~0xFFu;
         if (!ch) continue;
         if (pin & (pin - 1)) return false;               // two pins at one instant
+        // a forced swap: a key on the pin's free side that cannot be active with the pin (pok fails) is replaced by it
+        // at one instant, with the pin's condition only (its multiplier jumps; notes 2026-12-18): it stays in the
+        // pin's breakpoint. Other keys have their own conditions and times
+        unsigned fk = 0;
+        if (pin) {
+            const uint16_t P = (R & pin) ? R : L, F = (R & pin) ? L : R;
+            for (int k = 0; k < 8; ++k)
+                if ((keys >> k) & 1u && (F >> k) & 1u && !pok((uint16_t)(P | (1u << k)))) fk |= 1u << k;
+        }
+        const unsigned ks = keys & ~fk;
         int nr = 0, nc = 0;
-        for (int k = 0; k < 8; ++k) if ((keys >> k) & 1u) { if ((L >> k) & 1u) ++nr; else ++nc; }
+        for (int k = 0; k < 8; ++k) if ((ks >> k) & 1u) { if ((L >> k) & 1u) ++nr; else ++nc; }
         const double hl = fmin(h0, (tb - lo) / (nr + 1)), hr = fmin(h0, (hi - tb) / (nc + 1));
         uint16_t cur = L;
         int ir = 0, ic = 0;
         for (int k = 0; k < 8; ++k)
-            if (((keys >> k) & 1u) && ((L >> k) & 1u)) {
+            if (((ks >> k) & 1u) && ((L >> k) & 1u)) {
                 if (n >= MAXARC_E) return false;
                 cur = (uint16_t)(cur & ~(1u << k));
                 ptau[n - 1] = (pin || nc) ? tb - hl * (nr - ir) : tb - hl * (nr - 1 - ir); pj[n - 1] = -1; ++ir;
@@ -1059,7 +1076,7 @@ bool StateSolver::pstruct(const Ev& E0, double h0, int* pn, uint16_t* pS, double
             }
         if (pin) {
             if (n >= MAXARC_E) return false;
-            cur = (uint16_t)(cur ^ pin);
+            cur = (uint16_t)(cur ^ pin ^ fk);
             ptau[n - 1] = tb; pj[n - 1] = -1;
             for (int q = 0; q < nsa_; ++q) {
                 if (!sa_[q].fix1 && fabs(sa_[q].t1 - tb) <= TEPS * T) pj[n - 1] = 2 * q;
@@ -1069,7 +1086,7 @@ bool StateSolver::pstruct(const Ev& E0, double h0, int* pn, uint16_t* pS, double
             pS[n++] = cur;
         }
         for (int k = 0; k < 8; ++k)
-            if (((keys >> k) & 1u) && !((L >> k) & 1u)) {
+            if (((ks >> k) & 1u) && !((L >> k) & 1u)) {
                 if (n >= MAXARC_E) return false;
                 cur = (uint16_t)(cur | (1u << k));
                 ptau[n - 1] = (pin || nr) ? tb + hr * (ic + 1) : tb + hr * ic; pj[n - 1] = -1; ++ic;
@@ -1091,7 +1108,10 @@ bool StateSolver::epn(double* y, int max_its, int* outer) {
     const double T = base_.p_->T;
     for (int q = 0; q < nsa_; ++q) if (sa_[q].tp || touch(sa_[q])) return newton0(y, max_its, outer);
     evt_[0] = -1; jtol_ = 0.0; collapsed_ = -1;
-    const double h0 = sqrt(EPS) * T;                     // shortcut: a split breakpoint's first sliver (policy)
+    // shortcut: a split breakpoint's first sliver (policy). Derived window (notes 2026-12-18): above TEPS T (resolvable),
+    // within each event's root accuracy ROWTOL vs / |g'| (plan unchanged); sqrt(EPS) T lies above it. 2 TEPS T lost one
+    // case of the matched set (c03 box N = 20): to be root-caused
+    const double h0 = sqrt(EPS) * T;
     for (int round = 0; round < 8; ++round) {
         pn_ = 0;
         if (!inner(y, max_its)) return false;
@@ -1240,7 +1260,8 @@ bool StateSolver::pres(const double* y, double* g, double* J, double* vs) {
     int li[NY];
     for (int l = 0; l < B.m_; ++l) for (int r = 0; r < p.orders[l]; ++r) li[B.off_[l] + r] = l;
     for (int q = 0; q < nsa_; ++q) li[n + q] = sa_[q].chain;
-    static double Fth[NY][MAXJ_E], pg[MAXJ_E][MAXM], gtk[MAXJ_E], tmk[MAXJ_E];
+    static double Fth[NY][MAXJ_E], pg[MAXJ_E][MAXM], gtk[MAXJ_E], tmk[MAXJ_E], jv[MAXJ_E][2][MAXM], jtm[MAXJ_E][2], jdn[MAXJ_E];
+    static bool jp[MAXJ_E];
     for (int i = 0; i < nb; ++i) {
         const double tj = e.tau[i];
         const unsigned ch = e.S[i] ^ e.S[i + 1];
@@ -1256,11 +1277,13 @@ bool StateSolver::pres(const double* y, double* g, double* J, double* vs) {
         }
         double ak[MAXM], rhs = 0.0;
         int fs;
+        bool hj = false;                                 // a pin whose v_j the thrust box holds on its free side: v jumps
         if (ch >> 8) {                                   // junction of chain j: v_j on the side without the pin
             int j = 0;
             while (!((ch >> (8 + j)) & 1u)) ++j;
             fs = ((e.S[i] >> (8 + j)) & 1u) ? 1 : 0;
             for (int l = 0; l < B.m_; ++l) ak[l] = l == j;
+            hj = pzero(P2[fs], j) && fabs(vv[fs][j]) > ROWTOL * *vs;   // (as gres's held)
         } else {                                         // thrust event: the one key's row function on the side it is free
             int kk = 0;
             while (!((ch >> kk) & 1u)) ++kk;
@@ -1272,6 +1295,11 @@ bool StateSolver::pres(const double* y, double* g, double* J, double* vs) {
         double gv = -rhs, gd = 0.0;
         for (int l = 0; l < B.m_; ++l) { gv += ak[l] * vv[fs][l]; gd += ak[l] * vd[fs][l]; }
         g[i] = gv; gtk[i] = gd; tmk[i] = tm[fs];
+        jp[i] = hj;
+        if (hj) {                                        // the jump form (notes 2026-12-18: a forced swap whose row held v_j)
+            g[i] = jumpres(c, y, vv, tm, tj, &gtk[i], &jdn[i]);
+            for (int s2 = 0; s2 < 2; ++s2) { jtm[i][s2] = tm[s2]; for (int l = 0; l < B.m_; ++l) jv[i][s2][l] = vv[s2][l]; }
+        }
         for (int l2 = 0; l2 < B.m_; ++l2) { double s2 = 0.0; for (int l = 0; l < B.m_; ++l) s2 += ak[l] * P2[fs][l][l2]; pg[i][l2] = s2; }
         for (int i2 = 0; i2 < ny; ++i2) Fth[i2][i] = wbasis(i2, tj, tm[0]) * vv[0][li[i2]] - wbasis(i2, tj, tm[1]) * vv[1][li[i2]];
     }
@@ -1283,7 +1311,9 @@ bool StateSolver::pres(const double* y, double* g, double* J, double* vs) {
     if (!lu_solve(H_, ny, NY, &Fth[0][0], nb, MAXJ_E)) return false;
     for (int a = 0; a < nb; ++a) {
         double gy[NY];
-        for (int i2 = 0; i2 < ny; ++i2) gy[i2] = pg[a][li[i2]] * wbasis(i2, e.tau[a], tmk[a]);
+        for (int i2 = 0; i2 < ny; ++i2)
+            gy[i2] = jp[a] ? -(wbasis(i2, e.tau[a], jtm[a][0]) * jv[a][0][li[i2]] - wbasis(i2, e.tau[a], jtm[a][1]) * jv[a][1][li[i2]]) / jdn[a]
+                           : pg[a][li[i2]] * wbasis(i2, e.tau[a], tmk[a]);
         if (B.qf_) for (int i = 0; i < n; ++i) { double h = 0.0; for (int jj = i; jj < n; ++jj) h += B.Cf_[i * MAXN + jj] * gy[jj]; gy[i] = h; }
         for (int b = 0; b < nb; ++b) {
             double s2 = (a == b) ? gtk[a] : 0.0;
