@@ -2498,8 +2498,11 @@ bool StateSolver::run(StateResult& r) {
             if (!inner(y, cap)) why = why_;
             continue;
         }
-        if (sev && release_ >= 0 && (touch(sa_[release_]) || sa_[release_].tp)) {
-            pend = true;         // touch with the wrong sign: the bound is not active
+        // side * sigma(t) = eta([t, T]): no crossing after the entry (side * sigma(t1) < 0, or one within TEPS T of it)
+        // is a negative multiplier mass on the whole arc, which no exit inside it fixes: the bound is not active
+        const bool nox = release_ >= 0 && !(relt_[release_] > sa_[release_].t1 + TEPS * T);
+        if (sev && release_ >= 0 && (touch(sa_[release_]) || sa_[release_].tp || nox)) {
+            pend = true;         // touch with the wrong sign, or an arc without an exit root: the bound is not active
             if (evh_ && sa_[release_].tp) { rgc = sa_[release_].chain; rgs = sa_[release_].side; rgt = sa_[release_].t1; }
             drop(release_, y, &gone);
             if (!inner(y, cap)) why = why_;
@@ -2509,10 +2512,9 @@ bool StateSolver::run(StateResult& r) {
             pend = false;
             StateArc& s = sa_[release_];
             s.fix2 = false;
-            // first-order exit: where side * sigma falls through 0 (a smooth exit has no atom: sigma(t2-) = 0).
-            // shortcut: no such crossing (side * sigma < 0 on the whole arc) keeps the 1 % start below T, not derived
-            const double te = relt_[release_];
-            s.t2 = (te > s.t1 + TEPS * T && te < T * (1 - TEPS)) ? te : T - 1e-2 * (T - s.t1);
+            // first-order exit: where side * sigma falls through 0 (a smooth exit has no atom: sigma(t2-) = 0), at least
+            // TEPS T before T (an exit at T to rounding is the arc riding to T)
+            s.t2 = fmin(relt_[release_], T * (1 - TEPS));
             if (!inner(y, cap)) {
                 strncpy(det, why_, sizeof det - 1); det[sizeof det - 1] = 0;
                 snprintf(why_, sizeof why_, "arc order rejected: release before T on %c (%s)", CH[s.chain], det);
