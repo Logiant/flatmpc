@@ -1104,6 +1104,61 @@ bool StateSolver::pstruct(const Ev& E0, double h0, int* pn, uint16_t* pS, double
     return true;
 }
 
+// Converged epn structure: a forced swap (a pin breakpoint carrying keys) is admissible only with its keys' multipliers
+// valid on the free side at the pin (phi_k <= BOXTOL R, the certificate's acceptance). The swap's keys form one dependency
+// with the pin (the free side's rows are independent, so the null space of [e_j, a_keys] modulo the kept rows is at most
+// one-dimensional): their multipliers jump along that one null vector, all or none. One invalid key makes it none: every
+// key of the swap is then independent of the pin, with its own condition at its own breakpoint, h0 apart before the pin
+// (entry: released) or after it (exit: caught), as pstruct places independent keys. Returns the number of swaps split,
+// -1 on a failed KKT (notes 2026-12-18, case i).
+int StateSolver::unswap(const double* y, double h0) {
+    const Solver& B = base_;
+    const Ev& e = ev_[0];
+    const double T = B.p_->T;
+    double c[MAXN], t0, t1, Wc[MAXM][4], Vv[MAXM][4], phi[2 * MAXM][4], sig[MAXM][4];
+    bool has[2 * MAXM];
+    cvec(y, c);
+    int nsp = 0;
+    for (int i = 0; i + 1 < pn_; ++i) {
+        const unsigned ch = pS_[i] ^ pS_[i + 1], pin = ch & ~0xFFu, keys = ch & 0xFFu;
+        if (!pin || !keys) continue;
+        const bool ent = (pS_[i + 1] & pin) != 0;
+        const int a = ent ? i : i + 1;                   // the free side's piece
+        base_.span(e.tau, e.narcs, a, &t0, &t1);
+        wpoly(c, y, sa_, nsa_, 0.5 * (t0 + t1), Wc, e.S[a] >> 8);
+        if (!kkt(e.S[a], Wc, nullptr, Vv, phi, has, sig)) return -1;
+        bool bad = false;
+        int m = 0;
+        for (int k = 0; k < 8; ++k)
+            if ((keys >> k) & 1u) { ++m; bad |= has[k] && pval(phi[k], 4, ptau_[i]) > BOXTOL * B.R_; }
+        if (!bad) continue;
+        if (pn_ + m > MAXARC_E) return nsp;
+        const double tb = ptau_[i], lo = i ? ptau_[i - 1] : 0.0, hi = i + 2 < pn_ ? ptau_[i + 1] : T;
+        const double h = fmin(h0, (ent ? tb - lo : hi - tb) / (m + 1));
+        uint16_t nS[9], cur = ent ? pS_[i] : (uint16_t)(pS_[i] ^ pin);   // nS[r]: the set after inserted breakpoint r
+        double nt[9];
+        int nj[9], r = 0;
+        bool ok = true;
+        if (!ent) { nS[r] = cur; nt[r] = tb; nj[r++] = pj_[i]; ok = pok(cur); }   // the pin at tau, then the catches
+        for (int k = 0, q = 0; k < 8 && ok; ++k)
+            if ((keys >> k) & 1u) {
+                cur = (uint16_t)(cur ^ (1u << k)); ++q;
+                nS[r] = cur; nt[r] = ent ? tb - h * (m + 1 - q) : tb + h * q; nj[r++] = -1;
+                ok = pok(cur);
+            }
+        if (!ok) continue;
+        if (ent) { nS[r] = pS_[i + 1]; nt[r] = tb; nj[r++] = pj_[i]; }   // the releases, then the pin at tau
+        for (int q = pn_ - 1; q > i; --q) pS_[q + m] = pS_[q];            // r = m + 1 breakpoints replace breakpoint i
+        for (int q = pn_ - 2; q > i; --q) { ptau_[q + m] = ptau_[q]; pj_[q + m] = pj_[q]; }
+        for (int q = 0; q < r; ++q) { pS_[i + 1 + q] = nS[q]; ptau_[i + q] = nt[q]; pj_[i + q] = nj[q]; }
+        pn_ += m;
+        i += m;
+        psync();
+        ++nsp;
+    }
+    return nsp;
+}
+
 // Euler-Poisson solve: the walk proposes the structure; every breakpoint (junction, thrust event) is an unknown with its
 // corner equation (pres), Newton on all of them with y from the inner KKT; a piece Newton insists on collapsing is a
 // structure change: the events are reordered by their new times (two toggles of one key that cross close their interval,
@@ -1143,7 +1198,15 @@ bool StateSolver::epn(double* y, int max_its, int* outer) {
             if (!pres(y, g, J, &vs)) { pn_ = 0; strcpy(why_, "EP: residual"); return false; }
             double gn = 0.0;
             for (int i = 0; i < nb; ++i) gn = fmax(gn, fabs(g[i]));
-            if (gn <= ROWTOL * vs) { conv = true; jtol_ = ROWTOL * vs; break; }
+            if (gn <= ROWTOL * vs) {
+                // a forced swap is admissible only with the swapped key's multiplier valid on its free side up to the pin
+                // (lambda_k(tau-) >= 0, to the certificate's BOXTOL R): else the key leaves on its own before the pin
+                // (after, at an exit) with its own condition: split out one resolvable piece away (notes 2026-12-18, case i)
+                const int sp = unswap(y, h0);
+                if (sp < 0) { pn_ = 0; strcpy(why_, "EP: residual"); return false; }
+                if (sp > 0) { hp = false; continue; }
+                conv = true; jtol_ = ROWTOL * vs; break;
+            }
             if (hp && !(gn < gp)) {                      // no descent: back to the point left, half the step
                 for (int i = 0; i < ny; ++i) y[i] = ys[i];
                 pn_ = spn; nb = pn_ - 1;

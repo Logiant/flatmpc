@@ -142,6 +142,7 @@ private:
     int pj_[MAXJ_E];                 // breakpoint i: -1 thrust event, else 2 q + side of the state arc it is
     void psync();
     bool pres(const double* y, double* g, double* J, double* vs);
+    int unswap(const double* y, double h0);   // epn: split the forced swaps with an invalid key multiplier (all their keys)
     double jumpres(const double* c, const double* y, const double (*vv)[MAXM], const double* tm, double tj, double* gt,
                    double* dn) const;   // the jump junction residual (gres, pres)
     bool epn(double* y, int max_its, int* outer);
