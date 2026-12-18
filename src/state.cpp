@@ -1528,6 +1528,12 @@ bool StateSolver::newton0(double* y, int max_its, int* outer) {
     const int ny = base_.n_ + nsa_;
     jtol_ = 0.0;
     evt_[0] = -1;
+    // a cycle proves non-convergence (as junctions(): the iteration is a deterministic map of the junction times, y from
+    // them by the inner solve; an iterate equal to an earlier one, each time to its accuracy uj, repeats from there):
+    // measured, 179 of the 199 calls that ran to the cap were cycling (period 2-4 mostly, from iteration ~10). Brent's
+    // detection, one saved iterate
+    double cyt[2 * MAXSA];
+    int cyn = -1, cypow = 1;
     for (int it = 0; it < 40; ++it) {                    // shortcut: 40 iterations is policy
         double* tv[2 * MAXSA];
         int nu = 0;
@@ -1543,6 +1549,17 @@ bool StateSolver::newton0(double* y, int max_its, int* outer) {
         double gn = 0.0;
         for (int i = 0; i < ng; ++i) gn = fmax(gn, fabs(g[i]));
         if (gn <= ROWTOL * vs) { jtol_ = ROWTOL * vs; return true; }
+        {
+            bool cyc = cyn == nu;
+            for (int k = 0; k < nu && cyc; ++k)
+                cyc = fabs(*tv[k] - cyt[k]) <= TEPS * T + (J[k * nu + k] != 0.0 ? ROWTOL * vs / fabs(J[k * nu + k]) : 0.0);
+            if (cyc) {
+                if (gn <= BOXTOL * vs) { jtol_ = BOXTOL * vs; return true; }
+                strcpy(why_, "junction Newton cycles");
+                return false;
+            }
+            if (it + 1 == cypow) { cypow *= 2; cyn = nu; for (int k = 0; k < nu; ++k) cyt[k] = *tv[k]; }
+        }
         ++*outer;
         // a junction whose equation holds identically (its row moves its residual by less than the residual's accuracy
         // ROWTOL vs over the whole horizon, and the residual is within it: v_j held there) has a free time: it is fixed and
