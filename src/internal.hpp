@@ -116,15 +116,19 @@ template <class T> __attribute__((noinline)) T horner(const T* P, int np, T t) {
 template <class T> __attribute__((noinline)) T poly_zero(const T* P, const T* D, int np, T lo, T hi, int* its = nullptr) {
     const T flo = horner(P, np, lo);
     if (flo == 0.0) { if (its) *its = 0; return lo; }   // lo is the root (else the sign test has no side)
-    T t = 0.5 * (lo + hi);
+    T t = 0.5 * (lo + hi), dxo = hi - lo;
     int it = 0;
-    for (; it < 200; ++it) {
+    // no iteration cap: a Newton step is taken only inside the bracket and at most half the previous step (else a
+    // bisection, which halves the bracket), so the steps shrink geometrically between bisections and the bracket does at
+    // each: t stops moving after finitely many doubles (the safeguarded Newton of rtsafe)
+    for (;; ++it) {
         const T ft = horner(P, np, t), dt = horner(D, np - 1, t);
         if ((ft > 0) == (flo > 0)) lo = t; else hi = t;
         T tn = (dt != 0.0) ? t - ft / dt : 0.5 * (lo + hi);
         if (ft == 0.0 || tn == t) break;   // Newton has converged: t is the root to rounding
-        if (!(tn > lo && tn < hi)) tn = 0.5 * (lo + hi);
+        if (!(tn > lo && tn < hi) || fabs(tn - t) > 0.5 * fabs(dxo)) tn = 0.5 * (lo + hi);
         if (tn == t || !(hi > lo)) break;
+        dxo = tn - t;
         t = tn;
     }
     if (its) *its = it;

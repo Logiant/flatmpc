@@ -103,12 +103,13 @@ __attribute__((noinline)) bool psd_ok(const double (*S)[MAXN], int n) {
     return psd_factor(S, n, C);
 }
 
-// relative to |S_ij| <= sqrt(S_ii S_jj) of a PSD S. Input check (trust boundary): 1e-12 is policy, the asymmetry a
-// caller's own rounding may leave (no rounding of ours enters). Same for R below.
+// relative to |S_ij| <= sqrt(S_ii S_jj) of a PSD S. Input check (trust boundary): the cost sees only (S + S^T) / 2, but
+// Qf enters tier 1's terminal residual as given (Qf h, Qf G), which moves its row i by (1/2) sum_j (S_ij - S_ji) x_j:
+// an asymmetry within ROWTOL of the entries moves it within the stop's own relative accuracy (|F_i| <= ROWTOL a_i)
 bool symmetric(const double (*S)[MAXN], int n) {
     for (int i = 0; i < n; ++i)
         for (int j = 0; j < n; ++j)
-            if (fabs(S[i][j] - S[j][i]) > 1e-12 * (fabs(S[i][j]) + fabs(S[j][i]) + sqrt(fabs(S[i][i] * S[j][j]))))
+            if (fabs(S[i][j] - S[j][i]) > ROWTOL * (fabs(S[i][j]) + fabs(S[j][i]) + sqrt(fabs(S[i][i] * S[j][j]))))
                 return false;
     return true;
 }
@@ -139,11 +140,8 @@ const char* check_problem(const Problem& p) {
     }
     if (p.has_cost) {
         for (int i = 0; i < p.m; ++i)
-            for (int j = 0; j < p.m; ++j) {
+            for (int j = 0; j < p.m; ++j)   // any asymmetry: the cost and r_factor see only (R + R^T) / 2
                 if (!isfinite(p.R[i][j])) return FLATMPC_STR("R not finite");
-                if (fabs(p.R[i][j] - p.R[j][i]) > 1e-12 * (fabs(p.R[i][j]) + fabs(p.R[j][i])))
-                    return FLATMPC_STR("R not symmetric");       // (rounding-level asymmetry is accepted)
-            }
         bool q0 = true;
         for (int i = 0; i < n; ++i)
             for (int j = 0; j < n; ++j) {

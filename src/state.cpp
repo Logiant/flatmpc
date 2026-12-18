@@ -1655,7 +1655,7 @@ double StateSolver::scan(const double* c, const double* y, int j, int side, doub
 double StateSolver::xtol(int j) const {
     const Solver& B = base_;
     double r = 0.0;
-    for (int l = 0; l < B.m_; ++l) r += B.rI_ ? (l == j) : fabs(B.p_->R[j][l]);
+    for (int l = 0; l < B.m_; ++l) r += B.rI_ ? (l == j) : fabs(0.5 * (B.p_->R[j][l] + B.p_->R[l][j]));   // R's symmetric part
     return jtol_ * r;
 }
 
