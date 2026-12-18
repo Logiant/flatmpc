@@ -1685,6 +1685,7 @@ bool StateSolver::junctions(double* y, int max_its, int* outer) {
     double cyt[2 * MAXSA];
     bool cyw[2 * MAXSA];
     int cyn = -1, cypow = 1;
+    double nuo = -1.0;                                   // the last Newton correction, in its times' accuracies
     for (int it = 0; it < 40; ++it) {                    // shortcut: 40 iterations is policy, not derived
         double* tv[2 * MAXSA];
         int nu = 0, kq[2 * MAXSA], ks[2 * MAXSA];        // unknown k: arc kq, entry (ks 0) / exit (1)
@@ -1724,6 +1725,19 @@ bool StateSolver::junctions(double* y, int max_its, int* outer) {
             return false;
         }
         if (it + 1 == cypow) { cypow *= 2; cyn = nu; for (int k = 0; k < nu; ++k) { cyt[k] = tau0[k]; cyw[k] = onw[k]; } }
+        // contraction (Newton-Kantorovich): the corrections of a convergent Newton iteration shrink; one no smaller than the
+        // last, both measured in the times' own accuracies uj (affine invariant in time), means the iteration does not
+        // contract here: ends as a stall. The theory's boundary theta = 1 as it stands (no target). Not a proof: Newton far
+        // from a root can grow and still converge (2-5 % of the converging calls; the corrector then tries elsewhere)
+        double nuk = 0.0;
+        for (int k = 0; k < nu; ++k) nuk = fmax(nuk, fabs(d[k]) / uj[k]);
+        if (nuo > 0.0 && nu == nprev && !(nuk < nuo)) {
+            if (gn <= BOXTOL * vs) { jtol_ = BOXTOL * vs; return true; }
+            collapsed_ = tieq_ >= 0 ? -3 : -2;
+            strcpy(why_, "junction Newton not contracting");
+            return false;
+        }
+        nuo = nuk;
         nprev = nu;
         bool satk[2 * MAXSA];
         for (int i = 0; i < ny; ++i) for (int k = 0; k < nu; ++k) Zc[i][k] = Z_[i * ZC + k];   // Z_ is overwritten by inner
