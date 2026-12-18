@@ -123,6 +123,9 @@ private:
     bool prow(const Ev& e, int a, int j, const double* c, const double* y, double t, double tol) const;   // tied entries onto their exits (a tie whose exit is gone is dropped)
     mutable bool jump_ = false;
     mutable double eg0_ = 0.0, eg1_ = 0.0;
+    // lpsign: the first free entry whose multiplier passes its entry bound -side Delta (lpq_, -1 none) and where (lpt_)
+    mutable int lpq_ = -1;
+    mutable double lpt_ = 0.0;
     // scan: the violation has a local minimum over the bound (dip_); its start / end is an arc's exit / entry (pina_, pinb_)
     mutable bool dip_ = false, pina_ = false, pinb_ = false;
     mutable int nneg_ = 0, negq_[4 * MAXARC_E];
@@ -190,6 +193,7 @@ private:
     bool junctions(double* y, int max_its, int* outer);
     double scan(const double* c, const double* y, int j, int side, double tw, double* twout, double* ta, double* tb) const;
     double touchdown(const double* c, const double* y, int q) const;
+    double liftoff(const double* c, const double* y, int q) const;
     bool grow(double* y);                        // a touch arriving from the wrong side opens into an arc   // where arc q's state reached its bound
     void peaks(const double* c, const double* y, double* pk, double* tk, bool hi) const;
     double check(const double* y, int* wc, int* ws, double* ta, double* tb, double* tw, double* psign, double* ppmp,

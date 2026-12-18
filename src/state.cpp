@@ -1927,7 +1927,7 @@ bool sweep(int nr, const double (*be)[2], const double (*M)[4], const double* to
                 for (int s = 0; s < np; ++s) {
                     const int l = ln[s];
                     for (int i = 0; i < np; ++i) A[s][i] = l < np ? (double)(l == i) : be[l - np][i];
-                    for (int p = 0; p < 4; ++p) R[s][p] = l < np ? (p ? 0.0 : f[l]) : M[l - np][p] + (p ? 0.0 : tol[l - np]);
+                    for (int p = 0; p < 4; ++p) R[s][p] = l < np ? (p ? 0.0 : f[l]) : M[l - np][p];   // a row ridden at its bound (tol: the others' test)
                 }
                 const double det = np == 1 ? A[0][0] : A[0][0] * A[1][1] - A[0][1] * A[1][0];
                 const double da = np == 1 ? fabs(A[0][0]) : fabs(A[0][0] * A[1][1]) + fabs(A[0][1] * A[1][0]);
@@ -1961,6 +1961,15 @@ bool sweep(int nr, const double (*be)[2], const double (*M)[4], const double* to
                     for (int i = 0; i < np; ++i) ga += fabs(be[r][i] * pval(F[i], 4, us));
                     const double tz = gam * (ga + fabs(pval(M[r], 4, us)));   // g's rounding
                     ok = pval(g, 4, us) <= tz && (pt || rise(g, us, tz) < us);
+                    if (!pt && pval(g, 4, us) >= -2 * tol[r] - tz) {
+                        // a row at its bound (to its tolerance) must not tighten going backward, to first order: the
+                        // direction LP's feasibility (else phases that cross it at once alternate without advancing, at a
+                        // vertex of more than np rows). Flat to rounding: the higher orders (rise above) decide
+                        const double gd = (3 * g[3] * us + 2 * g[2]) * us + g[1];
+                        double da = fabs((3 * M[r][3] * us + 2 * M[r][2]) * us + M[r][1]);
+                        for (int i = 0; i < np; ++i) da += fabs(be[r][i] * ((3 * F[i][3] * us + 2 * F[i][2]) * us + F[i][1]));
+                        if (fabs(gd) > gam * da) ok = pval(g, 4, us) <= tz && gd > 0.0;
+                    }
                 }
                 if (!ok) continue;
                 const double* k = pt ? score : rate;     // lexicographic: continuing first (to rounding), then entering
@@ -2028,6 +2037,39 @@ double StateSolver::touchdown(const double* c, const double* y, int q) const {
     return ta;
 }
 
+// Arc q's liftoff, the mirror of touchdown: forward over ev_[0]'s pieces from its exit t2, the first time its state
+// departs the bound beyond TOL_X (held there by the thrust box alone until then); at most the next arc on its chain, T.
+double StateSolver::liftoff(const double* c, const double* y, int q) const {
+    const Solver& B = base_;
+    const Ev& e = ev_[0];
+    const StateArc& s = sa_[q];
+    const int j = s.chain;
+    const double T = B.p_->T, tol = TOL_X * fmax(fabs(s.b), xsc(B.off_[j] + B.p_->orders[j] - 1));
+    double lim = T, acc = 0.0;
+    for (int o = 0; o < nsa_; ++o) if (o != q && sa_[o].chain == j && sa_[o].t1 >= s.t2) lim = fmin(lim, sa_[o].t1);
+    for (int a = 0; a < e.narcs; ++a) {
+        double t0, t1, V[MAXM][4], av[4], h[5], rt[8];
+        base_.span(e.tau, e.narcs, a, &t0, &t1);
+        if (t1 <= s.t2 + TEPS * T) continue;           // on or before the exit
+        if (t0 < s.t2) t0 = s.t2;
+        const double L = t1 - t0;
+        if (!(L > 0)) continue;
+        vpoly(e.S, e.tau, e.narcs, a, c, y, sa_, nsa_, V);
+        shift(V[j], 4, t0, av);
+        double FL = 0.0;                                 // h: -side (state - bound) - tol, the departure past tol
+        for (int p = 0; p < 4; ++p) { FL += av[p] * ipow(L, p + 1) / (p + 1); h[p + 1] = -s.side * av[p] / (p + 1); }
+        h[0] = -s.side * acc - tol;
+        const int nr = proots(h, 5, L, rt);
+        for (int i = 0; i <= nr; ++i) {
+            const double u0 = i ? rt[i - 1] : 0.0, u1 = i < nr ? rt[i] : L;
+            if (pval(h, 5, 0.5 * (u0 + u1)) > 0.0) return fmin(t0 + u0, lim);
+        }
+        acc += FL;
+        if (t1 >= lim) return lim;
+    }
+    return fmin(T, lim);
+}
+
 // Sign check over the whole multiplier set. dall: pinned pieces of ev_[0] whose active rows are dependent, dbad: those
 // where the computed multipliers fail; tch[a]: the rows at their bound outside S. With eta the state multiplier (a
 // measure), f = side * sigma(t) = eta((t, T]) along each arc: nonincreasing, with atoms >= 0 at the entry -side (Delta +
@@ -2091,6 +2133,15 @@ __attribute__((noinline)) bool StateSolver::lpsign(const double* c, const double
             const double ks = s.side * bb[0], ke = s.side * pval(bb, 4, L);
             if (ke < f[q] - TOL_SIGN * (ws[q] + fabs(D) + fabs(ke) + fabs(f[q]))) return false;   // atom at its end
             f[q] = ks;
+            if (lpq_ < 0 && !s.fix1) {                   // sigma passes the entry bound -side Delta: there, t*, the entry
+                const double Be = -s.side * D, tb = fmax(TOL_SIGN * (ws[q] + fabs(D) + fabs(ks)), xtol(j));
+                if (ks > Be + tb) {
+                    double h[4], rt[3];
+                    for (int p = 0; p < 4; ++p) h[p] = s.side * bb[p] - (p ? 0.0 : Be);
+                    const int nr = proots(h, 4, L, rt);
+                    lpq_ = q; lpt_ = nr ? t0 + rt[nr - 1] : t1;
+                }
+            }
         }
         if (np) {                                        // dependent piece: the bands of K = S | touching rows
             double ar[MAXM][MAXM], z[MAXM], r[MAXM], be[MAXM + 2][2] = {}, M[MAXM + 2][4], tl[MAXM + 2], fv[2], wv[2];
@@ -2127,6 +2178,10 @@ __attribute__((noinline)) bool StateSolver::lpsign(const double* c, const double
                 be[nb][i] = 1.0;
                 M[nb][0] = -s.side * D; M[nb][1] = M[nb][2] = M[nb][3] = 0.0;
                 tl[nb++] = fmax(TOL_SIGN * (ws[A[i]] + 2 * fabs(D)), xtol(s.chain));
+            }
+            for (int i = 0; i < np; ++i) {               // an entering coordinate already past its entry band: at t1
+                const int k = nk + (i && (ent & 1u) ? 1 : 0);
+                if (lpq_ < 0 && (ent >> i & 1u) && fv[i] > M[k][0] + tl[k]) { lpq_ = A[i]; lpt_ = t1; }
             }
             if (!sweep(nb, be, M, tl, np, wv, T, L, fv, ent)) return false;
             for (int i = 0; i < np; ++i) f[A[i]] = fv[i];
@@ -2436,7 +2491,7 @@ bool StateSolver::run(StateResult& r) {
             continue;
         }
         const bool late = sq >= 0 && st >= 0.5 * (sa_[sq].t1 + sa_[sq].t2);
-        if (sev && sat_ && ps > TOL_SIGN && sq >= 0 && (late ? !sa_[sq].fix2 : !sa_[sq].fix1 && sa_[sq].tie < 0) && cuts++ < 2 * MAXSA) {
+        if (sev && (sat_ || evh_) && ps > TOL_SIGN && sq >= 0 && (late ? !sa_[sq].fix2 : !sa_[sq].fix1 && sa_[sq].tie < 0) && cuts++ < 2 * MAXSA) {
             // eta < 0 at st: the arc holds the state on the bound where it would leave it.
             // Cut it there on that side and solve the junctions again: they have more than one root, and the cut
             // starts Newton next to the one with eta >= 0
@@ -2584,6 +2639,7 @@ bool StateSolver::run(StateResult& r) {
         // the target's certificate: valid multipliers over every arc (check() sees neither the entry atoms nor the jumps
         // of a unique sigma between pieces); lpsign with jump_ takes every arc
         bool cert = true;
+        lpq_ = -1;
         if (hs_ >= 1.0 && nsa_) { jump_ = true; cert = lpsign(cx, y, dall_, 0, tchs_); jump_ = false; }
         if (hs_ >= 1.0 && (xbad_ || (xdep_ && !lpsign(cx, y, dall_, xdp_, tchs_)))) {
             const double te = xq_ >= 0 ? relt_[xq_] : -1.0;
@@ -2606,7 +2662,18 @@ bool StateSolver::run(StateResult& r) {
         if (!sat_ && !cert && hs_ >= 1.0 && exits < 2 * MAXSA) {   // shortcut: 2 MAXSA moves per run is policy
             bool moved = false;
             for (int q = 0; q < nsa_; ++q) {
-                if (sa_[q].fix1 || touch(sa_[q]) || sa_[q].tp || sa_[q].tie >= 0) continue;
+                if (sa_[q].tp) {                         // a touch with the state on its bound about it opens to that span
+                    const double ta = touchdown(cx, y, q), tb = liftoff(cx, y, q), tc = sa_[q].t1;
+                    if (ta > TEPS * T && tb < T * (1 - TEPS) && tb - ta > 2 * TEPS * T && (ta < tc - TEPS * T || tb > tc + TEPS * T)) {
+                        sa_[q].tp = false; sa_[q].t1 = ta; sa_[q].t2 = tb; moved = true;
+                    }
+                    continue;
+                }
+                if (q == lpq_ && lpt_ > sa_[q].t1 + TEPS * T && lpt_ < sa_[q].t2 - TEPS * T) {   // entry to the certificate's t*
+                    sa_[q].t1 = lpt_; sa_[q].tie = -1; moved = true; lpq_ = -1;
+                    continue;
+                }
+                if (sa_[q].fix1 || touch(sa_[q]) || sa_[q].tie >= 0) continue;
                 const double ta = touchdown(cx, y, q);
                 if (ta > TEPS * T && ta < sa_[q].t1 - TEPS * T) { sa_[q].t1 = ta; moved = true; }
             }
