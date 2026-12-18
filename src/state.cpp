@@ -953,7 +953,7 @@ bool StateSolver::gres(const double* y, double* g, int* ng, double* vs, double* 
 // Least squares J d = -g (J: ng x nu, row-major, unchanged) by Householder QR with column pivoting, on J itself (no
 // normal equations: they square J's conditioning). A junction column whose remaining norm r satisfies r T <= rtol (moving
 // it across the whole horizon changes the residual by less than the residual is known to) is invisible to the residual:
-// it and the weaker ones stay put (d = 0). Newton when J is regular. W: ng (nu + 1) scratch.
+// it and the weaker ones stay put (d = 0). Newton when J is regular. W: ng (nu + 1) scratch (may be J itself: factored in place).
 static bool lsq(const double* J, const double* g, int ng, int nu, double rtol, double T, double* W, double* d) {
     double* A = W;                                       // A[i * nu + j]
     double* b = W + ng * nu;
@@ -1245,7 +1245,7 @@ bool StateSolver::epn(double* y, int max_its, int* outer) {
         for (int it = 0; it < 60; ++it) {                // shortcut: 60 iterations is policy
             if (!inner(y, max_its)) { pn_ = 0; return false; }
             int nb = pn_ - 1;
-            static double g[MAXJ_E], J[MAXJ_E * MAXJ_E], d[MAXJ_E], uj[MAXJ_E];
+            static double g[MAXJ_E], J[MAXJ_E * (MAXJ_E + 1)], d[MAXJ_E], uj[MAXJ_E];   // J: also lsq's workspace (+ its rhs row)
             double vs;
             if (!pres(y, g, J, &vs)) { pn_ = 0; strcpy(why_, "EP: residual"); return false; }
             double gn = 0.0;
@@ -1273,8 +1273,8 @@ bool StateSolver::epn(double* y, int max_its, int* outer) {
                 ++*outer;
                 // event i's time is known to its root's accuracy: ROWTOL vs over its residual's slope (as junctions' uj)
                 for (int i = 0; i < nb; ++i) uj[i] = TEPS * T + (J[i * nb + i] != 0.0 ? ROWTOL * vs / fabs(J[i * nb + i]) : 0.0);
-                static double W[MAXJ_E * (MAXJ_E + 1)];   // (as the junction Newton: an event that does not move the residual stays put)
-                if (!lsq(J, g, nb, nb, ROWTOL * vs, T, W, d)) { pn_ = 0; strcpy(why_, "EP: singular J"); return false; }
+                // (as the junction Newton: an event that does not move the residual stays put); factored in place, J is dead after
+                if (!lsq(J, g, nb, nb, ROWTOL * vs, T, J, d)) { pn_ = 0; strcpy(why_, "EP: singular J"); return false; }
                 gp = gn; hp = true;
                 for (int i = 0; i < ny; ++i) ys[i] = y[i];
                 spn = pn_;
