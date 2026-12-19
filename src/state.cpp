@@ -291,9 +291,9 @@ bool StateSolver::kkt(uint16_t S, const double Wc[MAXM][4], double Pv[MAXM][MAXM
             for (int i = 0; i < m; ++i) s += Q[a][i] * Wc[i][p];
             c[a] = s;
         }
-        for (int i = 0; i < m; ++i) {
-            double s = Wc[i][p];
-            for (int a = 0; a < na; ++a) s -= Q[a][i] * c[a];
+        for (int i = 0; i < m; ++i) {             // a vertex (na = m): P = 0, vt = Q^T e exactly (w - Q^T Q w only rounds)
+            double s = (na < m) ? Wc[i][p] : 0.0;
+            for (int a = 0; a < na; ++a) s -= Q[a][i] * ((na < m) ? c[a] : (p == 0 ? -e[a] : 0.0));
             Vt[i][p] = s;
         }
         rsolve(na, Rt, c, X[p]);
