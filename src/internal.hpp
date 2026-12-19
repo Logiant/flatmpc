@@ -197,7 +197,7 @@ template <class R, class Solve> void newton_dir(int n, R hmax, const R* F, R* di
 // the full step also if it does not pass the ray's maximum (phi'(1) >= 0 to phi''s accuracy). Else the maximum itself:
 // a root of phi' bracketed in [lo, hi] (regula falsi, Illinois; a trial whose walk fails counts as overshot and is
 // bisected), to phi''s accuracy. If the bracket closes in working precision first, lo (phi' > 0 there: still uphill).
-// trial(a, &D, &g, &gt, &F2): 1 evaluated (D, g = phi'(a) to its accuracy gt, F2 = |F|^2; the point stays the
+// trial(a, &D, &g, &gt, &F2, &dn): 1 evaluated (D to its rounding dn, g = phi'(a) to its accuracy gt, F2 = |F|^2; the point stays the
 // caller's current trial), 0 its walk failed, -1 the step no longer moves the iterate. Returns the accepted a, 0: none.
 // amin > 0: fail once the maximum is known to lie below amin (tier 2's fail fast, see inner()).
 template <class R, class Trial> R ray_search(R slope, R D0, R Dn, R F20, Trial trial, int* nback, R amin = 0.0) {
@@ -205,8 +205,8 @@ template <class R, class Trial> R ray_search(R slope, R D0, R Dn, R F20, Trial t
     bool hv = false;
     int last = 0;                                    // Illinois: the side moved last time
     for (;;) {
-        R D, g, gt, F2;
-        const int st = trial(a, &D, &g, &gt, &F2);
+        R D, g, gt, F2, dn;
+        const int st = trial(a, &D, &g, &gt, &F2, &dn);
         if (st < 0) {
             if (!(lo > 0) || a == lo) return 0.0;
             a = lo;                                  // closed: the uphill end
@@ -215,8 +215,14 @@ template <class R, class Trial> R ray_search(R slope, R D0, R Dn, R F20, Trial t
         if (st > 0) {
             // an ascent is taken as the full step, or inside the ray once its slope has fallen to c2 of the start's (strong
             // Wolfe curvature condition; shortcut: c2 = 0.9 is the standard Newton value, a declared hyperparameter)
+            // a slope rule (the full step not past the maximum, or a at it, to phi''s accuracy) needs D not to have fallen
+            // beyond its rounding (both points'): a concave phi below phi(0) has passed its maximum, however loose the
+            // trial's slope accuracy (a trial far out, |y| ~ 1e25, has gt so large that g >= -gt holds trivially)
+            const R dnm = Dn > dn ? Dn : dn;
+            const bool past = D < D0 - 2 * dnm;
             const bool up = (D > D0 + 2 * Dn || (a * slope <= 2 * Dn && F2 < F20)) && (a == 1.0 || fabs(g) <= 0.9 * slope);
-            if (a == lo || up || (a == 1.0 && g >= -gt) || fabs(g) <= gt) return a;
+            if (a == lo || up || (!past && ((a == 1.0 && g >= -gt) || fabs(g) <= gt))) return a;
+            if (past && g >= 0) g = -gt;                 // past the maximum: the downhill side of the bracket
             if (g > 0) { lo = a; glo = g; if (last > 0) ghi *= 0.5; last = 1; }
             else { hi = a; ghi = g; hv = true; if (last < 0) glo *= 0.5; last = -1; }
         } else {

@@ -654,7 +654,7 @@ bool StateSolver::inner(double* y, int max_its) {
         // shortcut: fail fast once the ray's maximum lies below 1e-3 (policy, not a noise floor): the junction Newton's
         // bad trial points (predictor starts) are left to its own step halving. Revisited with the event continuation: no
         // longer needed to converge, but without it the 158 set takes +45% time (inner Newton crawling over kinks).
-        const double al = ray_search(slope, E.D, E.Dn, F2, [&](double a, double* D, double* g, double* gt, double* f2) {
+        const double al = ray_search(slope, E.D, E.Dn, F2, [&](double a, double* D, double* g, double* gt, double* f2, double* dn) {
             bool moved = false;
             for (int i = 0; i < ny; ++i) { yn[i] = y[i] + a * d[i]; moved |= yn[i] != y[i]; }
             if (!moved || !(a > 0)) return -1;
@@ -662,7 +662,7 @@ bool StateSolver::inner(double* y, int max_its) {
             const Ev& N = ev_[nxt];
             double gg = 0.0, gs = 0.0, nF2 = 0.0;
             for (int i = 0; i < ny; ++i) { gg -= N.F[i] * d[i]; gs += fabs(d[i]); nF2 += N.F[i] * N.F[i]; }
-            *D = N.D; *g = gg; *gt = gs * (ROWTOL * N.scale); *f2 = nF2;
+            *D = N.D; *g = gg; *gt = gs * (ROWTOL * N.scale); *f2 = nF2; *dn = N.Dn;
             return 1;
         }, &nb, 1e-3);
         const bool acc = al > 0;

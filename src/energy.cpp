@@ -847,7 +847,7 @@ bool Solver::solve_newton(Result& R, int warm_its) {
         const real Dn = (n_ + 4 * E.narcs * (2 * m_ + 1) + 2) * EPS * E.Dabs;
         const real* const dir = qf_ ? dmu : dnu;
         const int nxt = 1 - cur;
-        const real alpha = ray_search(slope, E.D, Dn, F2, [&](real a, real* D, real* g, real* gt, real* f2) {
+        const real alpha = ray_search(slope, E.D, Dn, F2, [&](real a, real* D, real* g, real* gt, real* f2, real* dn) {
             bool moved = false;   // stop once the step no longer changes the iterate in working precision
             for (int i = 0; i < n_; ++i) { cn[i] = c[i] + a * d[i]; moved |= cn[i] != c[i]; }
             for (int i = 0; i < n_ && qf_; ++i) { mun[i] = mu[i] + a * dmu[i]; moved |= mun[i] != mu[i]; }
@@ -857,7 +857,7 @@ bool Solver::solve_newton(Result& R, int warm_its) {
             real gg = 0.0, gs = 0.0, nF2 = 0.0;
             for (int i = 0; i < n_; ++i) { gg -= N.F[i] * dir[i]; gs += fabs(dir[i]); }
             for (int i = 0; i < n_; ++i) nF2 += N.F[i] * N.F[i];
-            *D = N.D; *g = gg; *gt = gs * (rtol * N.scale); *f2 = nF2;
+            *D = N.D; *g = gg; *gt = gs * (rtol * N.scale); *f2 = nF2; *dn = (n_ + 4 * N.narcs * (2 * m_ + 1) + 2) * EPS * N.Dabs;
             return 1;
         }, &R.backtracks);
         const bool accepted = alpha > 0;
