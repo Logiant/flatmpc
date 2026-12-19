@@ -96,11 +96,27 @@ bool StateSolver::setup(const Problem& p, const double* slo, const double* shi) 
             const double l = slo[o + r], h = shi[o + r];
             if (isnan(l) || isnan(h) || l == HUGE_VAL || h == -HUGE_VAL) { sfail_ = "state bound NaN or infinite on the wrong side"; return false; }
             if (l > h) { sfail_ = "state bound lo > hi"; return false; }
-            xlo_[o + r] = l;
-            xhi_[o + r] = h;
+            xlo_[o + r] = xlo0_[o + r] = l;
+            xhi_[o + r] = xhi0_[o + r] = h;
         }
         lo_[j] = slo[o + k - 1];
         hi_[j] = shi[o + k - 1];
+    }
+    {   // v's range over the thrust box: v = M^-1 u, u in [lo, hi] (interval arithmetic; relax's braking input)
+        const int m = base_.m_;
+        double A[MAXM * MAXM], Mi[MAXM * MAXM];
+        for (int a = 0; a < m; ++a) for (int c = 0; c < m; ++c) { A[a * MAXM + c] = p.M[a][c]; Mi[a * MAXM + c] = a == c; }
+        vok_ = lu_solve(A, m, MAXM, Mi, m, MAXM);
+        for (int a = 0; a < m && vok_; ++a) {
+            vlo_[a] = vhi_[a] = 0.0;
+            for (int c = 0; c < m; ++c) {
+                const double g = Mi[a * MAXM + c];
+                if (g == 0.0) continue;
+                const double l = p.has_bounds ? p.lo[c] : -HUGE_VAL, h = p.has_bounds ? p.hi[c] : HUGE_VAL;
+                vlo_[a] += fmin(g * l, g * h);
+                vhi_[a] += fmax(g * l, g * h);
+            }
+        }
     }
     return true;
 }
@@ -3187,6 +3203,7 @@ bool StateSolver::solve_warm(StateResult& r, int max_its, double dt) {
         cvec(r.y, c);
         base_.shift_dual(c, r.y, dt);
     }
+    if (!relax(r)) return false;
     its_ = 0;
     cap_ = max_its;
     hs_ = 1.0;
@@ -3337,19 +3354,50 @@ __attribute__((noinline)) bool StateSolver::homotopy(StateResult& r) {
 }
 
 // Cold solve: tier 1, then the bound continuation. The first step is s = 0 -> 1, i.e. the direct solve.
-// x(0) = x0 is fixed and the box holds on all of [0, T]: a bounded state of x0 beyond its bound by more than the box
-// acceptance (TOL_X, relative to max(|b|, xsc), as x0 on a bound for an arc from 0) proves the problem infeasible before
-// any iteration (else the homotopy can only stall on it: the closed-loop bench's cold fallback spent 360 ms so). Checked by
-// solve(); solve_warm is bounded by its budget and its iterate is the caller's best effort (MpcPlan applies it), so it
-// keeps iterating (policy, not this proof). false: r carries the failure
-bool StateSolver::x0in(StateResult& r) const {
-    for (int i = 0; i < base_.n_; ++i) {
-        const double x = base_.x0_[i];
-        const double lo = isfinite(xlo_[i]) ? xlo_[i] - x : 0.0, hi = isfinite(xhi_[i]) ? x - xhi_[i] : 0.0;
-        if (fmax(lo, hi) > xtol(i, lo > hi ? xlo_[i] : xhi_[i])) {   // beyond the violated bound
-            r.converged = false; r.cost = HUGE_VAL; r.iterations = 0;
-            r.failure = "x0 outside the state box (infeasible)";
-            return false;
+//
+// x0 with no admissible input keeping a state bound (MPC: a disturbance; x0 beyond it, or moving out faster than the
+// thrust box can turn it): this solve uses the least bound an admissible input can meet. x_i(t) of chain j increases
+// with v_j (the chain integrates it), so v_j at its least over the thrust box gives every state of the chain its pointwise
+// least trajectory from x0, and that trajectory's peak over [0, T] is the least constant upper bound any input meets
+// (the lower side mirrored). A bound beyond that peak (to the box acceptance TOL_X) stays; else it moves to the peak (x0
+// beyond the bound, at rest or moving back: x0 itself, the arc may start there). Exact per bound; jointly (another
+// state's braking, the endpoint) the relaxed problem need not be feasible, so convergence is not guaranteed. The given
+// bounds return at every solve. false: M singular and x0 beyond a bound (no braking input known)
+bool StateSolver::relax(StateResult& r) {
+    const Solver& B = base_;
+    const Problem& p = *B.p_;
+    const double T = p.T;
+    r.x0_relaxed = false;
+    for (int i = 0; i < B.n_; ++i) { xlo_[i] = xlo0_[i]; xhi_[i] = xhi0_[i]; }
+    for (int j = 0; j < B.m_; ++j) {
+        const int o = B.off_[j], k = p.orders[j];
+        for (int rr = 0; rr < k; ++rr) {
+            const int i = o + rr;
+            const double x = B.x0_[i];
+            for (int side = -1; side <= 1; side += 2) {
+                double& b = side > 0 ? xhi_[i] : xlo_[i];
+                if (!isfinite(b)) continue;
+                double pk = x;                           // v unbounded: the peak tends to x0
+                if (!vok_) {
+                    if (side * (x - b) <= xtol(i, b)) continue;
+                    r.converged = false; r.cost = HUGE_VAL; r.iterations = 0;
+                    r.failure = "x0 outside the state box, M singular (no relaxation)";
+                    return false;
+                }
+                const double v = side > 0 ? vlo_[j] : vhi_[j];   // braking towards the inside
+                if (isfinite(v)) {
+                    double P[MAXK + 1] = {}, d[MAXK], rt[MAXK + 1];
+                    for (int l = rr; l < k; ++l) P[l - rr] = B.x0_[o + l] / fact(l - rr);
+                    P[k - rr] = v / fact(k - rr);
+                    for (int l = 1; l <= k - rr; ++l) d[l - 1] = l * P[l];
+                    const int nr = proots(d, k - rr, T, rt);
+                    rt[nr] = T;                          // the peak: at 0 (x), a stationary point or T
+                    for (int q = 0; q <= nr; ++q) { const double f = pval(P, k - rr + 1, rt[q]); if (side * f > side * pk) pk = f; }
+                }
+                if (side * (pk - b) <= xtol(i, b)) continue;
+                b = pk;
+                r.x0_relaxed = true;
+            }
         }
     }
     return true;
@@ -3365,7 +3413,7 @@ bool StateSolver::solve(StateResult& r) {
     r.outer = 0;
     r.converged = false;
     r.cost = HUGE_VAL;
-    if (!x0in(r) || !cold(r)) return false;
+    if (!relax(r) || !cold(r)) return false;
     return homotopy(r);
 }
 

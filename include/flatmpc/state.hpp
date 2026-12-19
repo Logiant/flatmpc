@@ -44,6 +44,7 @@ struct StateResult {
     int steps;                       // homotopy steps (solve: 1 = the direct solve at the target bounds)
     double residual, state_violation, pmp_violation, sign_violation;
     bool converged;
+    bool x0_relaxed;                 // x0 was beyond a state bound: this plan is for the relaxed box (see relax)
     const char* failure;
 };
 
@@ -54,7 +55,8 @@ public:
     // which fails with "unsupported constraint order" if one is violated. p must stay alive.
     bool setup(const Problem& p, const double* slo, const double* shi);
     const char* setup_failure() const { return sfail_; }
-    // cold solve by continuation in the state bounds
+    // cold solve by continuation in the state bounds. x0 beyond a state bound: the bound is relaxed for this solve to
+    // the least one an admissible input can meet (r.x0_relaxed; solve_warm the same), not reported infeasible
     bool solve(StateResult& r);
     // MPC: from the previous arcs and dual iterate, at most max_its inner Newton iterations in total. If that
     // structure fails (not by the cap), the bound continuation from the arc-free problem, in the same budget.
@@ -90,7 +92,10 @@ private:
     mutable uint16_t tchs_[MAXARC_E] = {};
     const char* sfail_ = nullptr;
     double lo_[MAXM], hi_[MAXM];     // bound on the top state of chain j at s = 0 (start; target until the first solve)
-    double xlo_[MAXN], xhi_[MAXN];   // all flat-state bounds (relative degree > 1: verified only)
+    double xlo_[MAXN], xhi_[MAXN];   // all flat-state bounds (relative degree > 1: verified only), relaxed for x0
+    double xlo0_[MAXN], xhi0_[MAXN]; // the bounds as given
+    double vlo_[MAXM], vhi_[MAXM];   // v's range over the thrust box (relax); vok_ false: M singular
+    bool vok_;
     mutable double hiord_;
     mutable int hiidx_, release_;    // release_: fix2 arc whose terminal multiplier has the wrong sign
     mutable int death_ = -1;         // check(): arc whose whole multiplier -side Delta < 0 (run drops it)
@@ -160,7 +165,7 @@ private:
     int bc_ = -1, bs_ = 0;
     double bg_ = 0.0, btw_ = 0.0;
     bool cold(StateResult& r);
-    bool x0in(StateResult& r) const;   // solve: x0 inside the state box (else infeasible)
+    bool relax(StateResult& r);
     void wpoly(const double* c, const double* y, const StateArc* sa, int nsa, double tm, double Wc[MAXM][4],
                uint16_t zero = 0) const;
     bool kkt(uint16_t S, const double Wc[MAXM][4], double Pv[MAXM][MAXM], double Vv[MAXM][4],
