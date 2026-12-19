@@ -3409,7 +3409,10 @@ bool StateSolver::evhom(StateResult& r, double s0) {
         int j = bc_, sd = bs_, last = 0;
         double lo = s, hi = s1, ghi = bg_, glo = 0.0, wl = 0.0, wh = ghi, tw = -1.0, btw = btw_;   // btw: the lobe's time
         bool lost = false, relo = true;
-        for (int it = 0; it < 100 && !lost; ++it) {
+        // Illinois has no worst-case rate: the bracket must halve at least every two steps (else this step bisects), so
+        // hi - lo <= TEPS ends the search within 2 log2(1 / TEPS) steps (no cap)
+        double wref = hi - lo;
+        for (int it = 0; !lost; ++it) {
             if (relo) {                                  // g at lo for this bound (its plan is the accepted one)
                 h.back(); bc_ = -1;
                 if (!h.correct(lo, false)) { lost = true; break; }
@@ -3420,6 +3423,7 @@ bool StateSolver::evhom(StateResult& r, double s0) {
             if (hi - lo <= TEPS) { lost = true; break; }
             double sm = (lo * wh - hi * wl) / (wh - wl);
             if (!(sm > lo && sm < hi)) sm = 0.5 * (lo + hi);
+            if (it & 1) { if (hi - lo > 0.5 * wref) sm = 0.5 * (lo + hi); wref = hi - lo; }
             h.back(); h.predict(s, sm); bc_ = -1;
             if (h.correct(sm, false)) {
                 h.accept(); s = lo = sm; glo = wl = peak(r.y, j, sd, btw, &tw);
