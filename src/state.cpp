@@ -1278,6 +1278,14 @@ bool StateSolver::epn(double* y, int max_its, int* outer) {
         bool slastx = false, hp = false;
         double gp = HUGE_VAL;
         const int ny = base_.n_ + nsa_;
+        // budget test (Newton-Kantorovich): between two full Newton steps on one structure the corrections contract at
+        // theta = nu_k / nu_{k-1} (nu: the largest correction in its events' accuracies uj); the theory's quadratic model
+        // (theta squares each step) is the fastest it can then converge. If even that cannot bring nu to 1 within the
+        // iterations left, the call ends now. Not a proof (Newton far from a root): measured as a predictor, fired on 7 %
+        // of the calls that converge, saved 16k of the failing calls' 60k iterations (batch + matched)
+        double nuo = -1.0;
+        int nuon = -1, hsince = 1;
+        static uint16_t nuoS[MAXARC_E];
         for (int it = 0; it < 60; ++it) {                // shortcut: 60 iterations is policy
             if (!inner(y, max_its)) { pn_ = 0; return false; }
             int nb = pn_ - 1;
@@ -1305,12 +1313,27 @@ bool StateSolver::epn(double* y, int max_its, int* outer) {
                 bool moves = false;
                 for (int i = 0; i < nb; ++i) { d[i] = 0.5 * dp[i]; uj[i] = ujs[i]; moves |= fabs(d[i]) > uj[i]; }
                 if (!moves) { pn_ = 0; strcpy(why_, "EP: no descent"); return false; }
+                ++hsince;
             } else {
                 ++*outer;
                 // event i's time is known to its root's accuracy: ROWTOL vs over its residual's slope (as junctions' uj)
                 for (int i = 0; i < nb; ++i) uj[i] = TEPS * T + (J[i * nb + i] != 0.0 ? ROWTOL * vs / fabs(J[i * nb + i]) : 0.0);
                 // (as the junction Newton: an event that does not move the residual stays put); factored in place, J is dead after
                 if (!lsq(J, g, nb, nb, ROWTOL * vs, T, J, d)) { pn_ = 0; strcpy(why_, "EP: singular J"); return false; }
+                {
+                    double nuk = 0.0;
+                    for (int i = 0; i < nb; ++i) nuk = fmax(nuk, fabs(d[i]) / uj[i]);
+                    bool same = nuon == pn_ && hsince == 0;
+                    for (int a = 0; a < pn_ && same; ++a) same = nuoS[a] == pS_[a];
+                    if (same && nuo > 0.0) {
+                        int need = 0;
+                        if (nuk >= nuo) need = 60;
+                        else for (double nv = nuk, tq = nuk / nuo; nv > 1.0 && it + need < 60; tq *= tq) { nv *= tq; ++need; }
+                        if (it + need >= 60) { pn_ = 0; strcpy(why_, "EP: cannot converge in its iterations"); return false; }
+                    }
+                    nuo = nuk; nuon = pn_; hsince = 0;
+                    for (int a = 0; a < pn_; ++a) nuoS[a] = pS_[a];
+                }
                 gp = gn; hp = true;
                 for (int i = 0; i < ny; ++i) ys[i] = y[i];
                 spn = pn_;
