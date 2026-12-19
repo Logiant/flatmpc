@@ -372,18 +372,18 @@ bool StateSolver::pset(const double Wc[MAXM][4], uint16_t pin, double t, double 
 
 // The event walk of w~ = Wc on [ta, tb] with the pins fixed, its sets appended to e from ns (Ts: the time scale of the
 // row tolerances and of the time rounding)
-bool StateSolver::wseg(const double Wc[MAXM][4], uint16_t pin, double ta, double tb, double Ts, Ev& e, int& ns) const {
+bool StateSolver::wseg(const double Wc[MAXM][4], uint16_t pin, double ta, double tb, double Ts, Ev& e, int& ns, uint16_t zv0) const {
     const Solver& B = base_;
     uint16_t S = 0;
     double Vv[MAXM][4], phi[2 * MAXM][4], sig[MAXM][4];
     bool has[2 * MAXM];
-    if (!pset(Wc, pin, ta, tb - ta, 0, &S)) return false;
+    if (!pset(Wc, pin, ta, tb - ta, zv0, &S)) return false;
     if (ns >= MAXARC_E) return false;
     if (ns) e.tau[ns - 1] = ta;
     e.S[ns++] = S;
     double t = ta;
     int stall = 0;
-    uint16_t zev = 0;                                // rows of the last event: zero at t by construction
+    uint16_t zev = zv0;                                // rows of the last event: zero at t by construction
     for (;;) {
         const double L = tb - t;
         if (!kkt(S, Wc, nullptr, Vv, phi, has, sig)) return false;
@@ -771,7 +771,7 @@ double StateSolver::jumpres(const double* c, const double* y, const double (*vv)
 // no row changes along the segment; where the atom's jump changes the thrust set (case ii), the exact piecewise
 // integral over the segment's own walk. Wm, Wp: Wc of the pieces either side; pa, pb: dg/dw(tc-), dg/dw(tc+) (raw w,
 // chain l), gt: dg/dtc (w moves by wdot on both sides); pa = nullptr: g only.
-bool StateSolver::touchres(const double Wm[MAXM][4], const double Wp[MAXM][4], uint16_t pin, double tc, int j,
+bool StateSolver::touchres(const double Wm[MAXM][4], const double Wp[MAXM][4], uint16_t pin, double tc, int j, uint16_t zv,
                            double* g, double* pa, double* pb, double* gt) const {
     const int m = base_.m_;
     double Ws[MAXM][4], Pv[MAXM][MAXM], Vv[MAXM][4], Vt[MAXM][4], phi[2 * MAXM][4], sig[MAXM][4];
@@ -782,7 +782,7 @@ bool StateSolver::touchres(const double Wm[MAXM][4], const double Wp[MAXM][4], u
     }
     Ev sg;
     int ns = 0;
-    if (!wseg(Ws, pin, 0.0, 1.0, 1.0, sg, ns)) return false;
+    if (!wseg(Ws, pin, 0.0, 1.0, 1.0, sg, ns, zv)) return false;
     *g = 0.0;
     if (pa) { *gt = 0.0; for (int l = 0; l < m; ++l) pa[l] = pb[l] = 0.0; }
     for (int a = 0; a < ns; ++a) {
@@ -835,8 +835,19 @@ __attribute__((noinline)) void StateSolver::tpre(const double* y, bool wantJ, Tc
         double bd = HUGE_VAL;
         for (int a = 0; a + 1 < e.narcs; ++a) if (fabs(e.tau[a] - tj) < bd) { bd = fabs(e.tau[a] - tj); ab = a; }
         if (ab < 0 || bd > TEPS * T) continue;
-        if (!arc(ab, Wm) || !arc(ab + 1, Wc)) continue;
-        t.ok = touchres(Wm, Wc, e.S[ab] >> 8, tj, sa_[q].chain, &t.g, wantJ ? t.pa : nullptr, t.pb, &t.gt);
+        if (!arc(ab, Wm)) continue;
+        // the segment starts at w(tc-), whose rows are known only to the time walk's tolerance (first_event's at Ts = T):
+        // a row zero at tc to it is zero at s = 0 by construction (as a walk event's), not a violation of the segment's
+        // finer scale (r23_x4: 5e-12 against the segment's 5e-13, the walk's 5.3e-12)
+        uint16_t zv = 0;
+        for (int r = 0; r < 2 * base_.m_; ++r) {
+            if (!has[r]) continue;
+            double b[4];
+            shift(phi[r], 4, tj, b);
+            if (fabs(b[0]) <= ROWTOL * (pscale(b, 4, T) + base_.R_)) zv |= (uint16_t)(1u << r);
+        }
+        if (!arc(ab + 1, Wc)) continue;
+        t.ok = touchres(Wm, Wc, e.S[ab] >> 8, tj, sa_[q].chain, zv, &t.g, wantJ ? t.pa : nullptr, t.pb, &t.gt);
         if (!t.ok) t.g = 0.0;
     }
 }
