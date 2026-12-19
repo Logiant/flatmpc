@@ -653,7 +653,8 @@ bool StateSolver::inner(double* y, int max_its) {
         // line search (ray_search, shared with tier 1): Dn integrate's count, phi''s accuracy the stop's ROWTOL on F.
         // shortcut: fail fast once the ray's maximum lies below 1e-3 (policy, not a noise floor): the junction Newton's
         // bad trial points (predictor starts) are left to its own step halving. Revisited with the event continuation: no
-        // longer needed to converge, but without it the 158 set takes +45% time (inner Newton crawling over kinks).
+        // longer needed to converge, but without it the 158 set takes +45% time (inner Newton crawling over kinks); again
+        // after the exact overshoot rule (01a823f): matched T2 time +35 %, t2batch +41 %, same convergence.
         const double al = ray_search(slope, E.D, E.Dn, F2, [&](double a, double* D, double* g, double* gt, double* f2, double* dn) {
             bool moved = false;
             for (int i = 0; i < ny; ++i) { yn[i] = y[i] + a * d[i]; moved |= yn[i] != y[i]; }
