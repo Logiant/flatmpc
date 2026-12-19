@@ -39,6 +39,9 @@ constexpr real TS = sizeof(real) == 4 ? FLATMPC_FTOL * FLT_EPSILON / 1e-12 : 1.0
 // Tier 1's row accuracy relative to (amplitude + R): its Newton stop (double; tier 3's GTOL), the walk's event and
 // verify's tolerance. double-typed so a float build's products round as before.
 constexpr double ROWTOL = 1e-12 * TS;
+// a row (or v) of amplitude amp known to ROWTOL relative to (amp + R): tier 1's vtol, the walks' event rows
+// (the sum in the operands' type, the product in double: a float build rounds as each caller did before)
+template <class T> inline double rowtol(T amp, T R) { return ROWTOL * (amp + R); }
 
 // Box acceptance in input units, relative to R (tier 1's verify): the validator's 1e-6 with a decade of margin
 // (float: its rounding). Also the loosest switching-row tolerance tier 3 accepts.
@@ -81,7 +84,7 @@ inline real first_event(const real (*phi)[4], const bool* has, int nrows, uint16
         int k;
         shift(phi[key], 4, t, b);
         if ((zev >> key) & 1u) b[0] = 0.0;
-        const real tol = ROWTOL * (pscale(b, 4, T) + R);   // as lex_ok: no stall on a tiny last arc
+        const real tol = rowtol(pscale(b, 4, T), R);   // as lex_ok: no stall on a tiny last arc
         const int rl = strip(b, 4, L, tol, red, &k);
         if (rl == 0) continue;
         if (red[0] > 0) {                            // inconsistent at t+: degenerate event

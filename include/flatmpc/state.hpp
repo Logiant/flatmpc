@@ -182,6 +182,8 @@ private:
         if (isfinite(xlo_[i])) s = fmax(s, fabs(xlo_[i]));
         return isfinite(xhi_[i]) ? fmax(s, fabs(xhi_[i])) : s;
     }
+    double xtol(int i, double b) const;   // the state acceptance TOL_X at bound b of state i (relative to max(|b|, xsc))
+    double xtop(int j, double b) const;   // the same for chain j's constrained (top) state
     double wsc(const double* c, const double* y, int j) const;
     bool gres(const double* y, double* g, int* ng, double* vs, double* J = nullptr, const double* zs = nullptr,
               double* dgs = nullptr, bool* jf = nullptr);

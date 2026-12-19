@@ -462,7 +462,7 @@ bool Solver::lex_ok(uint16_t S, const real* c, real t, uint16_t ev, real phi[2 *
         if (!has[key]) continue;
         shift(phi[key], 4, t, b);
         if ((ev >> key) & 1u) b[0] = 0.0;
-        const real tol = ROWTOL * (pscale(b, 4, T) + R_);
+        const real tol = vtol(pscale(b, 4, T));
         for (int i = 0; i < 4; ++i) {
             if (fabs(b[i]) * ipow(T, i) > tol) {
                 if (b[i] > 0) return false;
@@ -537,7 +537,7 @@ bool Solver::walk_box(const real* c, Eval& e) {
             real b[4], red[4];
             for (int p = 0; p < 4; ++p) b[p] = (p < p_->orders[j]) ? sgn * c[off_[j] + p] : 0.0;
             b[0] -= rhs_[key];                       // rhs_ = hi (upper) or -lo (lower)
-            const real tol = ROWTOL * (pscale(b, 4, T) + R_);
+            const real tol = vtol(pscale(b, 4, T));
             int k;
             const int rl = strip(b, 4, T, tol, red, &k);
             if (rl == 0) continue;
@@ -888,7 +888,7 @@ bool Solver::solve_newton(Result& R, int warm_its) {
 
 // the walk's own event tolerance (the Newton stop's relative accuracy times the row amplitude): the walk ignores
 // sign changes below it, so it is the accuracy the plan's rows have. Box rows are also held to 1e-7 R_ in verify.
-real Solver::vtol(real amp) const { return ROWTOL * (amp + R_); }
+real Solver::vtol(real amp) const { return rowtol(amp, R_); }
 
 // Switch between arcs SL and SR (one row toggles): the row's gap on the side where it is
 // inactive, g(t) = e^T w(t) + g0. Control continuity at the switch <=> g = 0. gd = dg/dt,
@@ -1036,7 +1036,7 @@ bool Solver::solve_reduced(Result& R, int max_its, int* its) {
         for (int k = 0; k < nj; ++k) {
             const real g = gapk(R.S[k], R.S[k + 1], tau[k], c, e, &gd, &gs);
             Gn = fmax(Gn, fabs(g));
-            conv = conv && fabs(g) <= ROWTOL * (gs + R_);
+            conv = conv && fabs(g) <= vtol(gs);
             mr = fmax(mr, fabs(g) / (gs + R_));
         }
         if (conv) {
@@ -1062,7 +1062,7 @@ bool Solver::solve_reduced(Result& R, int max_its, int* its) {
         }
         for (int k = 0; k < nj; ++k) {
             const real g = gapk(R.S[k], R.S[k + 1], tau[k], c, e, &gd, &gs);
-            if (!(fabs(gd) * T > ROWTOL * (gs + R_))) return false;   // tangential switch
+            if (!(fabs(gd) * T > vtol(gs))) return false;   // tangential switch
             swjac(R.S[k], R.S[k + 1], tau[k], c, g, gd, e, d);
             for (int j = 0; j < m_; ++j) ek[k * MAXM + j] = e[j] / gd;
             sk[k] = g / gd;
