@@ -1066,7 +1066,7 @@ bool StateSolver::tangent(const double* y, double* dth, double* dy) {
 // region (arc of length <= 0, overlap, outside (0, T)) or the inner solve fails: the homotopy then takes a shorter s step.
 // The junction Newton (newton0) first; where it fails (also at an arc order event), the Euler-Poisson solve (epn) from the
 // same start: it takes the kinks where a junction meets a thrust switch (c13), which the junction Newton cannot. Both
-// failing: the junction Newton's arc order event, if it had one, goes to run
+// failing: epn's arc order event goes to run, else the junction Newton's if it had one
 bool StateSolver::newton(double* y, int max_its, int* outer) {
     const int ny = base_.n_ + nsa_;
     double ys[NY];
@@ -1089,8 +1089,10 @@ bool StateSolver::newton(double* y, int max_its, int* outer) {
     bool tch = false;
     for (int q = 0; q < nsa_; ++q) tch |= sa_[q].tp || touch(sa_[q]);
     if (!tch && epn(y, max_its, outer)) return true;
-    if (evt_[0] < 0 || e0 >= 0) {                        // epn failed without an event of its own (or the junction Newton
-        for (int i = 0; i < ny; ++i) y[i] = yf[i];       // had one): back to the junction Newton's state and event, its
+    // epn's own event (a crossing its damped steps confirmed) wins over the junction Newton's undamped first hit, which
+    // cannot tell an overshoot from a crossing (r23_x4: an arc collapsed at length 0.019, run cycling on it)
+    if (evt_[0] < 0) {                                   // epn failed without an event of its own: back to the junction
+        for (int i = 0; i < ny; ++i) y[i] = yf[i];       // Newton's state and event (if it had one), its
         for (int q = 0; q < nsa_; ++q) sa_[q] = sf[q];   // plan evaluated again (epn leaves its own walk in ev_[0])
         evt_[0] = e0; evt_[1] = e1; evt_[2] = e2;
         pn_ = 0;
@@ -1266,7 +1268,7 @@ bool StateSolver::epn(double* y, int max_its, int* outer) {
         if (!inner(y, max_its)) return false;
         if (!pstruct(ev_[0], h0, &pn_, pS_, ptau_, pj_)) { pn_ = 0; strcpy(why_, "EP: structure not classical"); return false; }
         psync();
-        int lev[2] = {-1, -1};                           // the arc event the last step stopped at
+        int lev[2] = {-1, -1};                           // the arc event the last iteration's step stopped at
         bool lastx = false;                              // the last step stopped at a crossing
         bool conv = false;
         // step acceptance: a step must lower |g| (max norm, v units); else it is halved from the point it left, until no
@@ -1345,6 +1347,8 @@ bool StateSolver::epn(double* y, int max_its, int* outer) {
             // or a pin): two toggles of one key that cross close their interval; a thrust event past 0 / T joins the end set;
             // a junction past 0 / T or an entry past its exit is run's event. An invalid set: the step is cut instead
             bool took = false, hw = false, cut = false;  // hw: the step was cut half way to a crossing (cut: just now)
+            const int pl0 = lev[0], pl1 = lev[1];        // (per iteration: a retry below must not clear it)
+            lev[0] = lev[1] = -1;
             for (int tr = 0; tr < 40 && !took; ++tr) {   // shortcut: 40 halvings is policy
                 if (tr && !cut) for (int i = 0; i < nb; ++i) d[i] *= 0.5;    // the order this step implies is no structure: shorter
                 cut = false;
@@ -1365,9 +1369,9 @@ bool StateSolver::epn(double* y, int max_its, int* outer) {
                     else if (!(pj_[i] & 1))
                         for (int k = 0; k < nb; ++k) if (pj_[k] == pj_[i] + 1 && nt[k] <= nt[i]) { ev = 2; eq = pj_[i] >> 1; }
                 }
-                if (ev >= 0 && ev == lev[0] && eq == lev[1]) { evt_[0] = ev; evt_[1] = eq; evt_[2] = -1; pn_ = 0; strcpy(why_, "Newton: arc order event"); return false; }
-                lev[0] = ev; lev[1] = eq;
+                if (ev >= 0 && ev == pl0 && eq == pl1) { evt_[0] = ev; evt_[1] = eq; evt_[2] = -1; pn_ = 0; strcpy(why_, "Newton: arc order event"); return false; }
                 if (ev >= 0) {                           // a first crossing: the step stops half way to that boundary
+                    lev[0] = ev; lev[1] = eq;
                     double al = 1.0;
                     for (int i = 0; i < nb; ++i) {
                         if (pj_[i] < 0 || (pj_[i] >> 1) != eq) continue;
