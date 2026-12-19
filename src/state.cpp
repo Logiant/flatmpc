@@ -1591,15 +1591,15 @@ bool StateSolver::pres(const double* y, double* g, double* J, double* vs) {
 // (det J of one sign on every piece): at a fold (the sign flips) the piecewise model has no path through, and the step
 // stays Newton's. Continuity junctions only (jump, touch, tie: their residuals are not v_j). d: Newton's step in, the
 // path's step out (the predictor stays -Z d: Z continuous).
-void StateSolver::kz_step(const double* y, const double* g, const double* J, int nu, const int* ix, int nr, const bool* jfk,
-                          double* const* tv, double* d) const {
+void StateSolver::kz_step(const double* y, const double* g, double* J, double* Jr, int nu, const int* ix, int nr,
+                          const bool* jfk, double* const* tv, double* d) const {
     const Solver& B = base_;
     const Ev& E = ev_[0];
     const double T = B.p_->T;
     const int ny = B.n_ + nsa_;
     int kq[2 * MAXSA], ks[2 * MAXSA], kf[2 * MAXSA], kab[2 * MAXSA];
     uint16_t kS[2 * MAXSA];
-    double ktm[2 * MAXSA], Jc[4 * MAXSA * MAXSA], dir[2 * MAXSA], del[2 * MAXSA] = {}, sc = 0.0;
+    double ktm[2 * MAXSA], dir[2 * MAXSA], del[2 * MAXSA] = {}, sc = 0.0;
     int li[NY];
     for (int l = 0; l < B.m_; ++l) for (int r = 0; r < B.p_->orders[l]; ++r) li[B.off_[l] + r] = l;
     for (int q = 0; q < nsa_; ++q) li[B.n_ + q] = sa_[q].chain;
@@ -1621,7 +1621,6 @@ void StateSolver::kz_step(const double* y, const double* g, const double* J, int
             }
             ++k;
         }
-    for (int i = 0; i < nu * nu; ++i) Jc[i] = J[i];
     // the path point at offset del (theta) and its predicted y
     auto ypt = [&](const double* dl, double* yo) {
         for (int i = 0; i < ny; ++i) {
@@ -1640,28 +1639,39 @@ void StateSolver::kz_step(const double* y, const double* g, const double* J, int
     };
     int sg0 = 0;
     for (int guard = 0; guard < 2 * MAXM * nu; ++guard) {   // termination guard only (each turn toggles one row)
-        double Jr[4 * MAXSA * MAXSA], dr[2 * MAXSA];
+        // Gaussian elimination with partial pivoting on the piece's reduced J: the direction, and det J's sign
+        // (coherent orientation, Katzenelson's premise: a fold, where it flips, has no path through; Newton's step)
+        double dr[2 * MAXSA];
         for (int a = 0; a < nr; ++a) {
             dr[a] = -g[ix[a]];
-            for (int b = 0; b < nr; ++b) Jr[a * nr + b] = Jc[ix[a] * nu + ix[b]];
+            for (int b = 0; b < nr; ++b) Jr[a * nr + b] = J[ix[a] * nu + ix[b]];
         }
-        {                                                // det J's sign (coherent orientation: Katzenelson's premise)
-            double Jt[4 * MAXSA * MAXSA];
-            int sg = 1;
-            for (int i = 0; i < nr * nr; ++i) Jt[i] = Jr[i];
-            for (int c = 0; c < nr && sg; ++c) {
-                int pr = c;
-                for (int r = c + 1; r < nr; ++r) if (fabs(Jt[r * nr + c]) > fabs(Jt[pr * nr + c])) pr = r;
-                if (pr != c) { sg = -sg; for (int x = 0; x < nr; ++x) { const double t = Jt[c * nr + x]; Jt[c * nr + x] = Jt[pr * nr + x]; Jt[pr * nr + x] = t; } }
-                const double pv = Jt[c * nr + c];
-                if (pv == 0.0) { sg = 0; break; }
-                if (pv < 0.0) sg = -sg;
-                for (int r = c + 1; r < nr; ++r) { const double f = Jt[r * nr + c] / pv; for (int x = c; x < nr; ++x) Jt[r * nr + x] -= f * Jt[c * nr + x]; }
+        int sg = 1;
+        for (int c = 0; c < nr && sg; ++c) {
+            int pr = c;
+            for (int r = c + 1; r < nr; ++r) if (fabs(Jr[r * nr + c]) > fabs(Jr[pr * nr + c])) pr = r;
+            if (pr != c) {
+                sg = -sg;
+                for (int x = 0; x < nr; ++x) { const double t = Jr[c * nr + x]; Jr[c * nr + x] = Jr[pr * nr + x]; Jr[pr * nr + x] = t; }
+                const double t = dr[c]; dr[c] = dr[pr]; dr[pr] = t;
             }
-            if (guard == 0) sg0 = sg;
-            else if (sg != sg0) return;                  // a fold of the piecewise model: no path through it, Newton's step
+            const double pv = Jr[c * nr + c];
+            if (pv == 0.0) sg = 0;
+            else if (pv < 0.0) sg = -sg;
+            for (int r = c + 1; r < nr && sg; ++r) {
+                const double f = Jr[r * nr + c] / pv;
+                for (int x = c; x < nr; ++x) Jr[r * nr + x] -= f * Jr[c * nr + x];
+                dr[r] -= f * dr[c];
+            }
         }
-        if (!lu_solve(Jr, nr, nr, dr, 1, 1)) break;
+        if (!sg) break;
+        if (guard == 0) sg0 = sg;
+        else if (sg != sg0) return;
+        for (int c = nr - 1; c >= 0; --c) {
+            double t = dr[c];
+            for (int x = c + 1; x < nr; ++x) t -= Jr[c * nr + x] * dr[x];
+            dr[c] = t / Jr[c * nr + c];
+        }
         for (int k = 0; k < nu; ++k) dir[k] = 0.0;
         for (int a = 0; a < nr; ++a) dir[ix[a]] = dr[a];
         const double L = 1.0 - sc;
@@ -1708,7 +1718,7 @@ void StateSolver::kz_step(const double* y, const double* g, const double* J, int
         for (int b = 0; b < nu; ++b) {
             double s2 = (b == kb) ? gth : 0.0;
             for (int i = 0; i < ny; ++i) s2 -= gy[i] * Z_[i * ZC + b];
-            Jc[kb * nu + b] = s2;
+            J[kb * nu + b] = s2;
         }
     }
     for (int k = 0; k < nu; ++k) d[k] = del[k] + (1.0 - sc) * dir[k];
@@ -1783,7 +1793,7 @@ bool StateSolver::newton0(double* y, int max_its, int* outer) {
         if (!lu_solve(Jr, nr, nr, dr, 1, 1)) { strcpy(why_, "singular junction Jacobian"); return false; }
         for (int k = 0; k < nu; ++k) d[k] = 0.0;
         for (int a = 0; a < nr; ++a) d[ix[a]] = dr[a];
-        kz_step(y, g, J, nu, ix, nr, jfk, tv, d);
+        kz_step(y, g, J, Jr, nu, ix, nr, jfk, tv, d);   // J's rows change (its scratch: gres refills it)
         // the step keeps the arc order: one that reaches a boundary of it (an arc's length, an entry at 0, an exit at T,
         // two arcs of a chain meeting) is a structure question, handed on
         {

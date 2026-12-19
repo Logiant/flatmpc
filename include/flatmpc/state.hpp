@@ -180,7 +180,7 @@ private:
     bool integrate(const double* c, const double* y, Ev& e, bool wantH);
     void hfin();
     bool inner(double* y, int max_its);
-    void kz_step(const double* y, const double* g, const double* J, int nu, const int* ix, int nr, const bool* jfk,
+    void kz_step(const double* y, const double* g, double* J, double* Jr, int nu, const int* ix, int nr, const bool* jfk,
                  double* const* tv, double* d) const;
     double wbasis(int i, double t, double tm) const;
     // state i's own scale (state units): its finite bounds and its data x0, xf (the reference of TOL_X)
