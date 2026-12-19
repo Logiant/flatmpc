@@ -2852,7 +2852,11 @@ bool StateSolver::run(StateResult& r) {
             }
             continue;
         }
-        const bool late = sq >= 0 && st >= 0.5 * (sa_[sq].t1 + sa_[sq].t2);
+        // eta < 0 on a stretch reaching an end of the arc: the bound is inactive there, that end moves to the stretch's
+        // other end (eta's sign root, as the split below and the release); a stretch reaching neither end with no room
+        // to split: shortcut: cut at the worst point on its nearer half (root steering, the old rule)
+        const bool rx = sq >= 0 && eg1_ >= sa_[sq].t2 - TEPS * T, re = sq >= 0 && eg0_ <= sa_[sq].t1 + TEPS * T;
+        const bool late = sq >= 0 && (rx != re ? rx : st >= 0.5 * (sa_[sq].t1 + sa_[sq].t2));
         if (sev && (sat_ || evh_) && ps > TOL_SIGN && sq >= 0 && (late ? !sa_[sq].fix2 : !sa_[sq].fix1 && sa_[sq].tie < 0) && cuts++ < 2 * MAXSA) {
             // eta < 0 at st: the arc holds the state on the bound where it would leave it.
             // Cut it there on that side and solve the junctions again: they have more than one root, and the cut
@@ -2862,11 +2866,36 @@ bool StateSolver::run(StateResult& r) {
             // them; split here, Newton closes that gap: the false root where both junctions hold trivially, r09 of the
             // TinyMPC-matched set). The continuation halves the step until they are born apart (at its shortest step
             // they are one violation to it: split as below)
+            // the stretch bounded by another chain's entry (exit) where that chain's state already holds its bound over the
+            // stretch to the state acceptance: the plan cannot tell it from that arc starting (ending) at the stretch's
+            // other end, the pin set whose multipliers the sign test asks for (a forced swap at the entry made eta < 0
+            // before it): that arc extends over the stretch; the certificate judges the new set
+            {
+                int ke = -1;
+                bool kx = false;
+                double c[MAXN];
+                cvec(y, c);
+                for (int k = 0; k < nsa_ && ke < 0; ++k) {
+                    const StateArc& a = sa_[k];
+                    if (k == sq || a.chain == sa_[sq].chain || touch(a) || a.tp || a.tie >= 0) continue;
+                    const bool en = !a.fix1 && fabs(a.t1 - eg1_) <= TEPS * T, ex = !a.fix2 && fabs(a.t2 - eg0_) <= TEPS * T;
+                    if (!en && !ex) continue;
+                    const double bb = bnd(a.chain, a.side), dt = TOL_X * fmax(fabs(bb), xsc(base_.off_[a.chain] + base_.p_->orders[a.chain] - 1));
+                    bool hold = true;
+                    for (int m = 1; m < 16 && hold; ++m) hold = fabs(topat(c, y, a.chain, eg0_ + (eg1_ - eg0_) * m / 16.0) - bb) <= dt;
+                    if (hold) { ke = k; kx = !en; }
+                }
+                if (ke >= 0) {
+                    if (kx) sa_[ke].t2 = eg1_; else sa_[ke].t1 = eg0_;
+                    if (!inner(y, cap)) { why = why_; break; }
+                    continue;
+                }
+            }
             if (sat_ && dipm && !fine_ && eg0_ > sa_[sq].t1 + TEPS * T && eg1_ < sa_[sq].t2 - TEPS * T) {
                 why = "multiplier sign inside an arc saturated over a dip (two births in one step)";
                 break;
             }
-            if (sat_ && eg0_ > sa_[sq].t1 + TEPS * T && eg1_ < sa_[sq].t2 - TEPS * T && nsa_ < MAXSA) {
+            if (eg0_ > sa_[sq].t1 + TEPS * T && eg1_ < sa_[sq].t2 - TEPS * T && nsa_ < MAXSA) {
                 // eta < 0 strictly inside the arc: the bound is inactive there, the arc splits; its gap starts as the
                 // stretch where eta < 0
                 StateArc nb = sa_[sq];
@@ -2879,7 +2908,9 @@ bool StateSolver::run(StateResult& r) {
             }
             StateArc& s = sa_[sq];
             const double mid = 0.5 * (s.t1 + s.t2), eps = TEPS * T;
-            if (late) s.t2 = st < s.t2 - eps ? st : 0.5 * (mid + s.t2);
+            if (rx != re && rx && eg0_ > s.t1 + eps) s.t2 = eg0_;
+            else if (rx != re && re && eg1_ < s.t2 - eps) s.t1 = eg1_;
+            else if (late) s.t2 = st < s.t2 - eps ? st : 0.5 * (mid + s.t2);
             else s.t1 = st > s.t1 + eps ? st : 0.5 * (mid + s.t1);
             if (!inner(y, cap)) {
                 strncpy(det, why_, sizeof det - 1); det[sizeof det - 1] = 0;
