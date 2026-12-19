@@ -1582,6 +1582,139 @@ bool StateSolver::pres(const double* y, double* g, double* J, double* vs) {
     return true;
 }
 
+// newton0's step through the cells of the junction model (Katzenelson on its piecewise linearization; notes 2026-12-19
+// "Derivation: newton0 across a masked-release boundary"). g(th) = v_j(tj-) is continuous where a row of a junction's
+// free piece switches at tj, and so are H, F_th and Z; only that junction's row of J changes (its v_j from the set with
+// the row toggled). The Newton path g(s) = (1 - s) g0 is followed through the pieces: dth/ds = -J_piece^-1 g0, a
+// boundary where a free-piece row (affine in y: h(a) = (1 - a) phi(P0) + a phi(P1) at tj + a dtj) reaches 0, J's row
+// switched there. Where no boundary turns the path, the step is Newton's. Katzenelson's premise is coherent orientation
+// (det J of one sign on every piece): at a fold (the sign flips) the piecewise model has no path through, and the step
+// stays Newton's. Continuity junctions only (jump, touch, tie: their residuals are not v_j). d: Newton's step in, the
+// path's step out (the predictor stays -Z d: Z continuous).
+void StateSolver::kz_step(const double* y, const double* g, const double* J, int nu, const int* ix, int nr, const bool* jfk,
+                          double* const* tv, double* d) const {
+    const Solver& B = base_;
+    const Ev& E = ev_[0];
+    const double T = B.p_->T;
+    const int ny = B.n_ + nsa_;
+    int kq[2 * MAXSA], ks[2 * MAXSA], kf[2 * MAXSA], kab[2 * MAXSA];
+    uint16_t kS[2 * MAXSA];
+    double ktm[2 * MAXSA], Jc[4 * MAXSA * MAXSA], dir[2 * MAXSA], del[2 * MAXSA] = {}, sc = 0.0;
+    int li[NY];
+    for (int l = 0; l < B.m_; ++l) for (int r = 0; r < B.p_->orders[l]; ++r) li[B.off_[l] + r] = l;
+    for (int q = 0; q < nsa_; ++q) li[B.n_ + q] = sa_[q].chain;
+    for (int q = 0, k = 0; q < nsa_; ++q)
+        for (int side = 0; side < 2; ++side) {
+            if (side == 0 ? sa_[q].fix1 || touch(sa_[q]) : sa_[q].fix2 || sa_[q].tp) continue;
+            kq[k] = q; ks[k] = side; kf[k] = -1;
+            const double tj = side ? sa_[q].t2 : sa_[q].t1;
+            int ab = -1;
+            double bd = HUGE_VAL;
+            for (int a = 0; a + 1 < E.narcs; ++a) if (fabs(E.tau[a] - tj) < bd) { bd = fabs(E.tau[a] - tj); ab = a; }
+            if (!jfk[k] && !sa_[q].tp && !(side == 0 && sa_[q].tie >= 0) && ab >= 0 && bd <= TEPS * T) {
+                kf[k] = side ? ab + 1 : ab;
+                kab[k] = ab;
+                double t0, t1;
+                B.span(E.tau, E.narcs, kf[k], &t0, &t1);
+                ktm[k] = 0.5 * (t0 + t1);
+                kS[k] = E.S[kf[k]];
+            }
+            ++k;
+        }
+    for (int i = 0; i < nu * nu; ++i) Jc[i] = J[i];
+    // the path point at offset del (theta) and its predicted y
+    auto ypt = [&](const double* dl, double* yo) {
+        for (int i = 0; i < ny; ++i) {
+            double sz = 0.0;
+            for (int k = 0; k < nu; ++k) sz += Z_[i * ZC + k] * dl[k];
+            yo[i] = y[i] - sz;
+        }
+    };
+    // the free-piece row functions of junction k with set Sx at the path point (dl): phi (absolute time), Pv, Vv
+    auto rows = [&](int k, uint16_t Sx, const double* dl, double phi[2 * MAXM][4], bool* has, double Pv[MAXM][MAXM], double Vv[MAXM][4]) {
+        double yp[NY], cp[MAXN], W[MAXM][4], sg[MAXM][4];
+        ypt(dl, yp);
+        cvec(yp, cp);
+        wpoly(cp, yp, sa_, nsa_, ktm[k], W, Sx >> 8);
+        return kkt(Sx, W, Pv, Vv, phi, has, sg);
+    };
+    int sg0 = 0;
+    for (int guard = 0; guard < 2 * MAXM * nu; ++guard) {   // termination guard only (each turn toggles one row)
+        double Jr[4 * MAXSA * MAXSA], dr[2 * MAXSA];
+        for (int a = 0; a < nr; ++a) {
+            dr[a] = -g[ix[a]];
+            for (int b = 0; b < nr; ++b) Jr[a * nr + b] = Jc[ix[a] * nu + ix[b]];
+        }
+        {                                                // det J's sign (coherent orientation: Katzenelson's premise)
+            double Jt[4 * MAXSA * MAXSA];
+            int sg = 1;
+            for (int i = 0; i < nr * nr; ++i) Jt[i] = Jr[i];
+            for (int c = 0; c < nr && sg; ++c) {
+                int pr = c;
+                for (int r = c + 1; r < nr; ++r) if (fabs(Jt[r * nr + c]) > fabs(Jt[pr * nr + c])) pr = r;
+                if (pr != c) { sg = -sg; for (int x = 0; x < nr; ++x) { const double t = Jt[c * nr + x]; Jt[c * nr + x] = Jt[pr * nr + x]; Jt[pr * nr + x] = t; } }
+                const double pv = Jt[c * nr + c];
+                if (pv == 0.0) { sg = 0; break; }
+                if (pv < 0.0) sg = -sg;
+                for (int r = c + 1; r < nr; ++r) { const double f = Jt[r * nr + c] / pv; for (int x = c; x < nr; ++x) Jt[r * nr + x] -= f * Jt[c * nr + x]; }
+            }
+            if (guard == 0) sg0 = sg;
+            else if (sg != sg0) return;                  // a fold of the piecewise model: no path through it, Newton's step
+        }
+        if (!lu_solve(Jr, nr, nr, dr, 1, 1)) break;
+        for (int k = 0; k < nu; ++k) dir[k] = 0.0;
+        for (int a = 0; a < nr; ++a) dir[ix[a]] = dr[a];
+        const double L = 1.0 - sc;
+        double sb = HUGE_VAL;
+        int kb = -1, rb = -1;
+        double e1[2 * MAXSA];
+        for (int k = 0; k < nu; ++k) e1[k] = del[k] + dir[k];
+        for (int k = 0; k < nu; ++k) {
+            if (kf[k] < 0 || dir[k] == 0.0) continue;
+            double ph0[2 * MAXM][4], ph1[2 * MAXM][4], Pv[MAXM][MAXM], Vv[MAXM][4];
+            bool has[2 * MAXM];
+            if (!rows(k, kS[k], del, ph0, has, Pv, Vv) || !rows(k, kS[k], e1, ph1, has, Pv, Vv)) continue;
+            const double tj = *tv[k] + del[k];
+            for (int r = 0; r < 2 * B.m_; ++r) {
+                if (!has[r]) continue;
+                double b0[4], b1[4], H[5] = {}, rt[8];
+                shift(ph0[r], 4, tj, b0);
+                shift(ph1[r], 4, tj, b1);
+                if (!(b0[0] < -rowtol(pscale(b0, 4, T), B.R_))) continue;   // consistent at tj (zero: coincident)
+                double rk = 1.0;
+                for (int p = 0; p < 4; ++p) { H[p] += b0[p] * rk; H[p + 1] += (b1[p] - b0[p]) * rk; rk *= dir[k]; }
+                if (proots(H, 5, L, rt) && rt[0] < sb) { sb = rt[0]; kb = k; rb = r; }
+            }
+        }
+        if (kb < 0) break;                               // the rest of the path stays in this piece
+        for (int k = 0; k < nu; ++k) del[k] += sb * dir[k];
+        sc += sb;
+        const uint16_t Sn = (uint16_t)(kS[kb] ^ (1u << rb));
+        double ph[2 * MAXM][4], Pv[MAXM][MAXM], Vv[MAXM][4];
+        bool has[2 * MAXM];
+        if (!valid_set(Sn, B.m_, B.finite_) || !rows(kb, Sn, del, ph, has, Pv, Vv)) { sc -= sb; for (int k = 0; k < nu; ++k) del[k] -= sb * dir[k]; break; }
+        kS[kb] = Sn;
+        const int j = sa_[kq[kb]].chain;
+        const double tt = *tv[kb] + del[kb];
+        const double gth = (3 * Vv[j][3] * tt + 2 * Vv[j][2]) * tt + Vv[j][1];
+        double gy[NY];                                   // dv_j/dy at the junction (as gres_; with Qf, y = mu: Cf^T)
+        for (int i = 0; i < ny; ++i) gy[i] = Pv[j][li[i]] * wbasis(i, tt, ktm[kb]);
+        if (B.qf_)
+            for (int i = 0; i < B.n_; ++i) {
+                double h = 0.0;
+                for (int jj = i; jj < B.n_; ++jj) h += B.Cf_[i * MAXN + jj] * gy[jj];
+                gy[i] = h;
+            }
+        for (int b = 0; b < nu; ++b) {
+            double s2 = (b == kb) ? gth : 0.0;
+            for (int i = 0; i < ny; ++i) s2 -= gy[i] * Z_[i * ZC + b];
+            Jc[kb * nu + b] = s2;
+        }
+    }
+    for (int k = 0; k < nu; ++k) d[k] = del[k] + (1.0 - sc) * dir[k];
+}
+
+
 bool StateSolver::newton0(double* y, int max_its, int* outer) {
     cfix_ = false;
     const double T = base_.p_->T;
@@ -1604,7 +1737,8 @@ bool StateSolver::newton0(double* y, int max_its, int* outer) {
         double* const J = H_;
         double g[2 * MAXSA], d[2 * MAXSA], vs;
         int ng;
-        if (!gres(y, g, &ng, &vs, J)) { strcpy(why_, "junction not found in the walk"); return false; }
+        bool jfk[2 * MAXSA] = {};
+        if (!gres(y, g, &ng, &vs, J, nullptr, nullptr, jfk)) { strcpy(why_, "junction not found in the walk"); return false; }
         if (ng != nu) { strcpy(why_, "junction system not square"); return false; }
         double gn = 0.0;
         for (int i = 0; i < ng; ++i) gn = fmax(gn, fabs(g[i]));
@@ -1649,6 +1783,7 @@ bool StateSolver::newton0(double* y, int max_its, int* outer) {
         if (!lu_solve(Jr, nr, nr, dr, 1, 1)) { strcpy(why_, "singular junction Jacobian"); return false; }
         for (int k = 0; k < nu; ++k) d[k] = 0.0;
         for (int a = 0; a < nr; ++a) d[ix[a]] = dr[a];
+        kz_step(y, g, J, nu, ix, nr, jfk, tv, d);
         // the step keeps the arc order: one that reaches a boundary of it (an arc's length, an entry at 0, an exit at T,
         // two arcs of a chain meeting) is a structure question, handed on
         {
