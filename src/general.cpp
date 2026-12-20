@@ -7,10 +7,10 @@
 #include <string.h>
 
 namespace flatmpc {
-using namespace pd;
+using namespace detail;
 
 // =====================================================================================
-// General LQ cost: GSolver. R-scaled inputs vt = Lc^T v,
+// General LQ cost: GeneralSolver. R-scaled inputs vt = Lc^T v,
 // Hamiltonian state z = (s, lambda). Arc solution in the set's basis W (modal stable/unstable
 // blocks, centre block Tc): z(t) = W y(t),
 //   y_s = e^{Ls (t - t0)} a + yp_s,  [y_c; 1] = e^{[Tc yp_c; 0 0](t - t0)} [c; 1],
@@ -391,12 +391,12 @@ bool needs_refinement(const SetBasis& sb, int n) {
     return false;
 }
 
-bool GSolver::setup(const Problem& p, BasisFn fn, void* ctx) {
+bool GeneralSolver::setup(const Problem& p, BasisLookup fn, void* ctx) {
     FLATMPC_PROF_SCOPE(G_SETUP);
-    for (MTab& t : mt_) t.b = nullptr;
+    for (ModalTable& t : mt_) t.b = nullptr;
     eb_ = nullptr;
     wok_ = warm_ = false;
-    setup_failure = fn ? check_problem(p) : FLATMPC_STR("no BasisFn");
+    setup_failure = fn ? check_problem(p) : FLATMPC_STR("no BasisLookup");
     if (setup_failure) return false;
     p_ = &p;
     bfn_ = fn;
@@ -471,27 +471,27 @@ bool GSolver::setup(const Problem& p, BasisFn fn, void* ctx) {
     return true;
 }
 
-bool GSolver::set_x0(const double* x0) {
+bool GeneralSolver::set_x0(const double* x0) {
     x0ok_ = true;
     for (int i = 0; i < n_; ++i) { x0_[i] = x0[i]; x0ok_ = x0ok_ && isfinite(x0[i]); }
     return x0ok_;
 }
 
 
-uint16_t GSolver::set(int i) const {
+uint16_t GeneralSolver::set(int i) const {
     uint16_t out = 0;
     for_sets(m_, finite_, [&](uint16_t S) { if (i-- == 0) { out = S; return true; } return false; });
     return out;
 }
 
-bool GSolver::affine(uint16_t S, double P[MAXM][MAXM], double q[MAXM]) const {
+bool GeneralSolver::affine(uint16_t S, double P[MAXM][MAXM], double q[MAXM]) const {
     int idx[MAXM], na;
     double X[MAXM * (MAXM + 1)];
     return project(rows_, rhs_, m_, S, true, P, q, X, idx, &na);
 }
 
 // wt = -Bt^T lambda (Bt = B Lc^-T has the rows LiT_[j] at the chain ends)
-void GSolver::wt_at(const double* lam, double* wt) const {
+void GeneralSolver::wt_at(const double* lam, double* wt) const {
     for (int k = 0; k < m_; ++k) {
         double s = 0.0;
         for (int j = 0; j < m_; ++j) s -= LiT_[j][k] * lam[end_[j]];
@@ -500,7 +500,7 @@ void GSolver::wt_at(const double* lam, double* wt) const {
 }
 
 // out = H_S z for the augmented z = (s, lambda, 1)
-void GSolver::h_times(const double P[MAXM][MAXM], const double* q, const double* z, double* out) const {
+void GeneralSolver::h_times(const double P[MAXM][MAXM], const double* q, const double* z, double* out) const {
     const int n = n_;
     const double* s = z;
     const double* lam = z + n;
@@ -531,7 +531,7 @@ void GSolver::h_times(const double P[MAXM][MAXM], const double* q, const double*
     out[2 * n] = 0.0;
 }
 
-bool GSolver::hmat(uint16_t S, double* H) const {
+bool GeneralSolver::hmat(uint16_t S, double* H) const {
     double P[MAXM][MAXM], q[MAXM], e[N2 + 1], o[N2 + 1];
     if (!affine(S, P, q)) return false;
     const int n2 = 2 * n_;
@@ -545,7 +545,7 @@ bool GSolver::hmat(uint16_t S, double* H) const {
 }
 
 // arc k of the structure (seq, tau): basis, projection, particular part
-bool GSolver::arc(int k, const uint16_t* seq, int N, const double* tau, Arc& a) const {
+bool GeneralSolver::arc(int k, const uint16_t* seq, int N, const double* tau, Arc& a) const {
     FLATMPC_PROF_SCOPE(G_ARC);
     a.t0 = (k == 0) ? 0.0 : tau[k - 1];
     a.L = ((k == N - 1) ? p_->T : tau[k]) - a.t0;
@@ -592,7 +592,7 @@ bool GSolver::arc(int k, const uint16_t* seq, int N, const double* tau, Arc& a) 
 //   y_s(L) = G0 y_s + G1 g_s,  y_N(L) = sum_{k<ni} N^k [y_N L^k/k! + g_N L^(k+1)/(k+1)! + X (G(k+1) y_s + G(k+2) g_s)]
 // with the slow blocks' G(j) = L^j phi_j(Ls L) (phi_funcs), the sum by Horner in N; the row form is its
 // transpose. No truncation, no substeps.
-void GSolver::exp_apply(const Arc& a, double L, double* y, bool row, bool aff) const {
+void GeneralSolver::exp_apply(const Arc& a, double L, double* y, bool row, bool aff) const {
     FLATMPC_PROF_SCOPE(G_CEXP);
     const SetBasis& b = *a.b;
     const int nc = b.nc, nz = b.nz, ni = b.ni;
@@ -684,7 +684,7 @@ void GSolver::exp_apply(const Arc& a, double L, double* y, bool row, bool aff) c
 
 // z (augmented, z[2n] = 1) at t0 + sig on arc a
 // za (optional): za_i = sum_j |W_ij y_j|, the terms of z_i (its scale and rounding)
-void GSolver::z_at(const Arc& a, double sig, double* z, double* za) const {
+void GeneralSolver::z_at(const Arc& a, double sig, double* z, double* za) const {
     FLATMPC_PROF_SCOPE(G_ZAT);
     const SetBasis& b = *a.b;
     const int n2 = 2 * n_, ns = b.ns, nc = b.nc, s1 = ns + nc;
@@ -725,7 +725,7 @@ void GSolver::z_at(const Arc& a, double sig, double* z, double* za) const {
     }
 }
 
-void GSolver::z_start(const uint16_t* seq, int N, const double* tau, int k, double* z) const {
+void GeneralSolver::z_start(const uint16_t* seq, int N, const double* tau, int k, double* z) const {
     if (!arc(k, seq, N, tau, ac_)) { for (int i = 0; i <= 2 * n_; ++i) z[i] = 0.0; return; }
     ac_.x = R_out->x[k];
     z_at(ac_, 0.0, z);
@@ -733,7 +733,7 @@ void GSolver::z_start(const uint16_t* seq, int N, const double* tau, int k, doub
 
 // Switching rows of set S (one solve for the projection and the multipliers): inactive rows ->
 // gap a_r vt - b_r = G wt + g0; active rows -> -mu_r |a_r|^2. Both must stay <= 0. -1: singular Gram (no face)
-int GSolver::switching_rows(uint16_t S, int keys[2 * MAXM], double G[2 * MAXM][MAXM], double g0[2 * MAXM]) const {
+int GeneralSolver::switching_rows(uint16_t S, int keys[2 * MAXM], double G[2 * MAXM][MAXM], double g0[2 * MAXM]) const {
     int idx[MAXM], na;
     double X[MAXM * (MAXM + 1)], P[MAXM][MAXM], q[MAXM];
     const int ldx = MAXM + 1;
@@ -764,7 +764,7 @@ int GSolver::switching_rows(uint16_t S, int keys[2 * MAXM], double G[2 * MAXM][M
 // modal eigenvalues lam_i (stable: anchor 0, unstable: anchor L; a complex pair stores P, Q of
 // A = P - iQ in its two slots) and the centre part e^{M sig} [c; 1], M = [[Tc, yp_c], [0, 0]],
 // a polynomial of ni + 1 terms (M^(ni+1) = 0).
-bool GSolver::channels(const Arc& a, ArcFn& F, const double (*Bx)[N2], int mx) const {
+bool GeneralSolver::channels(const Arc& a, ArcFunction& F, const double (*Bx)[N2], int mx) const {
     FLATMPC_PROF_SCOPE(G_CHAN);
     const SetBasis& b = *a.b;
     const int n = n_, n2 = 2 * n, ns = b.ns, nc = b.nc, s1 = ns + nc;
@@ -859,7 +859,7 @@ bool GSolver::channels(const Arc& a, ArcFn& F, const double (*Bx)[N2], int mx) c
 }
 
 // row function g0 + G wt on the arc of F
-void GSolver::row_fn(const ArcFn& F, const double* G, double g0, RowFn& f) const {
+void GeneralSolver::row_fn(const ArcFunction& F, const double* G, double g0, RowFunction& f) const {
     const SetBasis& b = *F.b;
     const int n2 = 2 * n_, ns = b.ns, s1 = ns + b.nc;
     f.F = &F;
@@ -875,8 +875,8 @@ void GSolver::row_fn(const ArcFn& F, const double* G, double g0, RowFn& f) const
 
 // Slow blocks of the row f (F.sl): coefficients A (complex, F.sk terms) of block q, differentiated
 // nder times (d/dsig sum A_k g_k = sum A'_k g_k with A'_0 = lam A_0 + A_1, A'_k = A_(k+1))
-void GSolver::slow_coeffs(const RowFn& f, int q, int nder, double (*A)[2]) const {
-    const ArcFn& F = *f.F;
+void GeneralSolver::slow_coeffs(const RowFunction& f, int q, int nder, double (*A)[2]) const {
+    const ArcFunction& F = *f.F;
     const double lr = F.b->re[F.b->ns + F.sc[q]], li = F.b->im[F.b->ns + F.sc[q]];
     for (int k = 0; k < F.sk; ++k) { A[k][0] = f.s(q, k, 0); A[k][1] = f.s(q, k, 1); }
     for (int d = 0; d < nder; ++d) {
@@ -891,8 +891,8 @@ void GSolver::slow_coeffs(const RowFn& f, int q, int nder, double (*A)[2]) const
 
 // bound of |slow part^(nder)| on [0, t] (t >= 0; |g_k(t)| <= t^k/k! e^{max(0, Re lam t)}), or with
 // full = true the Taylor majorant at radius t (e^{|lam| t})
-double GSolver::slow_bound(const RowFn& f, int nder, double t, bool full) const {
-    const ArcFn& F = *f.F;
+double GeneralSolver::slow_bound(const RowFunction& f, int nder, double t, bool full) const {
+    const ArcFunction& F = *f.F;
     double B = 0.0, A[NPOLY + 1][2];
     for (int q = 0; q < F.nsb; ++q) {
         const double lr = F.b->re[F.b->ns + F.sc[q]], li = F.b->im[F.b->ns + F.sc[q]];
@@ -906,11 +906,11 @@ double GSolver::slow_bound(const RowFn& f, int nder, double t, bool full) const 
 
 // fills a slot of mt_ (-> mc_) for the arc of F at sig (and its bound factors of kind 1 or 2 at half-width h; kind 2:
 // node [lo, hi] with midpoint sig)
-void GSolver::modal_table(const ArcFn& F, double sig, double h, int kind, double lo, double hi) const {
+void GeneralSolver::modal_table(const ArcFunction& F, double sig, double h, int kind, double lo, double hi) const {
     FLATMPC_PROF_SCOPE(G_MTAB);
     const SetBasis& b = *F.b;
     const int n2 = 2 * n_, ns = b.ns, s1 = ns + b.nc;
-    MTab* t = &mt_[kind];
+    ModalTable* t = &mt_[kind];
     for (int k = 1; kind == 0 && k < 3; ++k)          // kind 0 (e, cs only): any slot at this point
         if (mt_[k].b == F.b && mt_[k].S == b.S && mt_[k].L == F.L && mt_[k].sig == sig) t = &mt_[k];
     mc_ = t;
@@ -932,7 +932,7 @@ void GSolver::modal_table(const ArcFn& F, double sig, double h, int kind, double
 }
 
 // derivatives d[0..nd] of f at sig (closed form)
-void GSolver::row_derivs(const RowFn& f, double sig, int nd, double* d) const {
+void GeneralSolver::row_derivs(const RowFunction& f, double sig, int nd, double* d) const {
     FLATMPC_PROF_SCOPE(G_FEVAL);
     const SetBasis& b = *f.F->b;
     const int n2 = 2 * n_, ns = b.ns, s1 = ns + b.nc;
@@ -963,8 +963,8 @@ void GSolver::row_derivs(const RowFn& f, double sig, int nd, double* d) const {
 }
 
 // adds the derivatives 0..nd at sig of the slow blocks (sum_k Re[A_k g_k], closed form)
-void GSolver::add_slow(const RowFn& f, double sig, int nd, double* d) const {
-    const ArcFn& F = *f.F;
+void GeneralSolver::add_slow(const RowFunction& f, double sig, int nd, double* d) const {
+    const ArcFunction& F = *f.F;
     for (int q = 0; q < F.nsb; ++q) {
         double A[NPOLY + 1][2], gk[NPOLY + 2][2];
         const double lr = F.b->re[F.b->ns + F.sc[q]], li = F.b->im[F.b->ns + F.sc[q]];
@@ -977,7 +977,7 @@ void GSolver::add_slow(const RowFn& f, double sig, int nd, double* d) const {
 }
 
 // adds the derivatives 0..nd at sig of the centre polynomial: k! sum_j C(j, k) p_j sig^(j - k)
-void GSolver::add_poly(const RowFn& f, double sig, int nd, double* d) const {
+void GeneralSolver::add_poly(const RowFunction& f, double sig, int nd, double* d) const {
     const int np = f.F->np;
     double fk = 1.0;
     for (int k = 0; k <= nd && k < np; ++k) {
@@ -997,7 +997,7 @@ void GSolver::add_poly(const RowFn& f, double sig, int nd, double* d) const {
 // bounded by its Taylor coefficients at m). Returns an upper bound of f on the node: the smaller of
 // f(m) + |f'(m)| h + M2 h^2 / 2 and the same bound for the slow modes plus the envelopes
 // |A| e^{Re lam (t - anc)} of the fast ones (|lam| h > 1), which only decay away from their anchor.
-double GSolver::node(const RowFn& f, double lo, double hi, double* d, double* M2p) const {
+double GeneralSolver::node(const RowFunction& f, double lo, double hi, double* d, double* M2p) const {
     FLATMPC_PROF_SCOPE(G_NODE);
     const SetBasis& b = *f.F->b;
     const int n2 = 2 * n_, ns = b.ns, s1 = ns + b.nc, np = f.F->np;
@@ -1046,7 +1046,7 @@ double GSolver::node(const RowFn& f, double lo, double hi, double* d, double* M2
 }
 
 // root of f in [lo, hi] with f(lo) <= 0 < f(hi): safeguarded Newton
-double GSolver::row_root(const RowFn& f, double lo, double hi) const {
+double GeneralSolver::row_root(const RowFunction& f, double lo, double hi) const {
     FLATMPC_PROF_SCOPE(G_FROOT);
     double x = 0.5 * (lo + hi), d[2];
     for (int it = 0; it < 200; ++it) {
@@ -1067,7 +1067,7 @@ double GSolver::row_root(const RowFn& f, double lo, double hi) const {
 // first: the first point where f > thr; *root is the crossing of 0 that brackets it, *simple when
 // f is increasing there. Otherwise: max f to within atol above max(level, floor), returned.
 // NaN when f is not finite.
-double GSolver::branch_bound(const RowFn& f, double a, double b, double thr, double atol, bool first,
+double GeneralSolver::branch_bound(const RowFunction& f, double a, double b, double thr, double atol, bool first,
                    double* root, bool* simple) const {
     FLATMPC_PROF_SCOPE(G_BB);
     const SetBasis& sb = *f.F->b;
@@ -1113,7 +1113,7 @@ double GSolver::branch_bound(const RowFn& f, double a, double b, double thr, dou
 // branch_bound() for a pure polynomial row (a vertex arc: H nilpotent, no modes), exactly: the critical points
 // are the roots of p', isolated from the roots of p'', ... (each derivative is monotone between the
 // roots of the next one; one root per sign change, safeguarded Newton). Same contract as branch_bound().
-double GSolver::poly_branch_bound(const RowFn& f, double a, double b, double thr, bool first, double* root,
+double GeneralSolver::poly_branch_bound(const RowFunction& f, double a, double b, double thr, bool first, double* root,
                     bool* simple) const {
     FLATMPC_PROF_SCOPE(G_PBB);
     const int np = f.F->np;
@@ -1160,15 +1160,15 @@ double GSolver::poly_branch_bound(const RowFn& f, double a, double b, double thr
 }
 
 // local scale of the Taylor sign tests: |lam| h <= 2 for the fastest mode
-double GSolver::taylor_scale(const SetBasis& b) const {
+double GeneralSolver::taylor_scale(const SetBasis& b) const {
     double r = b.tcn;
     for (int i = 0; i < 2 * n_; ++i) r = fmax(r, sqrt(b.re[i] * b.re[i] + b.im[i] * b.im[i]));
     return fmin(p_->T, 2.0 / fmax(r, 1e-300));
 }
 
 // Taylor coefficients cs[0..GN) at sig of the row g0 + G wt
-void GSolver::row_taylor(const ArcFn& F, const double* G, double g0, double sig, double* cs) const {
-    RowFn f;
+void GeneralSolver::row_taylor(const ArcFunction& F, const double* G, double g0, double sig, double* cs) const {
+    RowFunction f;
     row_fn(F, G, g0, f);
     row_derivs(f, sig, GN - 1, cs);
     double fk = 1.0;
@@ -1176,7 +1176,7 @@ void GSolver::row_taylor(const ArcFn& F, const double* G, double g0, double sig,
 }
 
 // ev: rows of a walk event, zero at sig by construction (as in tiers 1 and 2): their sign is that of the derivatives
-bool GSolver::lex_valid(uint16_t S, const ArcFn& F, double sig, double h, double* tol, uint16_t ev) const {
+bool GeneralSolver::lex_valid(uint16_t S, const ArcFunction& F, double sig, double h, double* tol, uint16_t ev) const {
     int keys[2 * MAXM], il;
     double G[2 * MAXM][MAXM], g0[2 * MAXM];
     const int nk = switching_rows(S, keys, G, g0);
@@ -1187,7 +1187,7 @@ bool GSolver::lex_valid(uint16_t S, const ArcFn& F, double sig, double h, double
 }
 
 // the minimiser's set just right of sig; tol[r] gets the lead() tolerances of its rows
-bool GSolver::lex_active_set(const ArcFn& F, double sig, double h, uint16_t guess, uint16_t* out, double* tol,
+bool GeneralSolver::lex_active_set(const ArcFunction& F, double sig, double h, uint16_t guess, uint16_t* out, double* tol,
                        uint16_t ev) const {
     FLATMPC_PROF_SCOPE(G_GLEX);
     if (guess != 0xFFFFu && valid_set(guess, m_, finite_) && lex_valid(guess, F, sig, h, tol, ev)) { *out = guess; return true; }
@@ -1199,7 +1199,7 @@ bool GSolver::lex_active_set(const ArcFn& F, double sig, double h, uint16_t gues
 }
 
 // R + a majorant of the row f's Taylor series at sig with radius h: sum_k |c_k| h^k <= it
-double GSolver::majorant(const ArcFn& F, const RowFn& f, double sig, double h) const {
+double GeneralSolver::majorant(const ArcFunction& F, const RowFunction& f, double sig, double h) const {
     const SetBasis& b = *F.b;
     const int n2 = 2 * n_, ns = b.ns, s1 = ns + b.nc;
     double B = fabs(f.c0) + R_, x = 1.0;
@@ -1219,11 +1219,11 @@ double GSolver::majorant(const ArcFn& F, const RowFn& f, double sig, double h) c
 // Leading Taylor coefficient at sig of the row g0 + G wt (coefficients that matter at scale h;
 // 0 if none), its order and the tolerance used; ev: the row is zero at sig by construction (a walk event), its
 // value there (a root's rounding, amplified by nearly dependent rows) is not used
-double GSolver::lead(const ArcFn& F, const double* G, double g0, double sig, double h, double* tolp,
+double GeneralSolver::lead(const ArcFunction& F, const double* G, double g0, double sig, double h, double* tolp,
                      int* ilead, bool ev) const {
     FLATMPC_PROF_SCOPE(G_LEAD);
     if (!ev) {   // cheap case: f(sig) above a bound of the tolerance (sum_k |c_k| h^k <= this sum)
-        RowFn f;
+        RowFunction f;
         row_fn(F, G, g0, f);
         const double B = majorant(F, f, sig, h);
         double d0;
@@ -1247,7 +1247,7 @@ double GSolver::lead(const ArcFn& F, const double* G, double g0, double sig, dou
 // coefficient at sig is positive switches at sig; when lex_valid(S) at sig just passed, lexed holds
 // its row tolerances and none does): first root per row, *s1 the earliest. ev: the rows of the event at sig
 // (lead()); *imm gets the rows already beyond tolerance at sig (order 0: not zero there). thrk: each event's row level.
-int GSolver::events(const ArcFn& F, uint16_t S, double sig, double h, double* rootk, bool* simplek,
+int GeneralSolver::events(const ArcFunction& F, uint16_t S, double sig, double h, double* rootk, bool* simplek,
                     int* keyk, double* thrk, double* s1p, const double* lexed, uint16_t ev, uint16_t* imm) {
     FLATMPC_PROF_SCOPE(G_EVENTS);
     int keys[2 * MAXM], nc = 0;
@@ -1262,7 +1262,7 @@ int GSolver::events(const ArcFn& F, uint16_t S, double sig, double h, double* ro
             if (ilead == 0) *imm |= (uint16_t)(1u << keys[r]);
             continue;
         }
-        RowFn f;
+        RowFunction f;
         row_fn(F, G[r], g0[r], f);
         double root;
         bool simple;
@@ -1283,8 +1283,8 @@ int GSolver::events(const ArcFn& F, uint16_t S, double sig, double h, double* ro
 // Time from sig after which the row g0 + G wt has surely moved by more than E: the smallest d < h with
 // |c_K| d^K - sum_{0<k<K} |c_k| d^k - B (d/h)^(K+1) >= E (Taylor terms c_k at sig; B >= sum_k |c_k| h^k, so the
 // terms past K are at most B (d/h)^(K+1)), for the lowest order K that has one. h if none (the row may stay within E for the whole window).
-double GSolver::leave_time(const ArcFn& F, const double* G, double g0, double sig, double h, double E) const {
-    RowFn f;
+double GeneralSolver::leave_time(const ArcFunction& F, const double* G, double g0, double sig, double h, double E) const {
+    RowFunction f;
     row_fn(F, G, g0, f);
     const double B = majorant(F, f, sig, h);
     double c[GN];
@@ -1312,7 +1312,7 @@ double GSolver::leave_time(const ArcFn& F, const double* G, double g0, double si
 // Exact event walk of the pointwise H-minimiser along the current BVP solution -> wseq_/wtau_.
 // Per arc of the iterate, the switching rows are exponential-polynomials: the first crossing is
 // found by branch_bound() (certified, no grid), the set after it by the Taylor sign tests at the event.
-bool GSolver::event_walk(const uint16_t* seq, int N, const double* tau, double jd, int* ndeg) {
+bool GeneralSolver::event_walk(const uint16_t* seq, int N, const double* tau, double jd, int* ndeg) {
     FLATMPC_PROF_SCOPE(G_GWALK);
     const double T = p_->T;
     *ndeg = 0;
@@ -1324,7 +1324,7 @@ bool GSolver::event_walk(const uint16_t* seq, int N, const double* tau, double j
     }
     uint16_t S = 0xFFFFu, zev = 0;                   // zev: rows of the last event (at zt), zero there by construction
     double zt = -1.0, zdt = 0.0;                     // zdt: that event's time uncertainty (wdt_)
-    ArcFn F;
+    ArcFunction F;
     wthr_ = wrat_ = 0.0;
     for (int ka = 0; ka < N; ++ka) {
         Arc& a = ac_;
@@ -1393,7 +1393,7 @@ bool GSolver::event_walk(const uint16_t* seq, int N, const double* tau, double j
 // start| over each junction's switching rows (inactive side, as junction_rows). Newton's junction residual reads the right side;
 // a row is not determined better than this (measured: 1e-11..1e-8, above rres_, where the plan's and the walk's junction
 // times differed beyond TEPS T + leave_time(rres_) and where verify's rows exceeded its tolerance near a junction)
-double GSolver::junction_defect(const uint16_t* seq, int N, const double* tau) const {
+double GeneralSolver::junction_defect(const uint16_t* seq, int N, const double* tau) const {
     double jd = 0.0;
     for (int j = 1; j < N; ++j) {
         double zl[N2 + 1], zr[N2 + 1], wl[MAXM], wr[MAXM], G[2 * MAXM][MAXM], g0[2 * MAXM];
@@ -1427,7 +1427,7 @@ double GSolver::junction_defect(const uint16_t* seq, int N, const double* tau) c
 // re-rounding the BVP moves the rows by up to 70x BOXTOL R at plans the exact re-simulation certifies (the rows are
 // noisier than any per-row tolerance there, while the plan is optimal), and the term bound gamma_{N 2n} S sat below
 // that noise anyway, rejecting 48 certified plans and no wrong one (results/numerical_conditioning.md).
-double GSolver::junction_accuracy(const uint16_t* seq, int N, const double* tau) const {
+double GeneralSolver::junction_accuracy(const uint16_t* seq, int N, const double* tau) const {
     FLATMPC_PROF_SCOPE(G_JBOUND);
     double r = 0.0, z[N2 + 1], za[N2 + 1], wt[MAXM], l[MAXM], G[2 * MAXM][MAXM], g0[2 * MAXM];
     Arc a;
@@ -1464,11 +1464,11 @@ double GSolver::junction_accuracy(const uint16_t* seq, int N, const double* tau)
 // own costate check, costate_gap, decides), plus D = junction_accuracy: a row is not determined better than the tau stop left it at its
 // junction, nor than its junction defect); a box row (inactive: a gap in input units) is also held to
 // BOXTOL R - D, so its true value is within the box acceptance. bb's max is within its level of the true one, a tenth of vt. *worst = the largest row max
-double GSolver::verify(const uint16_t* seq, int N, const double* tau, double D, double* worst) {
+double GeneralSolver::verify(const uint16_t* seq, int N, const double* tau, double D, double* worst) {
     FLATMPC_PROF_SCOPE(G_GVERIFY);
     double q = 0.0;
-    ArcFn F;
-    RowFn f;
+    ArcFunction F;
+    RowFunction f;
     *worst = HUGE_VAL;
     double w = 0.0;
     for (int ka = 0; ka < N; ++ka) {
@@ -1516,7 +1516,7 @@ void cphi1(double zr, double zi, double* or_, double* oi) {
 
 // I_j = int_sa^sb wt_j on the arc of F (closed form): modes e^{lam (sa - anc)} len phi1(lam len)
 // (stable) or e^{lam (sb - anc)} len phi1(-lam len) (unstable), plus the integrated polynomial
-void GSolver::w_integral(const ArcFn& F, double sa, double sb, double* I) const {
+void GeneralSolver::w_integral(const ArcFunction& F, double sa, double sb, double* I) const {
     const SetBasis& b = *F.b;
     const int n2 = 2 * n_, ns = b.ns, s1 = ns + b.nc;
     const double len = sb - sa;
@@ -1555,7 +1555,7 @@ void GSolver::w_integral(const ArcFn& F, double sa, double sb, double* I) const 
 // a mode anchored at 0 gives L^(k+1) phi_(k+1)(lam L) = g_(k+1)(L); one anchored at L (r = L - s) gives
 // int_0^L r^k/k! e^{-lam r} dr = sum_i (-1)^i L^(k-i)/(k-i)! g_(i+1)(L) of -lam; the centre polynomial's s^p gives
 // p! L^(k+p+1)/(k+p+1)!, a slow block's g_p (the p-fold integral of its exponential) gives g_(p+k+1)(L)
-void GSolver::w_moments(const ArcFn& F, double I[MAXM][MAXK]) const {
+void GeneralSolver::w_moments(const ArcFunction& F, double I[MAXM][MAXK]) const {
     const SetBasis& b = *F.b;
     const int n2 = 2 * n_, ns = b.ns, s1 = ns + b.nc;
     const double L = F.L;
@@ -1613,7 +1613,7 @@ void GSolver::w_moments(const ArcFn& F, double I[MAXM][MAXK]) const {
 // closed form runs only when that bound (against max |x0|, |xf| <= X) is not already within the tolerance.
 // shortcut: the check's own rounding (~EPS times its terms) is not charged; it is far below BOXTOL X unless the arc's
 // terms cancel by 1e8, upgrade: carry the terms' magnitudes as terminal_defect does (za).
-double GSolver::state_gap(const GResult& R) {
+double GeneralSolver::state_gap(const GeneralResult& R) {
     FLATMPC_PROF_SCOPE(G_XGAP);
     const int n = n_, n2 = 2 * n;
     double e[MAXN], en[MAXN], z0[N2 + 1], z1[N2 + 1], I[MAXM][MAXK], Lp[MAXK + 1], X = 0.0;
@@ -1654,7 +1654,7 @@ double GSolver::state_gap(const GResult& R) {
             if (ph * sm <= BOXTOL * X) return ph * sm / X;
         }
     }
-    ArcFn F;
+    ArcFunction F;
     for (int k = 0; k < R.narcs; ++k) {
         Arc& a = ac_;
         if (!arc(k, R.S, R.narcs, R.t1, a)) return HUGE_VAL;
@@ -1698,13 +1698,13 @@ double GSolver::state_gap(const GResult& R) {
 // ends), as state_gap does for the state. (In switching-row units the same rounding is magnified by |LiT|: 1e-12 relative
 // gaps become 1e-4 R at plans the exact re-simulation certifies, as with junction_accuracy's rounding term.)
 // shortcut: the check's own rounding is not charged (as state_gap), upgrade: carry the moments' term magnitudes.
-double GSolver::costate_gap(const GResult& R) {
+double GeneralSolver::costate_gap(const GeneralResult& R) {
     FLATMPC_PROF_SCOPE(G_XGAP);
     const int n = n_, n2 = 2 * n;
     double e[MAXN], en[MAXN], z0[N2 + 1], z1[N2 + 1], zp[N2 + 1], Lp[MAXK + 1], X = 0.0;
     double Bx[MAXM][N2], I[MAXM][MAXK], Iq[MAXN][MAXK];
     for (int i = 0; i < n; ++i) e[i] = 0.0;
-    ArcFn F;
+    ArcFunction F;
     for (int k = 0; k < R.narcs; ++k) {
         Arc& a = ac_;
         if (!arc(k, R.S, R.narcs, R.t1, a)) return HUGE_VAL;
@@ -1751,7 +1751,7 @@ double GSolver::costate_gap(const GResult& R) {
 }
 
 // lambda(0)'x0 - lambda(T)'s(T)
-double GSolver::end_terms(const uint16_t* seq, int N, const double* tau) const {
+double GeneralSolver::end_terms(const uint16_t* seq, int N, const double* tau) const {
     FLATMPC_PROF_SCOPE(G_GENDS);
     double z0[N2 + 1], J = 0.0;
     z_start(seq, N, tau, 0, z0);
@@ -1762,10 +1762,10 @@ double GSolver::end_terms(const uint16_t* seq, int N, const double* tau) const {
 // Running cost in closed form (ends = end_terms()). Along an extremal d/dt (lambda's) = -s'Qs - |vt|^2 - mu'b (mu' (Mt vt - b) = 0),
 // so int = 1/2 [lambda(0)'x0 - lambda(T)'s(T) - int mu'b dt] (the terminal cost: terminal_defect); mu is linear in wt
 // on a saturated arc, and int wt = sum of modal phi1 terms + the integrated polynomial.
-double GSolver::cost(const uint16_t* seq, int N, const double* tau, double ends) {
+double GeneralSolver::cost(const uint16_t* seq, int N, const double* tau, double ends) {
     FLATMPC_PROF_SCOPE(G_GCOST);
     double J = ends, mub = 0.0;
-    ArcFn F;
+    ArcFunction F;
     for (int ka = 0; ka < N; ++ka) {
         if (!seq[ka]) continue;
         Arc& a = ac_;
@@ -1788,18 +1788,18 @@ double GSolver::cost(const uint16_t* seq, int N, const double* tau, double ends)
     return 0.5 * (J - mub);
 }
 
-void GSolver::scale_bounds(double kap) {
+void GeneralSolver::scale_bounds(double kap) {
     FLATMPC_PROF_SCOPE(G_GSCALE);
     bkap_ = kap;
     for (int k = 0; k < 2 * m_; ++k) rhs_[k] = rhs0_[k] * kap;
 }
 
 // max_t of (row r of the unscaled bounds) / bound along the current trajectory (exact max)
-double GSolver::max_bound_ratio(const uint16_t* seq, int N, const double* tau) {
+double GeneralSolver::max_bound_ratio(const uint16_t* seq, int N, const double* tau) {
     FLATMPC_PROF_SCOPE(G_GMAXR);
     double r = 0.0;
-    ArcFn F;
-    RowFn f;
+    ArcFunction F;
+    RowFunction f;
     for (int ka = 0; ka < N; ++ka) {
         Arc& a = ac_;
         if (!arc(ka, seq, N, tau, a)) return HUGE_VAL;
@@ -1826,7 +1826,7 @@ double GSolver::max_bound_ratio(const uint16_t* seq, int N, const double* tau) {
 
 // ---- linear BVP for fixed junction times ----
 // relation rows rel_[r] (r < n): [z coefficients (2n) | rhs (col N2) | nb sensitivity columns]
-void GSolver::init_relation() {
+void GeneralSolver::init_relation() {
     for (int r = 0; r < n_; ++r) {
         for (int c = 0; c < NCOL; ++c) rel_[r][c] = 0;
         rel_[r][r] = 1;
@@ -1835,7 +1835,7 @@ void GSolver::init_relation() {
 }
 
 // Advance the relation from the start of arc a to its end (z-space at both ends).
-bool GSolver::sweep_arc(const Arc& a, int nb) {
+bool GeneralSolver::sweep_arc(const Arc& a, int nb) {
     FLATMPC_PROF_SCOPE(G_FSTEP);
     const SetBasis& b = *a.b;
     const int n = n_, n2 = 2 * n, ns = b.ns, nc = b.nc, s1 = ns + nc;
@@ -1911,7 +1911,7 @@ bool GSolver::sweep_arc(const Arc& a, int nb) {
 // Vertex arc (every channel fixed: P = 0, H = [[A, 0], [-Q, -A^T]] nilpotent, forcing f = (Bt q, 0)),
 // in z directly: C' = C e^{-HL} = sum_k w_k, w_k = C (-HL)^k / k!, d' = d + sum_k (w_k f) L / (k + 1)
 // (= C int_0^L e^{-Hs} f ds). Finite sums: w_k = 0 for k >= the nilpotency index (<= 2 n).
-void GSolver::sweep_vertex_arc(const Arc& a) {
+void GeneralSolver::sweep_vertex_arc(const Arc& a) {
     FLATMPC_PROF_SCOPE(G_VSTEP);
     const int n = n_, n2 = 2 * n;
     double f[MAXM];
@@ -1948,7 +1948,7 @@ void GSolver::sweep_vertex_arc(const Arc& a) {
 }
 
 // re-orthonormalise the relation rows (modified Gram-Schmidt, twice), same ops on rhs/sensitivities
-bool GSolver::reorthonormalize(int c1) {
+bool GeneralSolver::reorthonormalize(int c1) {
     FLATMPC_PROF_SCOPE(G_ORTHO);
     const int n = n_, n2 = 2 * n;
     for (int i = 0; i < n; ++i) {
@@ -1968,7 +1968,7 @@ bool GSolver::reorthonormalize(int c1) {
 
 // Vector-field jump (f_{j-1} - f_j)(z(tau_j)) = (Bt (vt_{j-1} - vt_j), 0): only the chain-end
 // entries end_[i] are nonzero; D[i] holds them.
-void GSolver::jump(const uint16_t* seq, int N, const double* tau, int j, double* D) const {
+void GeneralSolver::jump(const uint16_t* seq, int N, const double* tau, int j, double* D) const {
     FLATMPC_PROF_SCOPE(G_JUMP);
     double z[N2 + 1], wt[MAXM], P[MAXM][MAXM], q[MAXM], dv[MAXM];
     z_start(seq, N, tau, j, z);
@@ -1989,7 +1989,7 @@ void GSolver::jump(const uint16_t* seq, int N, const double* tau, int j, double*
 }
 
 // sensitivity column of junction k enters the relation at tau_k (jumps of the block in Dj_)
-void GSolver::inject(int k, int b0, int nb) {
+void GeneralSolver::inject(int k, int b0, int nb) {
     if (!nb || k < 1 || k - 1 < b0 || k - 1 >= b0 + nb) return;
     const int col = N2 + 1 + (k - 1 - b0);
     for (int r = 0; r < n_; ++r) {
@@ -1999,7 +1999,7 @@ void GSolver::inject(int k, int b0, int nb) {
     }
 }
 
-bool GSolver::advance(const uint16_t* seq, int N, const double* tau, int k, int b0, int nb) {
+bool GeneralSolver::advance(const uint16_t* seq, int N, const double* tau, int k, int b0, int nb) {
     inject(k, b0, nb);
     if (!defect_jump(seq, N, tau, k) || !arc(k, seq, N, tau, ac_)) return false;
     if (hom_ || hx_) make_homogeneous(ac_);
@@ -2007,7 +2007,7 @@ bool GSolver::advance(const uint16_t* seq, int N, const double* tau, int k, int 
 }
 
 // plan defect at junction k of R_out->x on (seq, tau): z_k(tau_k^+) - z_{k-1}(tau_k^-); k = 0: (s_0(0) - x0, 0)
-bool GSolver::plan_defect(const uint16_t* seq, int N, const double* tau, int k, double* d) const {
+bool GeneralSolver::plan_defect(const uint16_t* seq, int N, const double* tau, int k, double* d) const {
     Arc a;
     double z[N2 + 1], w[N2 + 1];
     if (!arc(k, seq, N, tau, a)) return false;
@@ -2025,7 +2025,7 @@ bool GSolver::plan_defect(const uint16_t* seq, int N, const double* tau, int k, 
 }
 
 // correction sweep (hom_): the relation at tau_k^+ takes the plan's defect, delta(tau_k^+) = delta(tau_k^-) - D_k
-bool GSolver::defect_jump(const uint16_t* seq, int N, const double* tau, int k) {
+bool GeneralSolver::defect_jump(const uint16_t* seq, int N, const double* tau, int k) {
     if (!hom_) return true;
     double D[N2];
     if (!plan_defect(seq, N, tau, k, D)) return false;
@@ -2038,12 +2038,12 @@ bool GSolver::defect_jump(const uint16_t* seq, int N, const double* tau, int k) 
 }
 
 // the correction is homogeneous: no particular part, no forcing
-void GSolver::make_homogeneous(Arc& a) const {
+void GeneralSolver::make_homogeneous(Arc& a) const {
     for (int i = 0; i < 2 * n_; ++i) a.yp[i] = 0.0;
     for (int i = 0; i < m_; ++i) a.q[i] = 0.0;
 }
 
-bool GSolver::forward(const uint16_t* seq, int N, const double* tau, int b0, int nb, int* stride) {
+bool GeneralSolver::forward(const uint16_t* seq, int N, const double* tau, int b0, int nb, int* stride) {
     FLATMPC_PROF_SCOPE(G_FORWARD);
     const int st = (N + NCK) / NCK;                    // ceil((N + 1) / NCK)
     const int w = N2 + 1 + nb;
@@ -2069,7 +2069,7 @@ bool GSolver::forward(const uint16_t* seq, int N, const double* tau, int b0, int
 }
 
 // relation at tau_k^+ (start of arc k) from the nearest stored one
-bool GSolver::load_relation(const uint16_t* seq, int N, const double* tau, int k, int stride, int b0, int nb) {
+bool GeneralSolver::load_relation(const uint16_t* seq, int N, const double* tau, int k, int stride, int b0, int nb) {
     FLATMPC_PROF_SCOPE(G_LOAD);
     const int c = k / stride, w = N2 + 1 + nb;
     if (c == 0) init_relation();
@@ -2086,7 +2086,7 @@ bool GSolver::load_relation(const uint16_t* seq, int N, const double* tau, int k
 // Terminal conditions with the relation at T: s(T) = xf, or lambda(T) = Qf (s(T) - xf).
 // Column 0 (rhs) -> zT (if given); sensitivity columns (homogeneous) -> Z_.
 // zp (refine): the plan's z(T); column 0 is then the correction delta with zp + delta meeting the condition.
-bool GSolver::terminal(int nb, double* zT, const double* zp) {
+bool GeneralSolver::terminal(int nb, double* zT, const double* zp) {
     FLATMPC_PROF_SCOPE(G_TERMINAL);
     const int n = n_;
     const bool qf = p_->has_Qf;
@@ -2140,7 +2140,7 @@ bool GSolver::terminal(int nb, double* zT, const double* zp) {
 
 // recover()'s end rows for refine(), in z units: W_s (E_s a - eta_s) = 0 for the rhs column (the defects it
 // corrects are z-space misfits; the modal rows weight them by W's column norms, up to 3e3 in TINY)
-void GSolver::end_rows(const Arc& a, const double* eta) {
+void GeneralSolver::end_rows(const Arc& a, const double* eta) {
     const SetBasis& b = *a.b;
     const int n2 = 2 * n_, ns = b.ns;
     double E[4], lr[N2];
@@ -2175,7 +2175,7 @@ void GSolver::end_rows(const Arc& a, const double* eta) {
 // Backward step over arc a: given z(t1) (zb for the BVP column, Z_ for nb homogeneous
 // sensitivity columns) and the relation at t0 in rel_, solve for the arc coefficients
 // (-> xout for the BVP column) and replace the columns by z(t0).
-bool GSolver::recover(const Arc& a, int nb, bool aff, double* xout, double* zb) {
+bool GeneralSolver::recover(const Arc& a, int nb, bool aff, double* xout, double* zb) {
     FLATMPC_PROF_SCOPE(G_RECOVER);
     const SetBasis& b = *a.b;
     const int n = n_, n2 = 2 * n, ns = b.ns, nc = b.nc, s1 = ns + nc;
@@ -2296,7 +2296,7 @@ bool GSolver::recover(const Arc& a, int nb, bool aff, double* xout, double* zb) 
 }
 
 // Linear BVP for fixed junction times -> arc coefficients R_out->x, zT_
-bool GSolver::solve_bvp(const uint16_t* seq, int N, const double* tau) {
+bool GeneralSolver::solve_bvp(const uint16_t* seq, int N, const double* tau) {
     FLATMPC_PROF_SCOPE(G_BVP);
     if (N > NA) { capfail_ = true; return false; }
     if (N == 1 && warm_) return solve_bvp_one_arc(seq, tau);
@@ -2331,7 +2331,7 @@ bool GSolver::solve_bvp(const uint16_t* seq, int N, const double* tau) {
 // with c the sweep's solution for x0 = 0 and M's columns its homogeneous solutions (x0 = e_i, no forcing, xf = 0). The
 // map is built once per (set, bounds, T) and reused while they stay the same: a one-arc MPC plan keeps its set and its
 // length T under the shift, so only x0 changes. The plan still passes the same walk / terminal_defect / verify gates.
-bool GSolver::solve_bvp_one_arc(const uint16_t* seq, const double* tau) {
+bool GeneralSolver::solve_bvp_one_arc(const uint16_t* seq, const double* tau) {
     FLATMPC_PROF_SCOPE(G_BVP1);
     const int n = n_, n2 = 2 * n;
     bool hit = wok_ && wS_ == seq[0] && wT_ == p_->T;
@@ -2373,7 +2373,7 @@ bool GSolver::solve_bvp_one_arc(const uint16_t* seq, const double* tau) {
 // fits each arc's stable part in least squares to its start relation and its end value, so the plan the arcs
 // represent misses x0, continuity and the terminal condition by the BVP's conditioning times rounding. Those
 // defects drive the same sweep without particular parts; the correction is added to the arcs, zT_ follows.
-bool GSolver::refine(const uint16_t* seq, int N, const double* tau) {
+bool GeneralSolver::refine(const uint16_t* seq, int N, const double* tau) {
     FLATMPC_PROF_SCOPE(G_REFINE);
     double zp[N2 + 1], zb[N2], dT[N2], dx[N2], D[N2];
     Arc a;
@@ -2401,7 +2401,7 @@ bool GSolver::refine(const uint16_t* seq, int N, const double* tau) {
 
 // Residual rows of the junction conditions: one per switching row, evaluated on the side where
 // the row is inactive (control continuity). Returns -1 if there are more than NR.
-int GSolver::junction_rows(const uint16_t* seq, int N) {
+int GeneralSolver::junction_rows(const uint16_t* seq, int N) {
     FLATMPC_PROF_SCOPE(G_JROWS);
     int nr = 0;
     for (int j = 1; j < N; ++j) {
@@ -2425,7 +2425,7 @@ int GSolver::junction_rows(const uint16_t* seq, int N) {
     return nr;
 }
 
-bool GSolver::junction_row(const uint16_t* seq, int q, double G[MAXM], double* g0) const {
+bool GeneralSolver::junction_row(const uint16_t* seq, int q, double G[MAXM], double* g0) const {
     const int j = jq_[q], key = jk_[q];
     const uint16_t side = (seq[j] & (1u << key)) ? seq[j - 1] : seq[j];
     int keys[2 * MAXM];
@@ -2442,7 +2442,7 @@ bool GSolver::junction_row(const uint16_t* seq, int q, double G[MAXM], double* g
     return false;
 }
 
-double GSolver::junction_residual(const uint16_t* seq, int N, const double* tau, double* rv) const {
+double GeneralSolver::junction_residual(const uint16_t* seq, int N, const double* tau, double* rv) const {
     FLATMPC_PROF_SCOPE(G_RESID);
     double mx = 0.0;
     for (int q = 0; q < nr_; ++q) {
@@ -2460,7 +2460,7 @@ double GSolver::junction_residual(const uint16_t* seq, int N, const double* tau,
 
 // Jacobian of the junction residuals w.r.t. the junction times (implicit part): moving tau_j
 // injects the jump D_j into the homogeneous BVP. Columns in blocks of NB -> J_.
-bool GSolver::sensitivities(const uint16_t* seq, int N, const double* tau) {
+bool GeneralSolver::sensitivities(const uint16_t* seq, int N, const double* tau) {
     FLATMPC_PROF_SCOPE(G_SENS);
     const int nj = N - 1;
     for (int b0 = 0; b0 < nj; b0 += NB) {
@@ -2494,7 +2494,7 @@ bool GSolver::sensitivities(const uint16_t* seq, int N, const double* tau) {
 
 // Set of the middle arc j once its two switches (different rows) swap order, 0xFFFF if they cannot: the neighbours
 // differ in exactly those two rows and the swapped set is valid.
-uint16_t GSolver::swapped_set(const uint16_t* seq, int N, int j) const {
+uint16_t GeneralSolver::swapped_set(const uint16_t* seq, int N, int j) const {
     if (j <= 0 || j >= N - 1) return 0xFFFFu;
     const uint16_t A = seq[j - 1], D = (uint16_t)(A ^ seq[j + 1]), first = (uint16_t)(A ^ seq[j]);
     const bool one = first && !(first & (first - 1));
@@ -2507,7 +2507,7 @@ uint16_t GSolver::swapped_set(const uint16_t* seq, int N, int j) const {
 
 // Exact event: arc j shrinks to zero length along a Newton step. Equal neighbours -> merge
 // them; neighbours that differ in two rows -> the two switches swap order; else drop the arc.
-void GSolver::collapse(uint16_t* seq, int* N, double* tau, int j) const {
+void GeneralSolver::collapse(uint16_t* seq, int* N, double* tau, int j) const {
     const int n = *N;
     if (j == 0 || j == n - 1) {
         if (j == 0) {
@@ -2540,7 +2540,7 @@ void GSolver::collapse(uint16_t* seq, int* N, double* tau, int j) const {
 // Structure (sq, t) at the junction times tn when switches of different rows have crossed: each middle arc of negative
 // length is a pair of switches in the wrong order, swapped (swapped_set) until the times are sorted. false: a crossing that
 // is not a swap, or an arc not longer than collapse's gap (both are events)
-bool GSolver::cross(const uint16_t* seq, int N, const double* tn, uint16_t* sq, double* t) const {
+bool GeneralSolver::cross(const uint16_t* seq, int N, const double* tn, uint16_t* sq, double* t) const {
     for (int j = 0; j < N; ++j) sq[j] = seq[j];
     for (int j = 0; j + 1 < N; ++j) t[j] = tn[j];
     for (int it = 0; it < N * N; ++it) {                // (bubble sort: at most N^2 swaps)
@@ -2565,7 +2565,7 @@ bool GSolver::cross(const uint16_t* seq, int N, const double* tn, uint16_t* sq, 
 
 // explicit part of d r_q / d tau_k: the evaluation point moves, z(tau_k^-)' = zdot, whose lambda
 // part -Q s - A^T lambda is the same on both sides
-double GSolver::explicit_term(const uint16_t* seq, int N, const double* tau, int q) const {
+double GeneralSolver::explicit_term(const uint16_t* seq, int N, const double* tau, int q) const {
     FLATMPC_PROF_SCOPE(G_EXPL);
     const int k = jq_[q];
     double z[N2 + 1], ld[MAXN], wt[MAXM], G[MAXM], g0, v = 0.0;
@@ -2585,7 +2585,7 @@ double GSolver::explicit_term(const uint16_t* seq, int N, const double* tau, int
 
 // Newton on the junction times with exact derivatives. Arc collapse inside a step is an exact
 // event. Fails fast when the residual does not contract. seq/N/tau are updated in place.
-bool GSolver::junction_newton(uint16_t* seq, int* Np, double* tau, int* its) {
+bool GeneralSolver::junction_newton(uint16_t* seq, int* Np, double* tau, int* its) {
     FLATMPC_PROF_SCOPE(G_NEWTON);
     *its = 0;
     rres_ = 0.0;
@@ -2789,7 +2789,7 @@ bool GSolver::junction_newton(uint16_t* seq, int* Np, double* tau, int* its) {
 }
 
 // Exact event walk along the current BVP solution -> wseq_/wtau_ (round-off chatter removed)
-bool GSolver::propose(const uint16_t* seq, int N, const double* tau, int* ndeg) {
+bool GeneralSolver::propose(const uint16_t* seq, int N, const double* tau, int* ndeg) {
     FLATMPC_PROF_SCOPE(G_PROPOSE);
     // jd: the walk reads the left arc, Newton's rres_ the right (here, not in event_walk: its frame would stack on event_walk's)
     const double jd = p_->has_bounds ? junction_defect(seq, N, tau) : 0.0;
@@ -2813,7 +2813,7 @@ bool GSolver::propose(const uint16_t* seq, int N, const double* tau, int* ndeg) 
 // Corrector at a fixed bound scale from the predicted structure aseq_/atau_: Newton on tau, then
 // the exact walk; repeat with the walked structure (at most `rounds` times). On failure aseq_/atau_
 // hold the last iterate's structure.
-bool GSolver::correct(int* its, int* outer, int* ndeg, int rounds) {
+bool GeneralSolver::correct(int* its, int* outer, int* ndeg, int rounds) {
     FLATMPC_PROF_SCOPE(G_CORRECT);
     uint16_t seq[NA];
     double tau[NA];
@@ -2852,7 +2852,7 @@ bool GSolver::correct(int* its, int* outer, int* ndeg, int rounds) {
     return false;
 }
 
-void GSolver::begin(GResult& R, int max_its) {
+void GeneralSolver::begin(GeneralResult& R, int max_its) {
     R_out = &R;
     R.iterations = R.outer_iterations = R.degenerate_events = 0;
     R.cost = R.residual = R.pmp_violation = HUGE_VAL;
@@ -2869,9 +2869,9 @@ void GSolver::begin(GResult& R, int max_its) {
     bkey_ = 0xFFFFu;
 }
 
-// "basis/dichotomy failed for key k" when a basis was missing (BasisFn returned null), "basis table does not match the
+// "basis/dichotomy failed for key k" when a basis was missing (BasisLookup returned null), "basis table does not match the
 // problem" on a hash mismatch, else null
-const char* GSolver::basis_failure() {
+const char* GeneralSolver::basis_failure() {
     if (bkey_ == 0xFFFFu) return nullptr;
     if (bkey_ == 0x8000u) return FLATMPC_STR("basis table does not match the problem");
     static const char pre[] = "basis/dichotomy failed for key ";
@@ -2885,9 +2885,9 @@ const char* GSolver::basis_failure() {
     return why_;
 }
 
-bool GSolver::solve(GResult& R) { return cold(R, MAX_GEN_ITS); }
+bool GeneralSolver::solve(GeneralResult& R) { return cold(R, MAX_GEN_ITS); }
 
-bool GSolver::cold(GResult& R, int max_its) {
+bool GeneralSolver::cold(GeneralResult& R, int max_its) {
     FLATMPC_PROF_SCOPE(G_COLD);
     warm_ = false;
     begin(R, max_its);
@@ -2988,7 +2988,7 @@ bool GSolver::cold(GResult& R, int max_its) {
 // R is the current iterate (it satisfies the dynamics and both boundary conditions) with
 // converged = false. A previous plan that is not converged and violates PMP by more than WRESET*R
 // (a stale active set asking for inputs far outside the box) is not reused: cold restart.
-bool GSolver::solve_warm(GResult& R, int max_its, double dt) {
+bool GeneralSolver::solve_warm(GeneralResult& R, int max_its, double dt) {
     FLATMPC_PROF_SCOPE(G_WARM);
     if (!isfinite(dt)) { R.converged = false; R.failure = FLATMPC_STR("dt not finite"); return false; }
     if (R.narcs < 1 || R.narcs > NA || !x0ok_ || (!R.converged && !(R.pmp_violation <= WRESET * R_)))
@@ -3030,7 +3030,7 @@ bool GSolver::solve_warm(GResult& R, int max_its, double dt) {
 // F_i's own rounding as junction_accuracy's (a): z(T) comes through N recoveries of 2n terms, m_i is a_i with each z_j's terms
 // taken at their largest over the arc ends (an honest stiff plan's terms exceed z(T)'s by up to 1e5 there).
 // shortcut: the BVP's conditioning is not charged (as junction_accuracy), upgrade with it.
-double GSolver::terminal_defect(const uint16_t* seq, int N, const double* tau, double* jf, double tol, double* q) const {
+double GeneralSolver::terminal_defect(const uint16_t* seq, int N, const double* tau, double* jf, double tol, double* q) const {
     FLATMPC_PROF_SCOPE(G_GTERM);
     const int n = n_;
     double z[N2 + 1], za[N2], zm[N2], sg[MAXN], r = 0.0;
@@ -3115,7 +3115,7 @@ double GSolver::terminal_defect(const uint16_t* seq, int N, const double* tau, d
 // on chain j and g = M^-T w (polynomials of degree < MAXK, integrated exactly between their roots). A nu breaking this by
 // more than its rounding proves that no such input exists: exact, no threshold. nu = -+lambda(T) of the BVP solution in
 // place (an infeasible problem's costate runs off along a separating nu; any nu is valid, so both signs are tried).
-bool GSolver::infeasible() const {
+bool GeneralSolver::infeasible() const {
     FLATMPC_PROF_SCOPE(G_INFEAS);
     static_assert(MAXK == 4, "g = g[0..3]: g' has degree <= 2");
     if (p_->has_Qf || !p_->has_bounds || !mreg_) return false;
@@ -3200,7 +3200,7 @@ bool GSolver::infeasible() const {
 // test for Newton iterates (measured: they pass the bound by up to 190x on their way to an optimum).
 // shortcut: no test without a certificate (fixed endpoint, M singular) or with 0 outside the box (Qf, jbnd_ < 0): the
 // homotopy's step floor or the iteration cap ends a diverging run there; a feasible point's cost would be the upgrade.
-bool GSolver::diverged(bool pmp) {
+bool GeneralSolver::diverged(bool pmp) {
     FLATMPC_PROF_SCOPE(G_DIVERGED);
     if (!p_->has_Qf) return infeas_ = infeasible();
     if (!pmp) return false;
@@ -3213,7 +3213,7 @@ bool GSolver::diverged(bool pmp) {
 
 // jbnd_ = 2 tr(Qf) J0 (+ rounding), J0 = 1/2 int x'Qx + 1/2 e'Qf e of the free response x_i = sum_k x0_(i+k) t^k / k!
 // (-1: no bound). Per solve, on the first homotopy test only (warm steps that stay warm never need it)
-void GSolver::free_bound() {
+void GeneralSolver::free_bound() {
     jbnd_ = -1.0;
     for (int k = 0; k < 2 * m_; ++k)
         if (finite_[k] && rhs0_[k] < 0.0) return;      // u = 0 infeasible
@@ -3246,7 +3246,7 @@ void GSolver::free_bound() {
     if (!(jbnd_ >= 0.0)) jbnd_ = -1.0;                // (NaN, e.g. Qf = 0 with an overflowing J0: no bound)
 }
 
-bool GSolver::finish(GResult& R, bool conv, const char* why, int its, int nsteps, int ndeg) {
+bool GeneralSolver::finish(GeneralResult& R, bool conv, const char* why, int its, int nsteps, int ndeg) {
     FLATMPC_PROF_SCOPE(G_FINISH);
     R.iterations = its;
     R.outer_iterations = nsteps;
@@ -3289,7 +3289,7 @@ bool GSolver::finish(GResult& R, bool conv, const char* why, int its, int nsteps
     return conv;
 }
 
-void GSolver::eval_x(const GResult& R, double t, double x[MAXN]) const {
+void GeneralSolver::eval_x(const GeneralResult& R, double t, double x[MAXN]) const {
     double z[N2 + 1];
     for (int i = 0; i < n_; ++i) x[i] = 0.0;
     if (R.narcs < 1) return;
@@ -3305,7 +3305,7 @@ void GSolver::eval_x(const GResult& R, double t, double x[MAXN]) const {
 }
 
 // u = Lc^-T vt (R = Lc Lc^T), saturated to lo <= M u <= hi
-void GSolver::clamp_u(double* u) const {
+void GeneralSolver::clamp_u(double* u) const {
     FLATMPC_PROF_SCOPE(G_CLAMPU);
     for (int i = m_ - 1; i >= 0; --i) {
         double s = u[i];
@@ -3325,7 +3325,7 @@ void GSolver::clamp_u(double* u) const {
         for (int j = 0; j < m_; ++j) u[j] = w[j];
 }
 
-bool GSolver::eval_u(const GResult& R, double t, double u[MAXM]) const {
+bool GeneralSolver::eval_u(const GeneralResult& R, double t, double u[MAXM]) const {
     double z[N2 + 1], wt[MAXM], v[MAXM];
     if (R.narcs < 1) return false;
     if (t < 0.0) t = 0.0;
@@ -3348,12 +3348,12 @@ bool GSolver::eval_u(const GResult& R, double t, double u[MAXM]) const {
 }
 
 // mean input over [t0, t1] (closed form); u is left unchanged on failure
-bool GSolver::mean_u(const GResult& R, double t0, double t1, double u[MAXM]) const {
+bool GeneralSolver::mean_u(const GeneralResult& R, double t0, double t1, double u[MAXM]) const {
     FLATMPC_PROF_SCOPE(G_MEANU);
     double v[MAXM] = {0.0, 0.0, 0.0, 0.0};
     if (R.narcs < 1 || !(t1 > t0)) return false;
     Arc a;
-    ArcFn F;
+    ArcFunction F;
     for (int k = 0; k < R.narcs; ++k) {
         if (!arc(k, R.S, R.narcs, R.t1, a)) return false;
         const double sa = fmax(t0, a.t0) - a.t0, sb = fmin(t1, a.t0 + a.L) - a.t0;
@@ -3373,7 +3373,7 @@ bool GSolver::mean_u(const GResult& R, double t0, double t1, double u[MAXM]) con
     return true;
 }
 
-int GSolver::switch_times(const GResult& R, double* out, int maxout) const {
+int GeneralSolver::switch_times(const GeneralResult& R, double* out, int maxout) const {
     int k = 0;
     for (int a = 0; a + 1 < R.narcs && k < maxout; ++a) out[k++] = R.t1[a];
     return k;

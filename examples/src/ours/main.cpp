@@ -12,9 +12,9 @@
 #endif
 
 #ifdef BENCH_TINY
-static flatmpc::GSolver gs;
-static flatmpc::MpcPlan<flatmpc::GSolver, flatmpc::GResult> gm;
-static flatmpc::GResult& gr = gm.it;
+static flatmpc::GeneralSolver gs;
+static flatmpc::MpcPlan<flatmpc::GeneralSolver, flatmpc::GeneralResult> gm;
+static flatmpc::GeneralResult& gr = gm.it;
 static const flatmpc::SetBasis* lookup(void*, uint16_t S) {
     for (int i = 0; i < TINY_NBASES; ++i)
         if (TINY_BASES[i].S == S) return &TINY_BASES[i];

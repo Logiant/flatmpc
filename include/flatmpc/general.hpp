@@ -1,4 +1,4 @@
-// Tier 3: general LQ cost (Q, R, Qf): GSolver, GResult, SetBasis, BasisBuilder.
+// Tier 3: general LQ cost (Q, R, Qf): GeneralSolver, GeneralResult, SetBasis, BasisBuilder.
 #ifndef FLATMPC_GENERAL_HPP
 #define FLATMPC_GENERAL_HPP
 
@@ -11,7 +11,7 @@ namespace flatmpc {
 // junction times, bound-scale homotopy. Memory is sized by compile-time constants:
 //   FLATMPC_NA  max arcs; FLATMPC_NCK stored forward relations (fewer -> recomputed, O(N^2) time);
 //   FLATMPC_NB  junction-sensitivity columns per sweep (fewer -> more sweeps).
-// The per-active-set bases come from a BasisFn: a table made offline by gen_basis_table (embedded;
+// The per-active-set bases come from a BasisLookup: a table made offline by gen_basis_table (embedded;
 // in flash with FLATMPC_FLASH=PROGMEM, else in RAM) or BasisBuilder (general_basis.cpp, on demand; host).
 // =====================================================================================
 #ifndef FLATMPC_NA
@@ -60,12 +60,12 @@ struct SetBasis {
     const double* re;                // 2n modal real parts (stable / unstable columns)
     const double* im;                // +b, -b on the two columns of a complex pair, else 0
     const double* Tc;                // nc x nc
-    const double* cs;                // column norms of W (GResult.x stores x * cs)
-    uint32_t hash;                   // GSolver::phash() of the problem it was built for (setup data H_S depends on)
+    const double* cs;                // column norms of W (GeneralResult.x stores x * cs)
+    uint32_t hash;                   // GeneralSolver::phash() of the problem it was built for (setup data H_S depends on)
 };
-typedef const SetBasis* (*BasisFn)(void* ctx, uint16_t S);
+typedef const SetBasis* (*BasisLookup)(void* ctx, uint16_t S);
 
-struct GResult {
+struct GeneralResult {
     int narcs;
     uint16_t S[NA];                  // active set of each arc
     double t1[NA];                   // arc end times (t1[narcs-1] = T)
@@ -80,29 +80,29 @@ struct GResult {
     const char* failure;             // short reason when not converged (else nullptr)
 };
 
-class GSolver {
+class GeneralSolver {
 public:
     // p must stay alive (it is referenced, not copied). R = Lc Lc^T must be SPD.
     // p is frozen after setup: only x0 may change between solves (set_x0). Editing p, or attaching other bases,
     // needs a new setup (factors and warm caches are taken from p at setup).
     // On false, setup_failure says why (the checks of tier 1: dimensions, finiteness, lo <= hi, R, Q, Qf symmetric;
     // Q, Qf PSD, R SPD).
-    bool setup(const Problem& p, BasisFn fn, void* ctx);
+    bool setup(const Problem& p, BasisLookup fn, void* ctx);
     const char* setup_failure = nullptr;
-    bool solve(GResult& r);
+    bool solve(GeneralResult& r);
     // MPC warm start from the previous result r, converged or not, computed dt earlier (x0 updated with
     // set_x0): junction times -dt, ended arcs dropped, the last arc stretched to T (the BVP recomputes the
     // costate); at most max_its Newton iterations (then r is the current iterate). MPC policy: see MpcPlan.
-    bool solve_warm(GResult& r, int max_its, double dt);
-    bool solve_warm(GResult&, double, double) = delete;   // a swapped (r, dt, max_its) call: a compile error
+    bool solve_warm(GeneralResult& r, int max_its, double dt);
+    bool solve_warm(GeneralResult&, double, double) = delete;   // a swapped (r, dt, max_its) call: a compile error
     // (setup copies p.x0) false if x0 is not finite: the next solve then fails
     bool set_x0(const double* x0);
     // eval_u and mean_u (mean u on [t0, t1], what a zero-order hold should apply) saturate u to the
     // bounds lo <= M u <= hi (a capped warm step's iterate can leave them); false: no plan (hold u)
-    bool eval_u(const GResult& r, double t, double u[MAXM]) const;
-    void eval_x(const GResult& r, double t, double x[MAXN]) const;
-    bool mean_u(const GResult& r, double t0, double t1, double u[MAXM]) const;
-    int switch_times(const GResult& r, double* out, int maxout) const;
+    bool eval_u(const GeneralResult& r, double t, double u[MAXM]) const;
+    void eval_x(const GeneralResult& r, double t, double x[MAXN]) const;
+    bool mean_u(const GeneralResult& r, double t0, double t1, double u[MAXM]) const;
+    int switch_times(const GeneralResult& r, double* out, int maxout) const;
     // for basis builders
     int n2() const { return 2 * n_; }
     int nsets() const { return nsets_; }
@@ -120,7 +120,7 @@ private:
         double yp[N2];               // particular part (modal); centre entries: forcing
         const double* x;
     };
-    struct ArcFn {                   // wt on one arc as exponential-polynomials
+    struct ArcFunction {                   // wt on one arc as exponential-polynomials
         const SetBasis* b;
         double L;
         int m;                       // channels (rows j >= m are not filled)
@@ -133,8 +133,8 @@ private:
                                               // in the slots of its columns sc[q] - nz (+1: pair)
         double c[MAXM];
     };
-    struct RowFn {                   // one switching row g0 + G wt on the arc of F
-        const ArcFn* F;
+    struct RowFunction {                   // one switching row g0 + G wt on the arc of F
+        const ArcFunction* F;
         double G[MAXM], c0, scale;
         double u(int i) const { double s = 0.0; for (int j = 0; j < F->m; ++j) s += G[j] * F->amp[j][i]; return s; }
         double p(int k) const { double s = 0.0; for (int j = 0; j < F->m; ++j) s += G[j] * F->poly[j][k]; return s; }
@@ -146,7 +146,7 @@ private:
         }
     };
     const Problem* p_;
-    BasisFn bfn_;
+    BasisLookup bfn_;
     void* bctx_;
     int n_, m_, off_[MAXM], end_[MAXM];
     double x0_[MAXN];
@@ -176,9 +176,9 @@ private:
     bool wok_ = false;
     uint16_t wS_;
     double wT_, wrhs_[2 * MAXM], wc_[2][N2], wM_[2][N2][MAXN];
-    mutable uint16_t bkey_;          // basis key whose BasisFn lookup failed (0xFFFF: none)
+    mutable uint16_t bkey_;          // basis key whose BasisLookup lookup failed (0xFFFF: none)
     char why_[40];                   // failure text of basis_failure()
-    GResult* R_out;
+    GeneralResult* R_out;
     // homotopy / structure
     int an_, hn_, wn_;
     uint16_t aseq_[NA], hseq_[NA], wseq_[NA];
@@ -203,14 +203,14 @@ private:
     // factor of lead() (kind 1) or node() (kind 2) at half-width h (and, kind 2: the node [lo, hi]). One slot per kind,
     // kept across solves (a pure function of its key: a warm step's walk of an unchanged arc finds its points there);
     // mc_ = the slot of the last modal_table() call
-    struct MTab { const SetBasis* b; uint16_t S; double L, sig, h, lo, hi; double e[N2], cs[N2], bnd[N2]; };
-    mutable MTab mt_[3];
-    mutable const MTab* mc_;
+    struct ModalTable { const SetBasis* b; uint16_t S; double L, sig, h, lo, hi; double e[N2], cs[N2], bnd[N2]; };
+    mutable ModalTable mt_[3];
+    mutable const ModalTable* mc_;
     // state_gap()'s one-arc bound for the set eb_ (key eS_, length eL_): per stored coefficient its factor, and the yp term
     const SetBasis* eb_ = nullptr;
     uint16_t eS_;
     double eL_, kap_[N2], ey_;
-    void modal_table(const ArcFn& F, double sig, double h, int kind, double lo = 0.0, double hi = 0.0) const;
+    void modal_table(const ArcFunction& F, double sig, double h, int kind, double lo = 0.0, double hi = 0.0) const;
     real J_[NR][NJ + 1];             // junction Jacobian | residual
 
     void wt_at(const double* lam, double* wt) const;
@@ -222,36 +222,36 @@ private:
     __attribute__((noinline)) void z_at(const Arc& a, double sig, double* z, double* za = nullptr) const;
     void z_start(const uint16_t* seq, int N, const double* tau, int k, double* z) const;
     void exp_apply(const Arc& a, double L, double* y, bool row, bool aff) const;
-    bool channels(const Arc& a, ArcFn& F, const double (*Bx)[N2] = nullptr, int mx = 0) const;   // Bx: other rows (mx <= MAXM)
-    double costate_gap(const GResult& R);
-    void row_fn(const ArcFn& F, const double* G, double g0, RowFn& f) const;
-    void row_derivs(const RowFn& f, double sig, int nd, double* d) const;
-    void slow_coeffs(const RowFn& f, int q, int nder, double (*A)[2]) const;
-    double slow_bound(const RowFn& f, int nder, double t, bool full) const;
-    void add_slow(const RowFn& f, double sig, int nd, double* d) const;
-    __attribute__((noinline)) void add_poly(const RowFn& f, double sig, int nd, double* d) const;
-    double node(const RowFn& f, double lo, double hi, double* d, double* M2) const;
-    double row_root(const RowFn& f, double lo, double hi) const;
-    double poly_branch_bound(const RowFn& f, double a, double b, double thr, bool first, double* root, bool* simple) const;
-    double branch_bound(const RowFn& f, double a, double b, double thr, double atol, bool first, double* root,
+    bool channels(const Arc& a, ArcFunction& F, const double (*Bx)[N2] = nullptr, int mx = 0) const;   // Bx: other rows (mx <= MAXM)
+    double costate_gap(const GeneralResult& R);
+    void row_fn(const ArcFunction& F, const double* G, double g0, RowFunction& f) const;
+    void row_derivs(const RowFunction& f, double sig, int nd, double* d) const;
+    void slow_coeffs(const RowFunction& f, int q, int nder, double (*A)[2]) const;
+    double slow_bound(const RowFunction& f, int nder, double t, bool full) const;
+    void add_slow(const RowFunction& f, double sig, int nd, double* d) const;
+    __attribute__((noinline)) void add_poly(const RowFunction& f, double sig, int nd, double* d) const;
+    double node(const RowFunction& f, double lo, double hi, double* d, double* M2) const;
+    double row_root(const RowFunction& f, double lo, double hi) const;
+    double poly_branch_bound(const RowFunction& f, double a, double b, double thr, bool first, double* root, bool* simple) const;
+    double branch_bound(const RowFunction& f, double a, double b, double thr, double atol, bool first, double* root,
               bool* simple) const;
     double taylor_scale(const SetBasis& b) const;
-    void w_integral(const ArcFn& F, double sa, double sb, double* I) const;
-    void w_moments(const ArcFn& F, double I[MAXM][MAXK]) const;
-    double state_gap(const GResult& R);
-    void row_taylor(const ArcFn& F, const double* G, double g0, double sig, double* cs) const;
+    void w_integral(const ArcFunction& F, double sa, double sb, double* I) const;
+    void w_moments(const ArcFunction& F, double I[MAXM][MAXK]) const;
+    double state_gap(const GeneralResult& R);
+    void row_taylor(const ArcFunction& F, const double* G, double g0, double sig, double* cs) const;
     void scale_bounds(double kap);
     void clamp_u(double* u) const;
-    bool lex_valid(uint16_t S, const ArcFn& F, double sig, double h, double* tol, uint16_t ev) const;
-    bool lex_active_set(const ArcFn& F, double sig, double h, uint16_t guess, uint16_t* out, double* tol,
+    bool lex_valid(uint16_t S, const ArcFunction& F, double sig, double h, double* tol, uint16_t ev) const;
+    bool lex_active_set(const ArcFunction& F, double sig, double h, uint16_t guess, uint16_t* out, double* tol,
                   uint16_t ev) const;
-    __attribute__((noinline)) double lead(const ArcFn& F, const double* G, double g0, double sig, double h,
+    __attribute__((noinline)) double lead(const ArcFunction& F, const double* G, double g0, double sig, double h,
                                           double* tol, int* ilead, bool ev) const;
-    __attribute__((noinline)) int events(const ArcFn& F, uint16_t S, double sig, double h, double* rootk,
+    __attribute__((noinline)) int events(const ArcFunction& F, uint16_t S, double sig, double h, double* rootk,
                                          bool* simplek, int* keyk, double* thrk, double* s1, const double* lexed,
                                          uint16_t ev, uint16_t* imm);
-    double leave_time(const ArcFn& F, const double* G, double g0, double sig, double h, double E) const;
-    double majorant(const ArcFn& F, const RowFn& f, double sig, double h) const;
+    double leave_time(const ArcFunction& F, const double* G, double g0, double sig, double h, double E) const;
+    double majorant(const ArcFunction& F, const RowFunction& f, double sig, double h) const;
     bool event_walk(const uint16_t* seq, int N, const double* tau, double jd, int* ndeg);
     double junction_accuracy(const uint16_t* seq, int N, const double* tau) const;
     double verify(const uint16_t* seq, int N, const double* tau, double D, double* worst);
@@ -288,10 +288,10 @@ private:
     bool junction_newton(uint16_t* seq, int* N, double* tau, int* its);
     bool propose(const uint16_t* seq, int N, const double* tau, int* ndeg);
     bool correct(int* its, int* outer, int* ndeg, int rounds);
-    void begin(GResult& R, int max_its);
+    void begin(GeneralResult& R, int max_its);
     const char* basis_failure();
-    bool cold(GResult& R, int max_its);
-    bool finish(GResult& R, bool conv, const char* why, int its, int nsteps, int ndeg);
+    bool cold(GeneralResult& R, int max_its);
+    bool finish(GeneralResult& R, bool conv, const char* why, int its, int nsteps, int ndeg);
     bool infeasible() const;
     bool diverged(bool pmp);
     void free_bound();
@@ -301,14 +301,14 @@ private:
 // A key whose build failed is remembered and not rebuilt.
 class BasisBuilder {
 public:
-    void attach(const GSolver* g) { g_ = g; n_ = nbad_ = 0; }
+    void attach(const GeneralSolver* g) { g_ = g; n_ = nbad_ = 0; }
     static const SetBasis* fn(void* ctx, uint16_t S) { return static_cast<BasisBuilder*>(ctx)->get(S); }
     const SetBasis* get(uint16_t S);
     int count() const { return n_; }
     const SetBasis& at(int i) const { return sb_[i]; }
 
 private:
-    const GSolver* g_ = nullptr;
+    const GeneralSolver* g_ = nullptr;
     int n_ = 0, nbad_ = 0;
     uint16_t bad_[MAXSETS];
     SetBasis sb_[MAXSETS];

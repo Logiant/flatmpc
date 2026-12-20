@@ -17,7 +17,7 @@ sequence of closed-form arcs joined at junctions. The solver finds the junctions
 |---|---|---|---|
 | 1 | Energy cost + input box (Q = 0, terminal cost or fixed endpoint) | `flatmpc::Solver` | Done. Dual Newton (cold) plus Newton on the switch times (warm MPC steps); double and float |
 | 2 | Tier 1 + first-order state box (rates, z speed) | `flatmpc::StateSolver` | Works when it converges (bound homotopy + junction Newton); MPC needs a warm cap of about 100 iterations |
-| 3 | General LQ cost (Q ≠ 0) | `flatmpc::GSolver` | Works; every result passes a verification gate or is reported as a failure. Cold solve slower than TinyMPC, warm MPC step faster. On TINY the cold homotopy stalls (a reported failure) for Q ≤ 1e-6 to 1e-8 × TINY's Q and at Q = 0 (a fixed endpoint at Q = 0 is reported as "linear BVP singular"); tier 1 solves Q = 0 |
+| 3 | General LQ cost (Q ≠ 0) | `flatmpc::GeneralSolver` | Works; every result passes a verification gate or is reported as a failure. Cold solve slower than TinyMPC, warm MPC step faster. On TINY the cold homotopy stalls (a reported failure) for Q ≤ 1e-6 to 1e-8 × TINY's Q and at Q = 0 (a fixed endpoint at Q = 0 is reported as "linear BVP singular"); tier 1 solves Q = 0 |
 
 Tier selection (`flatmpc_cli`): a state box selects tier 2, else Q ≠ 0 selects tier 3, else tier 1. The diagrams below
 show the pipeline; the second one is the tier-3 solver in detail.
@@ -28,7 +28,7 @@ flowchart TD
     SB -- "yes (Q = 0)" --> T2["Tier 2: StateSolver"]
     SB -- no --> QZ{"Q = 0?"}
     QZ -- yes --> T1["Tier 1: Solver"]
-    QZ -- no --> T3["Tier 3: GSolver<br/>(detail below)"]
+    QZ -- no --> T3["Tier 3: GeneralSolver<br/>(detail below)"]
     T1 --> T1C["Cold: dual Newton on the<br/>costate polynomial, exact events"]
     T1 --> T1W["Warm: Newton on switch times,<br/>else dual Newton"]
     T2 --> T2C["Bound homotopy +<br/>junction Newton"]

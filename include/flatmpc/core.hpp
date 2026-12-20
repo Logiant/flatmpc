@@ -9,7 +9,7 @@
 //   on the concave dual; general -> stable-basis motion primitives, Newton on the junction times
 //   with exact derivatives, exact collapse events and a merit line search (crossing switches
 //   re-sorted), event-driven bound-scale homotopy; closed-form walk/cost, a verification gate
-//   (GSolver::finish) on every result and the MPC warm start GSolver::solve_warm.
+//   (GeneralSolver::finish) on every result and the MPC warm start GeneralSolver::solve_warm.
 //
 // Embedded-friendly core: fixed-size arrays only, no heap allocation, no exceptions, no STL.
 // Declare Solver/Result static/global on a microcontroller.
@@ -79,7 +79,7 @@ struct Problem {
     double Qf[MAXN][MAXN];
 };
 
-// MPC step policy for any tier (S = Solver / StateSolver / GSolver, R = its result):
+// MPC step policy for any tier (S = Solver / StateSolver / GeneralSolver, R = its result):
 //   it   : the newest iterate. Each warm step continues from it, shifted by dt, converged or not, so N
 //          iterations per step over M steps act like M x N.
 //   plan : the last verified (converged) solution, and age the time since it was verified. The input applied

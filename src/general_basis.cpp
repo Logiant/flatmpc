@@ -1,4 +1,4 @@
-// BasisBuilder: per-active-set stable-basis primitives for GSolver, computed on demand (host,
+// BasisBuilder: per-active-set stable-basis primitives for GeneralSolver, computed on demand (host,
 // or offline to generate a flash table, see gen_basis_table.cpp).
 // H_S = W diag(Ls, Tc, Lu) W^-1: sign-function dichotomy (stable | centre | unstable), then
 // the stable and unstable blocks are diagonalised (real 2x2 blocks for complex pairs), then W is
@@ -40,7 +40,7 @@ bool sign_fn(double* S, int n, double* W1, double* W2) {
         for (int i = 0; i < n * n; ++i) W1[i] = S[i];
         for (int i = 0; i < n * n; ++i) W2[i] = 0.0;
         for (int i = 0; i < n; ++i) W2[i * n + i] = 1.0;
-        if (!pd::lu_solve(W1, n, n, W2, n, n)) return false;           // W2 = S^-1
+        if (!detail::lu_solve(W1, n, n, W2, n, n)) return false;           // W2 = S^-1
         double ns = 0.0, ni = 0.0;
         for (int j = 0; j < n; ++j) {
             double a = 0.0, b = 0.0;
@@ -139,11 +139,11 @@ void range_basis(const double* P, int n, int r, double* Wb, int c0, double* Wk) 
     }
 }
 
-typedef std::complex<double> cd;
+typedef std::complex<double> Complex;
 
 // Complex Schur form A = Q H Q^* (k <= N2): Householder Hessenberg reduction, shifted QR
-bool schur(const double* A, int k, cd* H, cd* Q) {
-    cd cs[N2], sn[N2];
+bool schur(const double* A, int k, Complex* H, Complex* Q) {
+    Complex cs[N2], sn[N2];
     for (int i = 0; i < k * k; ++i) H[i] = A[i];
     for (int i = 0; i < k; ++i)
         for (int j = 0; j < k; ++j) Q[i * k + j] = (i == j) ? 1.0 : 0.0;
@@ -152,22 +152,22 @@ bool schur(const double* A, int k, cd* H, cd* Q) {
         for (int r = c + 1; r < k; ++r) nrm += std::norm(H[r * k + c]);
         nrm = sqrt(nrm);
         if (nrm == 0.0) continue;
-        cd v[N2];
-        const cd x0 = H[(c + 1) * k + c];
-        const cd alpha = -(std::abs(x0) > 0 ? x0 / std::abs(x0) : cd(1.0)) * nrm;
+        Complex v[N2];
+        const Complex x0 = H[(c + 1) * k + c];
+        const Complex alpha = -(std::abs(x0) > 0 ? x0 / std::abs(x0) : Complex(1.0)) * nrm;
         double vv = 0.0;
         for (int r = c + 1; r < k; ++r) v[r] = H[r * k + c];
         v[c + 1] -= alpha;
         for (int r = c + 1; r < k; ++r) vv += std::norm(v[r]);
         if (vv == 0.0) continue;
         for (int j = 0; j < k; ++j) {                  // H = P H
-            cd s = 0.0;
+            Complex s = 0.0;
             for (int r = c + 1; r < k; ++r) s += std::conj(v[r]) * H[r * k + j];
             s *= 2.0 / vv;
             for (int r = c + 1; r < k; ++r) H[r * k + j] -= v[r] * s;
         }
         for (int i = 0; i < k; ++i) {                  // H = H P, Q = Q P
-            cd s = 0.0, t = 0.0;
+            Complex s = 0.0, t = 0.0;
             for (int r = c + 1; r < k; ++r) { s += H[i * k + r] * v[r]; t += Q[i * k + r] * v[r]; }
             s *= 2.0 / vv;
             t *= 2.0 / vv;
@@ -186,19 +186,19 @@ bool schur(const double* A, int k, cd* H, cd* Q) {
         if (l > 0) H[l * k + l - 1] = 0.0;
         if (l == hi) { --hi; iter = 0; continue; }
         if (++iter > 500) return false;
-        const cd a = H[(hi - 1) * k + hi - 1], b = H[(hi - 1) * k + hi], c = H[hi * k + hi - 1],
+        const Complex a = H[(hi - 1) * k + hi - 1], b = H[(hi - 1) * k + hi], c = H[hi * k + hi - 1],
                  d = H[hi * k + hi];
-        const cd tr = a + d, disc = std::sqrt(tr * tr / 4.0 - (a * d - b * c));
-        const cd m1 = tr / 2.0 + disc, m2 = tr / 2.0 - disc;
-        cd mu = (std::abs(m1 - d) < std::abs(m2 - d)) ? m1 : m2;
+        const Complex tr = a + d, disc = std::sqrt(tr * tr / 4.0 - (a * d - b * c));
+        const Complex m1 = tr / 2.0 + disc, m2 = tr / 2.0 - disc;
+        Complex mu = (std::abs(m1 - d) < std::abs(m2 - d)) ? m1 : m2;
         if (iter % 11 == 10) mu = d + 0.75 * std::abs(c);   // exceptional shift
         for (int i = l; i <= hi; ++i) H[i * k + i] -= mu;
         for (int j = l; j < hi; ++j) {                 // H - mu I = Q R (Givens)
-            const cd x = H[j * k + j], z = H[(j + 1) * k + j];
+            const Complex x = H[j * k + j], z = H[(j + 1) * k + j];
             const double r = sqrt(std::norm(x) + std::norm(z));
-            const cd cc = (r == 0) ? cd(1.0) : x / r, ss = (r == 0) ? cd(0.0) : z / r;
+            const Complex cc = (r == 0) ? Complex(1.0) : x / r, ss = (r == 0) ? Complex(0.0) : z / r;
             for (int col = j; col < k; ++col) {
-                const cd u = H[j * k + col], w = H[(j + 1) * k + col];
+                const Complex u = H[j * k + col], w = H[(j + 1) * k + col];
                 H[j * k + col] = std::conj(cc) * u + std::conj(ss) * w;
                 H[(j + 1) * k + col] = -ss * u + cc * w;
             }
@@ -206,15 +206,15 @@ bool schur(const double* A, int k, cd* H, cd* Q) {
             sn[j] = ss;
         }
         for (int j = l; j < hi; ++j) {                 // R Q + mu I
-            const cd cc = cs[j], ss = sn[j];
+            const Complex cc = cs[j], ss = sn[j];
             const int rmax = (j + 2 < hi) ? j + 2 : hi;
             for (int row = 0; row <= rmax; ++row) {
-                const cd u = H[row * k + j], w = H[row * k + j + 1];
+                const Complex u = H[row * k + j], w = H[row * k + j + 1];
                 H[row * k + j] = u * cc + w * ss;
                 H[row * k + j + 1] = -u * std::conj(ss) + w * std::conj(cc);
             }
             for (int row = 0; row < k; ++row) {
-                const cd u = Q[row * k + j], w = Q[row * k + j + 1];
+                const Complex u = Q[row * k + j], w = Q[row * k + j + 1];
                 Q[row * k + j] = u * cc + w * ss;
                 Q[row * k + j + 1] = -u * std::conj(ss) + w * std::conj(cc);
             }
@@ -229,7 +229,7 @@ bool schur(const double* A, int k, cd* H, cd* Q) {
 // Hessenberg matrix, eigenvectors by back substitution.
 bool modal(const double* A, int k, double* V, double* re, double* im) {
     if (k == 0) return true;
-    cd H[MAXN * MAXN], Q[MAXN * MAXN], y[MAXN];
+    Complex H[MAXN * MAXN], Q[MAXN * MAXN], y[MAXN];
     if (!schur(A, k, H, Q)) return false;
     double sc = 0.0, an = 0.0;                         // max |lambda|, ||A||_inf
     for (int i = 0; i < k; ++i) {
@@ -240,7 +240,7 @@ bool modal(const double* A, int k, double* V, double* re, double* im) {
     }
     int col = 0;
     for (int e = 0; e < k; ++e) {
-        const cd lam = H[e * k + e];
+        const Complex lam = H[e * k + e];
         // real unless another eigenvalue is nearer conj(lam) than lam itself is (a real matrix's pairs are conjugate
         // to rounding; a real eigenvalue's imaginary part is rounding of any size)
         bool real = true;
@@ -250,13 +250,13 @@ bool modal(const double* A, int k, double* V, double* re, double* im) {
         for (int i = 0; i < k; ++i) y[i] = 0.0;
         y[e] = 1.0;
         for (int i = e - 1; i >= 0; --i) {
-            cd s = 0.0;
+            Complex s = 0.0;
             for (int j = i + 1; j <= e; ++j) s += H[i * k + j] * y[j];
-            cd den = H[i * k + i] - lam;
+            Complex den = H[i * k + i] - lam;
             if (std::abs(den) < DBL_EPSILON * sc) den = DBL_EPSILON * sc;   // (LAPACK trevc: ulp |T|)
             y[i] = -s / den;
         }
-        cd v[MAXN], s2 = 0.0;
+        Complex v[MAXN], s2 = 0.0;
         double vn = 0.0;
         for (int i = 0; i < k; ++i) {
             v[i] = 0.0;
@@ -268,17 +268,17 @@ bool modal(const double* A, int k, double* V, double* re, double* im) {
         if (real) {                                    // real: rotate onto the real axis
             int im0 = 0;
             for (int i = 1; i < k; ++i) if (std::abs(v[i]) > std::abs(v[im0])) im0 = i;
-            const cd ph = std::conj(v[im0]) / std::abs(v[im0]);
+            const Complex ph = std::conj(v[im0]) / std::abs(v[im0]);
             if (col >= k) return false;
             for (int i = 0; i < k; ++i) V[i * k + col] = (v[i] * ph).real();
             re[col] = lam.real();
             im[col] = 0.0;
             ++col;
         } else {                                       // pair: x, y orthogonal (sum v_i^2 real)
-            const cd ph = (std::abs(s2) > 0) ? std::conj(std::sqrt(s2)) / std::abs(std::sqrt(s2)) : cd(1.0);
+            const Complex ph = (std::abs(s2) > 0) ? std::conj(std::sqrt(s2)) / std::abs(std::sqrt(s2)) : Complex(1.0);
             if (col + 1 >= k) return false;
             for (int i = 0; i < k; ++i) {
-                const cd w = v[i] * ph;
+                const Complex w = v[i] * ph;
                 V[i * k + col] = w.real();
                 V[i * k + col + 1] = w.imag();
             }
@@ -441,7 +441,7 @@ bool pairing_structure(double* W, double* V, int n, int ns, int nc, int nz, int 
                     C[i * nz + j] = t;
                 }
             for (int i = 0; i < nz * nz; ++i) M[i] = G[i];
-            ok = pd::lu_solve(M, nz, nz, C, nz, nz);
+            ok = detail::lu_solve(M, nz, nz, C, nz, nz);
             for (int i = 0; ok && i < nz; ++i)
                 for (int j = 0; j < nz; ++j) V[(ns + i) * n + ns + j] = (bof[i] >= bof[j]) ? 0.0 : C[i * nz + j];
         }
@@ -476,7 +476,7 @@ bool pairing_structure(double* W, double* V, int n, int ns, int nc, int nz, int 
             }
         if (e == 0.0 || e > 0.5 * prev) break;         // round-off floor
         prev = e;
-        if (!pd::lu_solve(P, n, n, C, n, n)) { keep = false; break; }
+        if (!detail::lu_solve(P, n, n, C, n, n)) { keep = false; break; }
         mat_mul(W, C, M, n);
         for (int i = 0; i < n * n; ++i) W[i] += M[i];
     }
@@ -513,12 +513,12 @@ bool pairing_structure(double* W, double* V, int n, int ns, int nc, int nz, int 
         }
         for (int i = 0; keep && i < n; ++i)
             for (int j = 0; keep && j < n; ++j)
-                keep = pattern(i, j) || fabs(Om[i * n + j]) <= 0.5 * n * pd::EPS * cs[i] * cs[j];
+                keep = pattern(i, j) || fabs(Om[i * n + j]) <= 0.5 * n * detail::EPS * cs[i] * cs[j];
     }
     if (keep) {
         for (int r = 0; r < ng; ++r)
             for (int c = 0; c < ng; ++c) { P[r * ng + c] = Om[gi[r] * n + gi[c]]; Gi[r * ng + c] = (r == c) ? 1.0 : 0.0; }
-        keep = ng == 0 || pd::lu_solve(P, ng, ng, Gi, ng, ng);
+        keep = ng == 0 || detail::lu_solve(P, ng, ng, Gi, ng, ng);
     }
     if (keep) {                                        // modal residual: at most res0 + its round-off
         for (int i = 0; i < n; ++i)
@@ -534,7 +534,7 @@ bool pairing_structure(double* W, double* V, int n, int ns, int nc, int nz, int 
                 res = fmax(res, fabs(r));
                 fl = fmax(fl, a);
             }
-        keep = res <= res0 + n * pd::EPS * fl;         // gamma_2n (EPS = 2u): the 2n-term sums of the residual
+        keep = res <= res0 + n * detail::EPS * fl;         // gamma_2n (EPS = 2u): the 2n-term sums of the residual
     }
     if (!keep) {
         for (int i = 0; i < n * n; ++i) { W[i] = W0[i]; V[i] = V0[i]; }
@@ -542,7 +542,7 @@ bool pairing_structure(double* W, double* V, int n, int ns, int nc, int nz, int 
         omega(W, n, P);
         for (int i = 0; i < n * n; ++i) Gi[i] = 0.0;
         for (int i = 0; i < n; ++i) Gi[i * n + i] = 1.0;
-        if (!pd::lu_solve(P, n, n, Gi, n, n)) return false;
+        if (!detail::lu_solve(P, n, n, Gi, n, n)) return false;
     }
     for (int i = 0; i < n; ++i) pj[i] = (int8_t)((part[i] < 0) ? 0 : (part[i] > i) ? -(part[i] + 1) : part[i] + 1);
     return true;
@@ -643,7 +643,7 @@ bool BasisBuilder::build(uint16_t S, int slot, bool slow) {
     if (err > n * DBL_EPSILON * hn) return false;
     // H22 = A[p.., p..]: stable | slow | unstable. With slow (the plain split failed: eigenvalues the sign function
     // cannot part from the imaginary axis), the |Re lambda| below the widest gap go to the centre (exact by their modal
-    // series, GSolver's phi_funcs), as far as the centre takes them: NSD dimensions, |Re lambda| T <= ZMAX. The sign function
+    // series, GeneralSolver's phi_funcs), as far as the centre takes them: NSD dimensions, |Re lambda| T <= ZMAX. The sign function
     // of H22 -+ c I, c mid-gap (the best separated split), parts only what lies outside.
     const int k = n - p;
     for (int i = 0; i < k; ++i)
@@ -695,7 +695,7 @@ bool BasisBuilder::build(uint16_t S, int slot, bool slow) {
         range_basis(Pu, k, nu, Wb, ns + nw, Wk);
         mat_mul(H2, Wb, M5, k);                           // T2 = Wb^-1 H22 Wb
         for (int i = 0; i < k * k; ++i) M4[i] = Wb[i];
-        if (!pd::lu_solve(M4, k, k, M5, k, k)) return false;
+        if (!detail::lu_solve(M4, k, k, M5, k, k)) return false;
     }
     // modal blocks of H22: columns of U = Wb diag(Vs, Vw, Vu) (k x k), eigenvalues rk/ik
     double rk[N2], ik[N2];
@@ -824,7 +824,7 @@ bool BasisBuilder::build(uint16_t S, int slot, bool slow) {
     if (!pairing_structure(W, V, n, nsd, nc, p, ni, blk, re, im, H, dsc, res, pj_[slot], Gi_[slot])) return false;
     // costate rows: H W - W T, integrated over the time it acts (decoupled columns min(T, 1/|Re lambda|); centre
     // columns, coupled to the chains, T), relative to the row's own size: recorded (SetBasis::cerr), not a rejection.
-    // Each plan's costate is checked against its own state instead (GSolver::costate_gap): a row 1e-6 of its column carries
+    // Each plan's costate is checked against its own state instead (GeneralSolver::costate_gap): a row 1e-6 of its column carries
     // errors no plan feels, while a row a plan uses (1 % off once: J 326.71 vs 326.81) is caught there.
     double cerr = 0.0;
     for (int i = n / 2; i < n; ++i) {

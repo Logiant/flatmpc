@@ -25,7 +25,7 @@ namespace flatmpc {
 static const char* const CAPFAIL = "arc capacity FLATMPC_MAXARC_E exceeded";   // failure texts of tiers 1 and 3
 static const char* const INFEAS = "infeasible endpoint (no feasible input)";
 
-namespace pd {
+namespace detail {
 
 // Round-off tolerances are written for double as k * DBL_EPSILON; TS rescales them to
 // the scalar type (1 in double, FLATMPC_FTOL FLT_EPSILON / 1e-12 in float).
@@ -261,7 +261,7 @@ template <class R, class Trial> R ray_search(R slope, R D0, R Dn, R F20, Trial t
     }
 }
 
-}  // namespace pd
+}  // namespace detail
 
 // general.cpp: W^-1 by the Om form is unstable on this basis (BasisBuilder sets SetBasis::ref from it)
 bool needs_refinement(const SetBasis& sb, int n);

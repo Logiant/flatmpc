@@ -13,8 +13,8 @@
 
 static flatmpc::Solver g_solver;   // static storage: no heap, no large stack frame
 static flatmpc::Result g_result;
-static flatmpc::GSolver g_gsolver; // general cost
-static flatmpc::GResult g_gresult;
+static flatmpc::GeneralSolver g_gsolver; // general cost
+static flatmpc::GeneralResult g_gresult;
 static flatmpc::BasisBuilder g_basis;
 static flatmpc::StateSolver g_ssolver;   // tier 2: state box
 static flatmpc::StateResult g_sresult;

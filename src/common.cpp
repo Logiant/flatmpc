@@ -35,7 +35,7 @@ void reset() {
 }  // namespace prof
 #endif
 
-namespace pd {   // polynomial/linear-algebra helpers (internal.hpp)
+namespace detail {   // polynomial/linear-algebra helpers (internal.hpp)
 
 const real GL_X[4] = {-0.86113631159405257522, -0.33998104358485626480,
                         0.33998104358485626480, 0.86113631159405257522};
@@ -92,10 +92,10 @@ template bool lu_solve<double>(double*, int, int, double*, int, int);
 template bool lu_solve<float>(float*, int, int, float*, int, int);   // tier 1's scalar in a float build
 #endif
 
-}  // namespace pd
-using namespace pd;
+}  // namespace detail
+using namespace detail;
 
-namespace pd {
+namespace detail {
 
 // own frame: the factor's scratch lives only during the check
 __attribute__((noinline)) bool psd_ok(const double (*S)[MAXN], int n) {
@@ -159,9 +159,9 @@ const char* check_problem(const Problem& p) {
     }
     return nullptr;
 }
-}  // namespace pd
+}  // namespace detail
 
-namespace pd {
+namespace detail {
 
 real poly_eval(const real* b, int len, real s) {
     real r = 0.0;
@@ -274,6 +274,6 @@ bool valid_set(uint16_t S, int m, const bool* finite) {
     return cnt <= m;
 }
 
-}  // namespace pd
+}  // namespace detail
 
 }  // namespace flatmpc

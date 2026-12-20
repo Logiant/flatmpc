@@ -78,7 +78,7 @@ public:
                          char* buf, int len) const;
 
 private:
-    struct Ev {
+    struct Evaluation {
         int narcs;
         uint16_t S[MAXARC_E];
         double tau[MAXJ_E];
@@ -110,7 +110,7 @@ private:
     double hT_ = 0.0;
     double Hc_[MAXN * MAXN];
     int its_, cap_;                  // Newton iterations of this solve call / its total budget
-    Ev ev_[2];
+    Evaluation ev_[2];
     // Newton matrix (-Hess D) and Z = H^-1 dF/dth (junction Jacobian; in inner: a packed copy of H) live
     // in the tier-1 solve scratch, which is dead once the tier-1 solve is done
     double* const H_ = base_.xs_;
@@ -124,7 +124,7 @@ private:
     void sync_ties(StateArc* a, int n) const;
     bool held_by_box(const double Pv[MAXM][MAXM], int j) const;   // projector row j zero to rounding: the thrust box holds v_j
     // arc a of e holds v_j at a nonzero value at t (held_by_box, |v_j(t)| > tol)
-    bool holds_nonzero(const Ev& e, int a, int j, const double* c, const double* y, double t, double tol) const;   // tied entries onto their exits (a tie whose exit is gone is dropped)
+    bool holds_nonzero(const Evaluation& e, int a, int j, const double* c, const double* y, double t, double tol) const;   // tied entries onto their exits (a tie whose exit is gone is dropped)
     mutable bool jump_ = false;
     mutable double eg0_ = 0.0, eg1_ = 0.0;
     // multipliers_valid: the first free entry whose multiplier passes its entry bound -side Delta (lpq_, -1 none) and where (lpt_)
@@ -149,9 +149,9 @@ private:
                    double* dn) const;   // the jump junction residual (junction_residuals, breakpoint_residuals)
     bool euler_poisson(double* y, int max_its, int* outer);
     bool prescribed_ok(uint16_t S) const;
-    bool classical_structure(const Ev& E, double h0, int* pn, uint16_t* pS, double* ptau, int* pj) const;
+    bool classical_structure(const Evaluation& E, double h0, int* pn, uint16_t* pS, double* ptau, int* pj) const;
 
-    struct Hom;                      // continuation client (continuation() in state.cpp)
+    struct HomotopyClient;                      // continuation client (continuation() in state.cpp)
     bool run_corrector(StateResult& r);
     bool homotopy(StateResult& r);
     bool event_homotopy(StateResult& r, double s0);   // event homotopy (homotopy's fallback) from s0: births located in s, born as touches
@@ -168,13 +168,13 @@ private:
     bool kkt(uint16_t S, const double Wc[MAXM][4], double Pv[MAXM][MAXM], double Vv[MAXM][4],
              double phi[2 * MAXM][4], bool has[2 * MAXM], double sig[MAXM][4]) const;
     bool thrust_set_after(const double Wc[MAXM][4], uint16_t pin, double t, double L, uint16_t ev, uint16_t* out) const;
-    bool walk(const double* c, const double* y, Ev& e) const;
-    bool walk_segment(const double Wc[MAXM][4], uint16_t pin, double ta, double tb, double Ts, Ev& e, int& ns, uint16_t zv0 = 0) const;
+    bool walk(const double* c, const double* y, Evaluation& e) const;
+    bool walk_segment(const double Wc[MAXM][4], uint16_t pin, double ta, double tb, double Ts, Evaluation& e, int& ns, uint16_t zv0 = 0) const;
     bool touch_residual(const double Wm[MAXM][4], const double Wp[MAXM][4], uint16_t pin, double tc, int j, uint16_t zv, double* g,
                   double* pa, double* pb, double* gt) const;   // touch junction: v_j over the atom's segment
     void poly_coeffs(const double* y, double* c) const;
-    bool evaluate(const double* y, Ev& e, bool wantH);
-    bool integrate(const double* c, const double* y, Ev& e, bool wantH);
+    bool evaluate(const double* y, Evaluation& e, bool wantH);
+    bool integrate(const double* c, const double* y, Evaluation& e, bool wantH);
     void finish_hessian();
     bool dual_newton(double* y, int max_its);
     void piecewise_step(const double* y, const double* g, double* J, double* Jr, int nu, const int* ix, int nr, const bool* jfk,
@@ -191,10 +191,10 @@ private:
     double w_scale(const double* c, const double* y, int j) const;
     bool junction_residuals(const double* y, double* g, int* ng, double* vs, double* J = nullptr, const double* zs = nullptr,
               double* dgs = nullptr, bool* jf = nullptr);
-    struct Tch { double g, gt, pa[MAXM], pb[MAXM]; bool ok; };   // a touch junction's residual (touch_residual), for junction_residuals_from
-    void touch_residuals(const double* y, bool wantJ, Tch* tq) const;
+    struct TouchResidual { double g, gt, pa[MAXM], pb[MAXM]; bool ok; };   // a touch junction's residual (touch_residual), for junction_residuals_from
+    void touch_residuals(const double* y, bool wantJ, TouchResidual* tq) const;
     bool junction_residuals_from(const double* y, double* g, int* ng, double* vs, double* J, const double* zs, double* dgs, bool* jf,
-               const Tch* tq);
+               const TouchResidual* tq);
     bool tangent(const double* y, double* dth, double* dy);
     bool terminal_touch(const StateArc& s) const { return s.fix2 && s.t1 >= base_.p_->T; }
     double target_bound(int j, int side) const { const int i = base_.off_[j] + base_.p_->orders[j] - 1; return side > 0 ? xhi_[i] : xlo_[i]; }
@@ -222,7 +222,7 @@ private:
     void v_on_arc(const uint16_t* S, const double* tau, int n, int a, const double* c, const double* y,
                const StateArc* sa, int nsa, double V[MAXM][4]) const;
     // the same on a working plan e (arcs sa_), with every kkt output; t0, t1: the arc's span
-    bool arc_kkt(const Ev& e, int a, const double* c, const double* y, double Wc[MAXM][4], double Pv[MAXM][MAXM], double Vv[MAXM][4],
+    bool arc_kkt(const Evaluation& e, int a, const double* c, const double* y, double Wc[MAXM][4], double Pv[MAXM][MAXM], double Vv[MAXM][4],
               double phi[2 * MAXM][4], bool has[2 * MAXM], double sig[MAXM][4], double* t0, double* t1) const;
 };
 

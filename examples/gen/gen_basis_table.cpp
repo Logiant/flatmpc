@@ -11,7 +11,7 @@
 #include "case_data.h"
 #include "flatmpc/flatmpc.hpp"
 
-static flatmpc::GSolver g_solver;
+static flatmpc::GeneralSolver g_solver;
 static flatmpc::BasisBuilder g_basis;
 
 static void to_problem(const FlatmpcCaseData& cd, flatmpc::Problem& p) {

@@ -7,7 +7,7 @@
 #include <string.h>
 
 namespace flatmpc {
-using namespace pd;
+using namespace detail;
 
 namespace {
 const real TEPS_R = 4 * EPS;   // a time relative to T to rounding in working precision (tiers 2 and 3's TEPS in real)
@@ -15,7 +15,7 @@ const real TEPS_R = 4 * EPS;   // a time relative to T to rounding in working pr
 
 bool Solver::setup(const Problem& p) {
     FLATMPC_PROF_SCOPE(E_SETUP);
-    sfail_ = pd::check_problem(p);
+    sfail_ = detail::check_problem(p);
     return !sfail_ && setup_tables(p);
 }
 
@@ -39,7 +39,7 @@ bool Solver::setup_tables(const Problem& p) {
             for (int j = 0; j < m_; ++j)
                 if (p.R[i][j] != ((i == j) ? 1.0 : 0.0)) rI_ = false;
     }
-    if (general_) return true;                      // general cost: use GSolver
+    if (general_) return true;                      // general cost: use GeneralSolver
     // R = Lc Lc^T: with vt = Lc^T v the cost is |vt|^2 and the rows act on vt (M Lc^-T)
     if (rI_) {                                      // R = I: no factor (vt = v)
         for (int i = 0; i < m_; ++i)
@@ -307,8 +307,8 @@ bool Solver::solve_warm(Result& R, int max_its, double dt) {
 bool Solver::start(Result& R, int warm_its) {
     FLATMPC_PROF_SCOPE(E_SOLVE);
     R.converged = false;
-    R.failure = FLATMPC_STR("general cost: use GSolver");
-    if (general_) return false;                       // general cost: use GSolver
+    R.failure = FLATMPC_STR("general cost: use GeneralSolver");
+    if (general_) return false;                       // general cost: use GeneralSolver
     R.backtracks = 0;
     R.degenerate_events = 0;
     R.box_fast_path = false;
@@ -466,7 +466,7 @@ bool Solver::lex_active_set(const real* c, real t, uint16_t ev, uint16_t guess, 
     return false;
 }
 
-bool Solver::walk(const real* c, Eval& e) {
+bool Solver::walk(const real* c, Evaluation& e) {
     FLATMPC_PROF_SCOPE(E_WALK);
     e.ndeg = 0;
     if (identity_) return walk_box(c, e);
@@ -508,7 +508,7 @@ bool Solver::walk(const real* c, Eval& e) {
     return valid_sequence(e.S, ns);
 }
 
-bool Solver::walk_box(const real* c, Eval& e) {
+bool Solver::walk_box(const real* c, Evaluation& e) {
     FLATMPC_PROF_SCOPE(E_WALKBOX);
     // Umap = identity: v_j = clip(w_j, lo_j, hi_j) per chain, events = roots of w_j - bound.
     const real T = (real)p_->T;
@@ -604,7 +604,7 @@ bool Solver::infeasible(real D, real Dabs, int narcs) const {
     return D - J > (n_ + 4 * narcs * (2 * m_ + 1) + 2) * EPS * (Dabs + J);
 }
 
-bool Solver::evaluate(const real* c, const real* mu, Eval& e) {
+bool Solver::evaluate(const real* c, const real* mu, Evaluation& e) {
     FLATMPC_PROF_SCOPE(E_EVAL);
     if (!walk(c, e)) return false;
     real h[MAXN];
@@ -749,7 +749,7 @@ bool Solver::solve_newton(Result& R, int warm_its) {
     int its = 0;
     real pv = HUGE_VAL, amp = 0.0, Fst = HUGE_VAL;
     while (ok) {
-        Eval& E = ew_.ev[cur];
+        Evaluation& E = ew_.ev[cur];
         real Fn = 0.0, F2 = 0.0;
         for (int i = 0; i < n_; ++i) { Fn = fmax(Fn, fabs(E.F[i])); F2 += E.F[i] * E.F[i]; }
         // dual unbounded (infeasible problem): the iterates c diverge. Tested before the stop: E.scale
@@ -838,7 +838,7 @@ bool Solver::solve_newton(Result& R, int warm_its) {
             for (int i = 0; i < n_ && qf_; ++i) { mun[i] = mu[i] + a * dmu[i]; moved |= mun[i] != mu[i]; }
             if (!moved || !(a > 0)) return -1;
             if (!evaluate(cn, mun, ew_.ev[nxt])) return 0;
-            const Eval& N = ew_.ev[nxt];
+            const Evaluation& N = ew_.ev[nxt];
             real gg = 0.0, gs = 0.0, nF2 = 0.0;
             for (int i = 0; i < n_; ++i) { gg -= N.F[i] * dir[i]; gs += fabs(dir[i]); }
             for (int i = 0; i < n_; ++i) nF2 += N.F[i] * N.F[i];
@@ -855,7 +855,7 @@ bool Solver::solve_newton(Result& R, int warm_its) {
     if (!conv && !qf_ && !capfail_ && ok && infeasible(ew_.ev[cur].D, ew_.ev[cur].Dabs, ew_.ev[cur].narcs))
         why = INFEAS;                                 // walk / line search failed on a diverging dual
     if (!ok) { R.failure = capfail_ ? CAPFAIL : why; return false; }
-    const Eval& E = ew_.ev[cur];
+    const Evaluation& E = ew_.ev[cur];
     R.narcs = E.narcs;
     for (int i = 0; i < E.narcs; ++i) R.S[i] = E.S[i];
     for (int i = 0; i + 1 < E.narcs; ++i) R.tau[i] = E.tau[i];

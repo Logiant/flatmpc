@@ -35,7 +35,7 @@ public:
     // needs a new setup (factors and warm caches are taken from p at setup).
     bool setup(const Problem& p);
     const char* setup_failure() const { return sfail_; }   // why setup returned false
-    // Returns r.converged. A general cost returns false (use GSolver).
+    // Returns r.converged. A general cost returns false (use GeneralSolver).
     bool solve(Result& r);
     // MPC warm start from the previous result r, converged or not, computed dt earlier (the time the
     // horizon has moved; update x0 with set_x0 first). r is first shifted by dt: switch times -dt, ended arcs
@@ -57,7 +57,7 @@ public:
 
 private:
     friend class StateSolver;        // tier 2 (state.hpp) reuses the setup data
-    struct Eval {                    // energy newton: evaluation of one iterate c (its ds(T)/dc is in G_)
+    struct Evaluation {                    // energy newton: evaluation of one iterate c (its ds(T)/dc is in G_)
         int narcs;
         uint16_t S[MAXARC_E];
         real tau[MAXJ_E];
@@ -66,7 +66,7 @@ private:
         int ndeg;
     };
     struct EnergyWork {
-        Eval ev[2];
+        Evaluation ev[2];
     };
     const Problem* p_;
     real x0_[MAXN];
@@ -142,9 +142,9 @@ private:
     bool lex_valid(uint16_t S, const real* c, real t, uint16_t ev, real phi[2 * MAXM][4], bool has[2 * MAXM]) const;
     bool lex_active_set(const real* c, real t, uint16_t ev, uint16_t guess, uint16_t* out, real phi[2 * MAXM][4],
                  bool has[2 * MAXM]) const;
-    bool walk(const real* c, Eval& e);
-    bool walk_box(const real* c, Eval& e);
-    bool evaluate(const real* c, const real* mu, Eval& e);
+    bool walk(const real* c, Evaluation& e);
+    bool walk_box(const real* c, Evaluation& e);
+    bool evaluate(const real* c, const real* mu, Evaluation& e);
     real dual(const uint16_t* S, const real* tau, int n, const real* c, const real* mu, real* dabs = nullptr) const;
     bool infeasible(real D, real Dabs, int narcs) const;
     real verify(const uint16_t* S, const real* tau, int n, const real* c, real* amp = nullptr) const;

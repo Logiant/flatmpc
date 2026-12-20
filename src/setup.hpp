@@ -1,4 +1,4 @@
-// Setup shared by tier 1 (Solver, energy.cpp) and tier 3 (GSolver, general.cpp): templates on the scalar type
+// Setup shared by tier 1 (Solver, energy.cpp) and tier 3 (GeneralSolver, general.cpp): templates on the scalar type
 // (float tier 1 / double tier 3), so each tier instantiates its own. Not part of the API.
 #ifndef FLATMPC_SETUP_HPP
 #define FLATMPC_SETUP_HPP
@@ -8,9 +8,9 @@
 #include <math.h>
 
 namespace flatmpc {
-namespace pd {
+namespace detail {
 
-// TS of the scalar type T (a double GSolver in a float build keeps the double tolerances)
+// TS of the scalar type T (a double GeneralSolver in a float build keeps the double tolerances)
 template <class T> constexpr double ts_of() { return sizeof(T) == sizeof(real) ? (double)TS : 1.0; }
 
 // S = C^T C (C upper triangular, row stride MAXN): semidefinite Cholesky of the unit-diagonal Ss = D S D, D = diag(S)^-1/2
@@ -215,7 +215,7 @@ bool r_factor(const Problem& p, int m, T (*Lc)[MAXM]) {
     return true;
 }
 
-}  // namespace pd
+}  // namespace detail
 }  // namespace flatmpc
 
 #endif
