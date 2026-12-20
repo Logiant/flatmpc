@@ -1765,8 +1765,8 @@ bool StateSolver::junction_newton(double* y, int max_its, int* outer) {
                 if (!a.from_start && !terminal_touch(a)) lim(a.t1, dd[q][0], 0, q, -1);
                 if (!a.to_end) lim(T - a.t2, -dd[q][1], 1, q, -1);
                 if (!terminal_touch(a) && !a.touch_point) lim(a.t2 - a.t1, dd[q][1] - dd[q][0], 2, q, -1);
-                for (int o = 0; o < num_state_arcs_; ++o)
-                    if (o != q && state_arcs_[o].chain == a.chain && state_arcs_[o].t2 <= a.t1) lim(a.t1 - state_arcs_[o].t2, dd[q][0] - dd[o][1], 3, q, o);
+                for (int o = 0; o < num_state_arcs_; ++o)   // a gap closes only on one bound: the state cannot cross its range in no time
+                    if (o != q && state_arcs_[o].chain == a.chain && state_arcs_[o].side == a.side && state_arcs_[o].t2 <= a.t1) lim(a.t1 - state_arcs_[o].t2, dd[q][0] - dd[o][1], 3, q, o);
             }
             if (amax >= 1.0) id[0] = -1;
             // a step that reaches a boundary of the arc order leaves the junction model's domain: the structure question
