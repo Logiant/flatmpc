@@ -42,6 +42,26 @@ constexpr double ROWTOL = 1e-12 * TS;
 // a row (or v) of amplitude amp known to ROWTOL relative to (amp + R): tier 1's vtol, the walks' event rows
 // (the sum in the operands' type, the product in double: a float build rounds as each caller did before)
 template <class T> inline double rowtol(T amp, T R) { return ROWTOL * (amp + R); }
+// Calls f(S) for the candidate active sets of m rows (each inactive, upper or lower; a row's bound active only where finite,
+// finite[2 r]: upper, finite[2 r + 1]: lower), by increasing size, until f returns true (tiers 1 and 3)
+template <class F> bool for_sets(int m, const bool* finite, F f) {
+    int total = 1;
+    for (int r = 0; r < m; ++r) total *= 3;
+    for (int sz = 0; sz <= m; ++sz)
+        for (int code = 0; code < total; ++code) {
+            uint16_t S = 0;
+            int cc = code, cnt = 0;
+            bool ok = true;
+            for (int r = 0; r < m; ++r) {
+                const int d = cc % 3;
+                cc /= 3;
+                if (d == 1) { S |= (uint16_t)(1u << (2 * r)); ++cnt; if (!finite[2 * r]) ok = false; }
+                if (d == 2) { S |= (uint16_t)(1u << (2 * r + 1)); ++cnt; if (!finite[2 * r + 1]) ok = false; }
+            }
+            if (ok && cnt == sz && f(S)) return true;
+        }
+    return false;
+}
 
 // Box acceptance in input units, relative to R (tier 1's verify): the validator's 1e-6 with a decade of margin
 // (float: its rounding). Also the loosest switching-row tolerance tier 3 accepts.
@@ -55,6 +75,7 @@ real ipow(real x, int k);
 // In-place LU solve of A x = b (A n x n, row stride ld); nrhs columns of B (row stride ldb). false if singular.
 template <class T> bool lu_solve(T* A, int n, int ld, T* B, int nrhs, int ldb);
 real pval(const real* b, int len, real s);
+inline double pder(const double* b, double t) { return (3 * b[3] * t + 2 * b[2]) * t + b[1]; }   // d/dt of the cubic b (pval order)
 void shift(const real* a, int len, real t0, real* b);
 real pscale(const real* b, int len, real L);
 int strip(const real* b, int len, real L, real tol, real* red, int* kout);

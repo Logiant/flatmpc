@@ -458,7 +458,7 @@ bool GSolver::setup(const Problem& p, BasisFn fn, void* ctx) {
     }
     mreg_ = mreg_ && mn * mi * m_ * DBL_EPSILON < 1.0;
     nsets_ = 0;
-    for_sets([&](uint16_t) { ++nsets_; return false; });
+    for_sets(m_, finite_, [&](uint16_t) { ++nsets_; return false; });
     uint32_t h = 2166136261u;                          // FNV-1a over the bytes of what H_S depends on
     auto mix = [&h](const void* v, size_t nb) {
         for (size_t i = 0; i < nb; ++i) h = (h ^ static_cast<const unsigned char*>(v)[i]) * 16777619u;
@@ -477,30 +477,10 @@ bool GSolver::set_x0(const double* x0) {
     return x0ok_;
 }
 
-// Calls f(S) for the candidate active sets, by increasing size, until f returns true.
-template <class F>
-bool GSolver::for_sets(F f) const {
-    int total = 1;
-    for (int r = 0; r < m_; ++r) total *= 3;
-    for (int sz = 0; sz <= m_; ++sz)
-        for (int code = 0; code < total; ++code) {
-            uint16_t S = 0;
-            int cc = code, cnt = 0;
-            bool ok = true;
-            for (int r = 0; r < m_; ++r) {
-                const int d = cc % 3;
-                cc /= 3;
-                if (d == 1) { S |= (uint16_t)(1u << (2 * r)); ++cnt; if (!finite_[2 * r]) ok = false; }
-                if (d == 2) { S |= (uint16_t)(1u << (2 * r + 1)); ++cnt; if (!finite_[2 * r + 1]) ok = false; }
-            }
-            if (ok && cnt == sz && f(S)) return true;
-        }
-    return false;
-}
 
 uint16_t GSolver::set(int i) const {
     uint16_t out = 0;
-    for_sets([&](uint16_t S) { if (i-- == 0) { out = S; return true; } return false; });
+    for_sets(m_, finite_, [&](uint16_t S) { if (i-- == 0) { out = S; return true; } return false; });
     return out;
 }
 
@@ -1211,7 +1191,7 @@ bool GSolver::glex_set(const ArcFn& F, double sig, double h, uint16_t guess, uin
                        uint16_t ev) const {
     FLATMPC_PROF_SCOPE(G_GLEX);
     if (guess != 0xFFFFu && valid_set(guess, m_, finite_) && glex_ok(guess, F, sig, h, tol, ev)) { *out = guess; return true; }
-    return for_sets([&](uint16_t S) {
+    return for_sets(m_, finite_, [&](uint16_t S) {
         if (!glex_ok(S, F, sig, h, tol, ev)) return false;
         *out = S;
         return true;

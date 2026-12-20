@@ -74,22 +74,7 @@ bool Solver::setup_(const Problem& p) {
     if (!(R_ > 0.0)) R_ = 1.0;
     // candidate active sets, sorted by size
     nsets_ = 0;
-    int total = 1;
-    for (int r = 0; r < m_; ++r) total *= 3;
-    for (int sz = 0; sz <= m_; ++sz) {
-        for (int code = 0; code < total; ++code) {
-            uint16_t S = 0;
-            int cc = code, cnt = 0;
-            bool ok = true;
-            for (int r = 0; r < m_; ++r) {
-                int d = cc % 3;
-                cc /= 3;
-                if (d == 1) { S |= (uint16_t)(1u << (2 * r)); ++cnt; if (!finite_[2 * r]) ok = false; }
-                if (d == 2) { S |= (uint16_t)(1u << (2 * r + 1)); ++cnt; if (!finite_[2 * r + 1]) ok = false; }
-            }
-            if (ok && cnt == sz) sets_[nsets_++] = S;
-        }
-    }
+    for_sets(m_, finite_, [&](uint16_t S) { sets_[nsets_++] = S; return false; });
     // jmax_: 1/2 v^T R v is convex, so its max over the box {lo <= M v <= hi} is at a vertex v = M^-1 u
     jmax_ = HUGE_VAL;
     for (int i = 0; i < n_; ++i) sig_[i] = fabs((real)p.xf[i]);

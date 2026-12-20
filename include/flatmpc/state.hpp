@@ -104,7 +104,6 @@ private:
     bool fine_ = true;               // the continuation's step cannot be halved (or no continuation): run splits a dip's arc
     int nsa_;                        // working arcs (copied to / from StateResult)
     StateArc sa_[MAXSA];
-    int ny_;
     int hny_ = 0;                    // > 0: H_ (ny = hny_) still needs hfin's Qf congruence
     bool hst_ = false;               // hfin: keep the finished H_ in Hc_ (one arc, no boundary arc), key hSn_
     uint16_t hS_ = 0xFFFFu, hSn_ = 0; // Hc_'s key: the arc's set (0xFFFF: none) and T
@@ -133,8 +132,6 @@ private:
     mutable double lpt_ = 0.0;
     // scan: the violation has a local minimum over the bound (dip_); its start / end is an arc's exit / entry (pina_, pinb_)
     mutable bool dip_ = false, pina_ = false, pinb_ = false;
-    mutable int nneg_ = 0, negq_[4 * MAXARC_E];
-    mutable double neg_[4 * MAXARC_E][2];   // check(): where eta < 0 around the worst point (its piece)
     int evt_[3] = {-1, -1, -1};      // newton(): arc order event (kind, arc, other arc)
     bool cfix_ = false;              // newton0 fixed a junction whose time is a coincident thrust corner's
     bool sat_ = false;               // experiment (env SAT): saturation arcs + square Newton on the junction times only
@@ -224,6 +221,9 @@ private:
     void fill(StateResult& r) const;
     void vpoly(const uint16_t* S, const double* tau, int n, int a, const double* c, const double* y,
                const StateArc* sa, int nsa, double V[MAXM][4]) const;
+    // the same on a working plan e (arcs sa_), with every kkt output; t0, t1: the arc's span
+    bool akkt(const Ev& e, int a, const double* c, const double* y, double Wc[MAXM][4], double Pv[MAXM][MAXM], double Vv[MAXM][4],
+              double phi[2 * MAXM][4], bool has[2 * MAXM], double sig[MAXM][4], double* t0, double* t1) const;
 };
 
 }  // namespace flatmpc

@@ -87,6 +87,9 @@ private:
     real Lc_[MAXM][MAXM], Lci_[MAXM][MAXM];       // R = Lc Lc^T; projection in vt = Lc^T v
     real Lm_[MAXN * MAXN], Linv_[MAXN * MAXN];   // energy: c = Lm nu
     real Cf_[MAXN * MAXN], g_[MAXN];             // Qf = Cf^T Cf; g = Cf (xf - e^{AT} x0)
+    void cfmul(real* v, int st = 1) const {      // v <- Cf v in place, stride st (row i reads rows >= i: ascending)
+        for (int i = 0; i < n_; ++i) { real s = 0.0; for (int j = i; j < n_; ++j) s += Cf_[i * MAXN + j] * v[j * st]; v[i * st] = s; }
+    }
     // scratch sizes in doubles: tier-1 solve; tier 2 (state.hpp: H (NY x NY) and Z (NY x 2 MAXSA))
     static constexpr int XS_T1 = (sizeof(EnergyWork) + 2 * MAXN * MAXN * sizeof(real)) / sizeof(double);
     static constexpr int XS_NY = MAXN + FLATMPC_MAXSA;
