@@ -3453,7 +3453,7 @@ struct StateSolver::HomotopyClient {
 // From the arc-free solution in r.y (iterations_, budget_ set by the caller). On a stall r holds the last accepted
 // point (optimal for the bounds b(s), s < 1), not converged.
 __attribute__((noinline)) bool StateSolver::homotopy(StateResult& r) {
-    HomotopyClient h{*this, r, 0};
+    HomotopyClient h{*this, r, 0, {}, {}};
     for (int i = 0; i < tier1_.n_; ++i) h.accepted_y[i] = r.y[i];
     double y0[MAXN];
     for (int i = 0; i < tier1_.n_; ++i) y0[i] = r.y[i];
@@ -3612,7 +3612,7 @@ double StateSolver::free_peak(const double* y, int j, int side, double near, dou
 // with atom 0 (the impulse: regular in s where a new arc of length 0 is not), which the corrector carries and grow_touch()
 // widens into its arc.
 bool StateSolver::event_homotopy(StateResult& r, double s0) {
-    HomotopyClient h{*this, r, 0};
+    HomotopyClient h{*this, r, 0, {}, {}};
     const int n = tier1_.n_;
     h.accept();                                          // the start point: r (arc-free at s0 = 0)
     if (s0 <= 0.0) { homotopy_s_ = 1.0; start_homotopy(h.accepted_y); }           // s = 0: each bound at the arc-free plan's peak over its target

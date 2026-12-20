@@ -31,6 +31,60 @@ The table has the top-level README's columns and units (kB = 1000 B; RAM static 
 is retried. Regenerate the data headers with `make -C gen teensy_table` (bases and problems for `ours_*`),
 `python3 gen/gen_mpc_data.py` (`mpc_*`).
 
+# Board results (Teensy 4.1, 600 MHz)
+
+RAM and code columns: see the tier 1 notes below. `run_suite.py` prints these tables from the board logs.
+
+### Tier 1 on a Teensy 4.1 (matched problem, 100-step MPC closed loop)
+Both solvers solve the same problem: TinyMPC's hover model with Q = 0, TinyMPC's own terminal weight, |u| ≤ 0.5 and
+no state bounds.
+
+| | Cold solve | Median step | Mean step | RAM static | RAM dynamic | RAM total | Code |
+|---|---|---|---|---|---|---|---|
+| Ours, double | 26.6 ms | 0.2456 ms | 1.10 ms | 9.1 kB | 3.3 kB | 12.4 kB | 25.0 kB |
+| TinyMPC 0.0.8, double (max_iter 1000) | 351 ms | 1.95 ms | 37 ms | 6.8 kB | 50.0 kB | 56.8 kB | 88.6 kB |
+| Ours, float | 15.1 ms | 0.147 ms | 0.65 ms | 4.8 kB | 2.3 kB | 7.1 kB | 25.3 kB |
+| TinyMPC 0.0.8, float | 188 ms | 1.10 ms | 21 ms | 5.8 kB | 28.4 kB | 34.2 kB | 87.8 kB |
+
+RAM, measured on the board (all RAM tables here, kB = 1000 B): static = RAM1 + RAM2 variables minus those of the empty
+bench (env `ours_baseline`); dynamic = painted peak stack of the whole run + solver heap (sbrk high-water; ours
+allocates none, so the bench's 3,968 B printf heap is left out; TinyMPC reaches its full heap in its first setup + solve).
+Code = FLASH code minus that of the empty bench.
+
+Our closed loop converges at all 100 steps. TinyMPC converges at 84 and lets the applied input exceed the box slightly.
+Fairness: with Q = 0, TinyMPC's discrete problem is exactly ours restricted to zero-order-hold inputs, and its cold
+solution matches the exact discrete optimum. Both closed loops use the same exact plant, initial state and cost scoring.
+
+### Tier 2 on a Teensy 4.1
+TINY with Q = 0 plus |x_phys| ≤ 5 (env `ours_tier2`; TinyMPC 0.0.8 env `tinympc_double_q0`, which holds the box at its knots
+only; ours holds it at every instant):
+
+| | Cold solve | Median step | Converged (cap 100) | J_cl | RAM static | RAM dynamic | RAM total |
+|---|---|---|---|---|---|---|---|
+| Ours | 91.2 ms | 0.535 ms | 100/100 | 0.814525 | 29.2 kB | 11.5 kB | 40.8 kB |
+| TinyMPC 0.0.8, double | 189 ms | 2.53 ms | 91/100 | 0.817730 | 6.8 kB | 50.0 kB | 56.8 kB |
+
+Measured at commit 42b664a (method as tier 1). Later commits change the cold-solve path only on problems that need the
+fallback homotopy; this closed loop is identical through b867d7c (host bench). With a warm cap of 5, 73 of 100 steps converge.
+
+### Tier 3 on a Teensy 4.1 (TINY: TinyMPC's hover problem with its Q, 100-step MPC closed loop)
+Ours solves the continuous problem; TinyMPC (env `tinympc_double_nox`) solves its 10-knot discretization of it.
+
+| | Cold solve | Warm median | RAM static | RAM dynamic | RAM total |
+|---|---|---|---|---|---|
+| Ours `tiny_speed` (all relations, one sensitivity sweep, table in RAM) | 1.68 s | 0.35 ms | 209.6 kB | 7.2 kB | 216.8 kB |
+| Ours `tiny_double` (all relations, table in RAM) | 1.91 s | 0.35 ms | 189.2 kB | 7.0 kB | 196.2 kB |
+| Ours `tiny_fast` (4 stored relations, table in flash) | 3.65 s | 0.35 ms | 32.2 kB | 7.0 kB | 39.2 kB |
+| Ours `tiny_lowram` (no stored relation, table in flash) | 8.70 s | 0.35 ms | 23.8 kB | 7.0 kB | 30.8 kB |
+| TinyMPC 0.0.8, double (max_iter 10000 cold, 100 warm) | 0.93 s | 0.42 ms | 8.9 kB | 50.2 kB | 59.1 kB |
+
+RAM: method as tier 1 (static includes each bench's own data: ours the problem, TinyMPC the exact ZOH plant and trace).
+Ours: 96 Newton iterations, J = 122.332754153165 in every env. Our closed loop converges at all 100 steps (85 at a warm cap of 5).
+TinyMPC's own flag says 94/100, but only 12 of its plans are within 1e-6 of its own QP optimum, and on the continuous
+problem its cost error never drops below 2.2e-3 (relative). In host validation with an independent optimality
+certificate, every plan our tier 3 accepted was within 1e-6 (relative) of the optimum: 23 of a 52-case suite, 217 of 720
+random draws and 153 of 640 adversarial draws were accepted; the others were reported as failures.
+
 ## TinyMPC 0.0.8 solve time on the Teensy 4.1 (`tinympc_double`, `tinympc_float`)
 
 Problem: `src/tinympc/quad.h`: quad hover, nx=12, nu=4, N=10, rho=5, |u|<=0.5, |x|<=5,
