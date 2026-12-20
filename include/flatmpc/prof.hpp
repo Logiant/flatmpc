@@ -8,17 +8,23 @@
 #ifdef FLATMPC_PROF
 #include <stdint.h>
 
-#define FLATMPC_PROF_IDS(X)                                                                                              \
-    X(G_SETUP) X(G_COLD) X(G_WARM) X(G_SHIFT) X(G_CORRECT) X(G_NEWTON) X(N_SENSQR) X(N_QR) X(N_CHORD) X(N_SOLVE)        \
-    X(N_COLLAPSE) X(N_LSEARCH) X(G_BVP) X(G_BVP1) X(G_FORWARD) X(G_FSTEP) X(G_VSTEP) X(G_ORTHO) X(G_TERMINAL)          \
-    X(G_LOAD) X(G_RECOVER) X(G_ARC) X(G_CEXP) X(G_ZAT) X(G_SENS) X(G_JUMP) X(G_RESID) X(G_JROWS) X(G_EXPL) X(G_REFINE) \
-    X(G_DIVERGED) X(G_INFEAS) X(G_PROPOSE) X(G_GWALK) X(G_CHAN) X(G_EVENTS) X(G_LEAD) X(G_GLEX) X(G_BB) X(G_PBB)        \
-    X(G_NODE) X(G_FROOT) X(G_FEVAL) X(G_MTAB) X(G_FINISH) X(G_GTERM) X(G_JBOUND) X(G_GVERIFY) X(G_XGAP) X(G_GCOST)     \
-    X(G_GENDS) X(G_GMAXR) X(G_GSCALE) X(G_MEANU) X(G_CLAMPU) X(M_KEEP) X(M_MEANU)                                      \
-    X(E_SETUP) X(E_SOLVE) X(E_WARM) X(E_SHIFT) X(E_REDUCED) X(E_NEWTON) X(E_EVAL) X(E_ASSEMBLE) X(E_SOLVEC) X(E_WALK)  \
-    X(E_WALKBOX) X(E_DUAL) X(E_VERIFY) X(E_COST) X(E_INFEAS) X(E_SWJAC) X(E_GAPK) X(E_MEANU)                          \
-    X(S_SETUP) X(S_SOLVE) X(S_WARM) X(S_RUN) X(S_INNER) X(S_EVAL) X(S_KKT) X(S_WALK) X(S_GRES) X(S_TANGENT)            \
-    X(S_JUNCTIONS) X(S_CHECK) X(S_SCAN) X(S_FILL) X(S_MEANU) X(S_INTEG)
+#define FLATMPC_PROF_IDS(X)                                                                                            \
+    X(G_SETUP) X(G_COLD) X(G_WARM) X(G_SHIFT) X(G_CORRECT) X(G_JUNCTION_NEWTON) X(G_SOLVE_BVP)                         \
+    X(G_SOLVE_BVP_ONE_ARC) X(G_FORWARD) X(G_SWEEP_ARC) X(G_SWEEP_VERTEX_ARC) X(G_REORTHONORMALIZE) X(G_TERMINAL)       \
+    X(G_LOAD_RELATION) X(G_RECOVER) X(G_ARC) X(G_EXP_APPLY) X(G_Z_AT) X(G_SENSITIVITIES) X(G_JUMP)                     \
+    X(G_JUNCTION_RESIDUAL) X(G_JUNCTION_ROWS) X(G_EXPLICIT_TERM) X(G_REFINE) X(G_DIVERGED) X(G_INFEASIBLE)             \
+    X(G_PROPOSE) X(G_EVENT_WALK) X(G_CHANNELS) X(G_EVENTS) X(G_LEAD) X(G_LEX_ACTIVE_SET) X(G_BRANCH_BOUND)             \
+    X(G_POLY_BRANCH_BOUND) X(G_NODE) X(G_ROW_ROOT) X(G_ROW_DERIVS) X(G_MODAL_TABLE) X(G_FINISH) X(G_TERMINAL_DEFECT)   \
+    X(G_JUNCTION_ACCURACY) X(G_VERIFY) X(G_STATE_GAP) X(G_COST) X(G_END_TERMS) X(G_MAX_BOUND_RATIO)                    \
+    X(G_SCALE_BOUNDS) X(G_MEAN_U) X(G_CLAMP_U)                                                                         \
+    X(N_SENS_QR) X(N_QR) X(N_CHORD) X(N_SOLVE) X(N_COLLAPSE) X(N_LINE_SEARCH)                                          \
+    X(M_KEEP) X(M_MEAN_U)                                                                                              \
+    X(E_SETUP) X(E_SOLVE) X(E_WARM) X(E_SHIFT) X(E_REDUCED) X(E_NEWTON) X(E_EVALUATE) X(E_ASSEMBLE)                    \
+    X(E_SOLVE_COEFFS) X(E_WALK) X(E_WALK_BOX) X(E_DUAL) X(E_VERIFY) X(E_COST) X(E_INFEASIBLE) X(E_SWITCH_JACOBIAN)     \
+    X(E_SWITCH_GAP) X(E_MEAN_U)                                                                                        \
+    X(S_SETUP) X(S_SOLVE) X(S_WARM) X(S_RUN_CORRECTOR) X(S_DUAL_NEWTON) X(S_EVALUATE) X(S_KKT) X(S_WALK)               \
+    X(S_JUNCTION_RESIDUALS) X(S_TANGENT) X(S_SOLVE_JUNCTIONS) X(S_CHECK_PLAN) X(S_WORST_VIOLATION) X(S_FILL_RESULT)    \
+    X(S_MEAN_U) X(S_INTEGRATE)
 
 namespace flatmpc {
 namespace prof {
@@ -32,12 +38,12 @@ extern int cur;                                    // innermost open scope (NONE
 extern uint64_t* cur_child;                        // child time of the innermost open scope
 
 #if defined(__arm__)
-extern uint32_t lo_, hi_;
+extern uint32_t cycle_lo, cycle_hi;
 inline uint64_t now() {
     const uint32_t c = *(volatile uint32_t*)0xE0001004;   // ARM_DWT_CYCCNT
-    if (c < lo_) ++hi_;
-    lo_ = c;
-    return ((uint64_t)hi_ << 32) | c;
+    if (c < cycle_lo) ++cycle_hi;
+    cycle_lo = c;
+    return ((uint64_t)cycle_hi << 32) | c;
 }
 #else
 uint64_t now();

@@ -43,7 +43,7 @@ static_assert(NB >= 1 && NCK >= 1, "FLATMPC_NB and FLATMPC_NCK must be >= 1");
 // live in flash.
 // W^-1 is not stored: W^-1 = Om^-1 W^T J with Om = W^T J W (H_S is Hamiltonian, J = [[0, I], [-I, 0]]
 // on z = (s, lambda)). W is built so that Om pairs each column with one partner, Om(x, y) = 1: Om^-1
-// is then a signed partner map, eta_i = pj-sign * (W^T J z)_partner, except on the group (pj[i] = 0:
+// is then a signed partner map, eta_i = partner-sign * (W^T J z)_partner, except on the group (partner[i] = 0:
 // the centre when it holds slow modes, columns whose mirror is a slow mode), where Gi = (Om_gg)^-1.
 // A set whose Om the builder cannot make J-structured to round-off keeps its W with every column in the
 // group (dense fallback: Gi = Om^-1, 2n x 2n).
@@ -51,12 +51,12 @@ inline uint16_t basis_key(uint16_t S) { return (uint16_t)((S | (S >> 1)) & 0x555
 struct SetBasis {
     uint16_t S;                      // basis_key of the sets it serves
     uint8_t ns, nc, nz, ni;          // nu = 2n - ns - nc; nz: size of N; ni: index of N (<= 2 MAXK)
-    uint8_t ref;                     // 1: W^-1 by the Om form is unstable on this basis; take one refinement step
-    double tcn;                      // ||Tc||_inf
-    double cerr;                     // costate rows' error over the horizon relative to their size (builder's check)
+    uint8_t refine_inverse;          // 1: W^-1 by the Om form is unstable on this basis; take one refinement step
+    double tc_norm;                  // ||Tc||_inf
+    double costate_error;            // costate rows' error over the horizon relative to their size (builder's check)
     const double* W;                 // 2n x 2n, row-major
-    const int8_t* pj;                // J-partner of each column: +-(p + 1) (eta_i = +-(W^T J z)_p), 0: group
-    const double* Gi;                // ng x ng (ng: columns with pj = 0, in order): inverse of Om on the group
+    const int8_t* partner;           // J-partner of each column: +-(p + 1) (eta_i = +-(W^T J z)_p), 0: group
+    const double* Gi;                // ng x ng (ng: columns with partner = 0, in order): inverse of Om on the group
     const double* re;                // 2n modal real parts (stable / unstable columns)
     const double* im;                // +b, -b on the two columns of a complex pair, else 0
     const double* Tc;                // nc x nc
@@ -105,15 +105,15 @@ public:
     int switch_times(const GeneralResult& r, double* out, int maxout) const;
     // for basis builders
     int n2() const { return 2 * n_; }
-    int nsets() const { return nsets_; }
+    int nsets() const { return num_sets_; }
     uint16_t set(int i) const;
     bool hmat(uint16_t S, double* H) const;   // homogeneous H_S (2n x 2n, row-major)
-    uint32_t phash() const { return ph_; }    // hash of what H_S depends on (orders, Q, R, M); a basis must carry it
-    double horizon() const { return p_->T; }
+    uint32_t phash() const { return problem_hash_; }    // hash of what H_S depends on (orders, Q, R, M); a basis must carry it
+    double horizon() const { return problem_->T; }
 
 private:
     struct Arc {                     // per-arc data derived on the fly
-        const SetBasis* b;
+        const SetBasis* basis;
         uint16_t S;
         double t0, L;
         double P[MAXM][MAXM], q[MAXM];
@@ -121,95 +121,95 @@ private:
         const double* x;
     };
     struct ArcFunction {                   // wt on one arc as exponential-polynomials
-        const SetBasis* b;
+        const SetBasis* basis;
         double L;
         int m;                       // channels (rows j >= m are not filled)
-        int np;                      // centre polynomial terms
-        int nsb, sk, nz;             // slow blocks, phi terms per block (ni + 2), size of N
-        int sc[NSD];                 // first centre column of each slow block
+        int num_poly;                // centre polynomial terms
+        int num_slow_blocks, slow_terms, nz;   // slow blocks, phi terms per block (ni + 2), size of N
+        int slow_col[NSD];           // first centre column of each slow block
         double amp[MAXM][N2];        // modal amplitudes (a pair: P, Q of A = P - iQ)
         double poly[MAXM][NPOLY];
-        double sl[MAXM][NSD][NPOLY + 1];      // slow block q: sum_k Re[A_k g_k(sig)], A_k = (P, -Q)
-                                              // in the slots of its columns sc[q] - nz (+1: pair)
+        double slow[MAXM][NSD][NPOLY + 1];    // slow block q: sum_k Re[A_k g_k(sig)], A_k = (P, -Q)
+                                              // in the slots of its columns slow_col[q] - nz (+1: pair)
         double c[MAXM];
     };
     struct RowFunction {                   // one switching row g0 + G wt on the arc of F
-        const ArcFunction* F;
+        const ArcFunction* arc;
         double G[MAXM], c0, scale;
-        double u(int i) const { double s = 0.0; for (int j = 0; j < F->m; ++j) s += G[j] * F->amp[j][i]; return s; }
-        double p(int k) const { double s = 0.0; for (int j = 0; j < F->m; ++j) s += G[j] * F->poly[j][k]; return s; }
-        double s(int q, int k, int c) const {
-            if (c && F->b->im[F->b->ns + F->sc[q]] == 0.0) return 0.0;
+        double modal(int i) const { double s = 0.0; for (int j = 0; j < arc->m; ++j) s += G[j] * arc->amp[j][i]; return s; }
+        double poly(int k) const { double s = 0.0; for (int j = 0; j < arc->m; ++j) s += G[j] * arc->poly[j][k]; return s; }
+        double slow(int q, int k, int c) const {
+            if (c && arc->basis->im[arc->basis->ns + arc->slow_col[q]] == 0.0) return 0.0;
             double t = 0.0;
-            for (int j = 0; j < F->m; ++j) t += G[j] * F->sl[j][F->sc[q] - F->nz + c][k];
+            for (int j = 0; j < arc->m; ++j) t += G[j] * arc->slow[j][arc->slow_col[q] - arc->nz + c][k];
             return t;
         }
     };
-    const Problem* p_;
-    BasisLookup bfn_;
-    void* bctx_;
-    int n_, m_, off_[MAXM], end_[MAXM];
+    const Problem* problem_;
+    BasisLookup basis_lookup_;
+    void* basis_context_;
+    int n_, m_, chain_offset_[MAXM], chain_end_[MAXM];
     double x0_[MAXN];
-    bool x0ok_;
-    double rows_[2 * MAXM][MAXM], rhs_[2 * MAXM], rhs0_[2 * MAXM], rownorm2_[2 * MAXM];
-    bool finite_[2 * MAXM];
-    int nsets_;
-    uint32_t ph_;
+    bool x0_ok_;
+    double rows_[2 * MAXM][MAXM], rhs_[2 * MAXM], rhs_given_[2 * MAXM], row_norm2_[2 * MAXM];
+    bool bound_finite_[2 * MAXM];
+    int num_sets_;
+    uint32_t problem_hash_;
     double R_;
-    double sig_[MAXN];               // terminal check scale per state: max(|xf_i|, box reach); |free_i|, |s_i(T)| added there
-    double LiT_[MAXM][MAXM];         // Lc^-T: B~ = B Lc^-T has row end_[j] = LiT_[j]
+    double stop_scale_[MAXN];               // terminal check scale per state: max(|xf_i|, box reach); |free_i|, |s_i(T)| added there
+    double LiT_[MAXM][MAXM];         // Lc^-T: B~ = B Lc^-T has row chain_end_[j] = LiT_[j]
     double Lc_[MAXM][MAXM];
     double Cf_[MAXN * MAXN];         // Qf = Cf^T Cf (psd_factor; terminal_defect)
-    bool capfail_;                   // an arc/row capacity (NA, NR) was exceeded
+    bool capacity_exceeded_;                   // an arc/row capacity (NA, NR) was exceeded
     int budget_;                     // Newton iterations left (iteration cap)
-    bool cert_;                      // the BVP solution in place was certified by the walk
-    bool infeas_;                    // diverged(): the weak-duality certificate proved the endpoint unreachable
-    double jbnd_;                    // diverged(): bound on |lambda(T)|^2 at a PMP point (Qf, 0 in the box), < 0: none, NaN: not computed yet
-    double wthr_;                    // largest switching-row level the walk certified
-    double wrat_;                    // largest ratio of such a level to the row's verification tolerance (no noise)
-    bool mreg_;                      // M regular to rounding (clamp_u inverts it)
-    bool hom_ = false;              // refine()'s sweep: plan defects injected, particular parts off
-    bool hx_ = false;               // solve_bvp_one_arc()'s map columns: x0 = a unit vector, no forcing, xf = 0
-    bool warm_ = false;             // solve_warm's corrector: one-arc BVPs through solve_bvp_one_arc()
-    double bkap_ = 1.0;             // bound scale of rhs_ (scale_bounds)
-    // one-arc BVP map (solve_bvp_one_arc): R_out->x[0] = wc_[0] + wM_[0] x0, zT_ = wc_[1] + wM_[1] x0 for set wS_ at bounds wrhs_
-    bool wok_ = false;
-    uint16_t wS_;
-    double wT_, wrhs_[2 * MAXM], wc_[2][N2], wM_[2][N2][MAXN];
-    mutable uint16_t bkey_;          // basis key whose BasisLookup lookup failed (0xFFFF: none)
-    char why_[40];                   // failure text of basis_failure()
-    GeneralResult* R_out;
+    bool certified_;                      // the BVP solution in place was certified by the walk
+    bool infeasible_;                    // diverged(): the weak-duality certificate proved the endpoint unreachable
+    double costate_bound_;                    // diverged(): bound on |lambda(T)|^2 at a PMP point (Qf, 0 in the box), < 0: none, NaN: not computed yet
+    double walk_max_level_;                    // largest switching-row level the walk certified
+    double walk_max_ratio_;                    // largest ratio of such a level to the row's verification tolerance (no noise)
+    bool m_regular_;                      // M regular to rounding (clamp_u inverts it)
+    bool homogeneous_sweep_ = false;              // refine()'s sweep: plan defects injected, particular parts off
+    bool unit_x0_map_ = false;               // solve_bvp_one_arc()'s map columns: x0 = a unit vector, no forcing, xf = 0
+    bool warm_corrector_ = false;             // solve_warm's corrector: one-arc BVPs through solve_bvp_one_arc()
+    double bound_scale_ = 1.0;             // bound scale of rhs_ (scale_bounds)
+    // one-arc BVP map (solve_bvp_one_arc): result_->x[0] = arc_map_c_[0] + arc_map_M_[0] x0, zT_ = arc_map_c_[1] + arc_map_M_[1] x0 for set arc_map_set_ at bounds arc_map_rhs_
+    bool arc_map_ok_ = false;
+    uint16_t arc_map_set_;
+    double arc_map_T_, arc_map_rhs_[2 * MAXM], arc_map_c_[2][N2], arc_map_M_[2][N2][MAXN];
+    mutable uint16_t missing_basis_key_;          // basis key whose BasisLookup lookup failed (0xFFFF: none)
+    char failure_text_[40];                   // failure text of basis_failure()
+    GeneralResult* result_;
     // homotopy / structure
-    int an_, hn_, wn_;
-    uint16_t aseq_[NA], hseq_[NA], wseq_[NA];
-    double atau_[NJ], htau_[NJ], wtau_[NA];
-    double wdt_[NA];                 // walked junction time's uncertainty (leave_time of its event rows; correct() compares)
-    double rres_;                    // junction_newton's junction residual max at its tau (0 before the first)
-    double hkap_;
+    int num_pred_arcs_, num_hom_arcs_, num_walk_arcs_;
+    uint16_t pred_seq_[NA], hom_seq_[NA], walk_seq_[NA];
+    double pred_tau_[NJ], hom_tau_[NJ], walk_tau_[NA];
+    double walk_tau_error_[NA];                 // walked junction time's uncertainty (leave_time of its event rows; correct() compares)
+    double junction_residual_max_;                    // junction_newton's junction residual max at its tau (0 before the first)
+    double hom_scale_;
     double zT_[N2];
-    int events_;
+    int num_events_;
     // junction residual rows
-    int nr_;
-    int8_t jq_[NR], jk_[NR];
+    int num_rows_;
+    int8_t row_junction_[NR], row_key_[NR];
     // linear algebra work
-    double rel_[MAXN][NCOL];         // carried relation (12 rows)
+    double relation_[MAXN][NCOL];         // carried relation (12 rows)
     // stored relations at checkpoints 1..NCK-1 (checkpoint 0 is the initial relation s = x0)
-    double ck_[NCK > 1 ? NCK - 1 : 1][NCK > 1 ? MAXN : 1][NCK > 1 ? N2 + 1 + NB : 1];
+    double checkpoints_[NCK > 1 ? NCK - 1 : 1][NCK > 1 ? MAXN : 1][NCK > 1 ? N2 + 1 + NB : 1];
     real Z_[N2][NB];                 // backward sensitivities
     double Dj_[NB][MAXM];            // jumps of the sensitivity block (chain-end entries)
-    mutable Arc ac_;                 // scratch arc (sweep step, walk, z_start)
+    mutable Arc scratch_arc_;                 // scratch arc (sweep step, walk, z_start)
     // modal factors at one point of one arc, shared by all switching rows evaluated there (walk):
     // e = e^{Re lam (sig - anc)}, cs = (cos, sin)(Im lam (sig - anc)) of a pair, bnd = the bound
     // factor of lead() (kind 1) or node() (kind 2) at half-width h (and, kind 2: the node [lo, hi]). One slot per kind,
     // kept across solves (a pure function of its key: a warm step's walk of an unchanged arc finds its points there);
-    // mc_ = the slot of the last modal_table() call
-    struct ModalTable { const SetBasis* b; uint16_t S; double L, sig, h, lo, hi; double e[N2], cs[N2], bnd[N2]; };
-    mutable ModalTable mt_[3];
-    mutable const ModalTable* mc_;
-    // state_gap()'s one-arc bound for the set eb_ (key eS_, length eL_): per stored coefficient its factor, and the yp term
-    const SetBasis* eb_ = nullptr;
-    uint16_t eS_;
-    double eL_, kap_[N2], ey_;
+    // modal_current_ = the slot of the last modal_table() call
+    struct ModalTable { const SetBasis* basis; uint16_t S; double L, sig, h, lo, hi; double e[N2], cs[N2], bnd[N2]; };
+    mutable ModalTable modal_tables_[3];
+    mutable const ModalTable* modal_current_;
+    // state_gap()'s one-arc bound for the set gap_basis_ (key gap_set_, length gap_L_): per stored coefficient its factor, and the yp term
+    const SetBasis* gap_basis_ = nullptr;
+    uint16_t gap_set_;
+    double gap_L_, gap_factor_[N2], gap_yp_;
     void modal_table(const ArcFunction& F, double sig, double h, int kind, double lo = 0.0, double hi = 0.0) const;
     real J_[NR][NJ + 1];             // junction Jacobian | residual
 
@@ -301,20 +301,20 @@ private:
 // A key whose build failed is remembered and not rebuilt.
 class BasisBuilder {
 public:
-    void attach(const GeneralSolver* g) { g_ = g; n_ = nbad_ = 0; }
+    void attach(const GeneralSolver* g) { solver_ = g; n_ = num_bad_ = 0; }
     static const SetBasis* fn(void* ctx, uint16_t S) { return static_cast<BasisBuilder*>(ctx)->get(S); }
     const SetBasis* get(uint16_t S);
     int count() const { return n_; }
-    const SetBasis& at(int i) const { return sb_[i]; }
+    const SetBasis& at(int i) const { return bases_[i]; }
 
 private:
-    const GeneralSolver* g_ = nullptr;
-    int n_ = 0, nbad_ = 0;
-    uint16_t bad_[MAXSETS];
-    SetBasis sb_[MAXSETS];
+    const GeneralSolver* solver_ = nullptr;
+    int n_ = 0, num_bad_ = 0;
+    uint16_t bad_keys_[MAXSETS];
+    SetBasis bases_[MAXSETS];
     double W_[MAXSETS][N2 * N2], Gi_[MAXSETS][N2 * N2], re_[MAXSETS][N2], im_[MAXSETS][N2],
         Tc_[MAXSETS][N2 * N2], cs_[MAXSETS][N2];
-    int8_t pj_[MAXSETS][N2];
+    int8_t partner_[MAXSETS][N2];
     bool build(uint16_t S, int slot, bool slow);
 };
 

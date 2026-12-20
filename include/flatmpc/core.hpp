@@ -79,31 +79,31 @@ struct Problem {
     double Qf[MAXN][MAXN];
 };
 
-// MPC step policy for any tier (S = Solver / StateSolver / GeneralSolver, R = its result):
-//   it   : the newest iterate. Each warm step continues from it, shifted by dt, converged or not, so N
+// MPC step policy for any tier (SolverT = Solver / StateSolver / GeneralSolver, ResultT = its result):
+//   iterate : the newest iterate. Each warm step continues from it, shifted by dt, converged or not, so N
 //          iterations per step over M steps act like M x N.
 //   plan : the last verified (converged) solution, and age the time since it was verified. The input applied
 //          is the plan on [age, age + dt] (the verified plan shifted by dt per failed step) until a solve
 //          verifies again.
 // The iterate is applied before the first verified solve and once the plan is used up (age + dt > T, after
 // T/dt failures in a row): nothing verified is left, and the iterate is the only input that still reacts to x0.
-// RAM: one extra R.
-template <class S, class R> struct MpcPlan {
-    R it, plan;
+// RAM: one extra ResultT.
+template <class SolverT, class ResultT> struct MpcPlan {
+    ResultT iterate, plan;
     double age = -1.0;                               // < 0: no verified plan
     bool keep(bool ok, double dt) {
         FLATMPC_PROF_SCOPE(M_KEEP);
-        if (ok) plan = it, age = 0.0;
+        if (ok) plan = iterate, age = 0.0;
         else if (age >= 0.0) age += dt;
         return ok;
     }
-    bool cold(S& s) { age = -1.0; return keep(s.solve(it), 0.0); }   // starts afresh
-    bool warm(S& s, int max_its, double dt) { return keep(s.solve_warm(it, max_its, dt), dt); }
-    bool use_it(const S& s, double dt) const { return age < 0.0 || age + dt > s.horizon() * (1.0 + 1e-12); }   // apply it
+    bool cold(SolverT& s) { age = -1.0; return keep(s.solve(iterate), 0.0); }   // starts afresh
+    bool warm(SolverT& s, int max_its, double dt) { return keep(s.solve_warm(iterate, max_its, dt), dt); }
+    bool use_iterate(const SolverT& s, double dt) const { return age < 0.0 || age + dt > s.horizon() * (1.0 + 1e-12); }   // apply iterate
     // mean input over the next dt (what a zero-order hold applies)
-    bool mean_u(const S& s, double dt, double u[MAXM]) const {
-        FLATMPC_PROF_SCOPE(M_MEANU);
-        return use_it(s, dt) ? s.mean_u(it, 0.0, dt, u) : s.mean_u(plan, age, age + dt, u);
+    bool mean_u(const SolverT& s, double dt, double u[MAXM]) const {
+        FLATMPC_PROF_SCOPE(M_MEAN_U);
+        return use_iterate(s, dt) ? s.mean_u(iterate, 0.0, dt, u) : s.mean_u(plan, age, age + dt, u);
     }
 };
 

@@ -34,7 +34,7 @@ public:
     // p is frozen after setup: only x0 may change between solves (set_x0). Editing p, or attaching other bases,
     // needs a new setup (factors and warm caches are taken from p at setup).
     bool setup(const Problem& p);
-    const char* setup_failure() const { return sfail_; }   // why setup returned false
+    const char* setup_failure() const { return setup_error_; }   // why setup returned false
     // Returns r.converged. A general cost returns false (use GeneralSolver).
     bool solve(Result& r);
     // MPC warm start from the previous result r, converged or not, computed dt earlier (the time the
@@ -52,8 +52,8 @@ public:
     void eval_u(const Result& r, double t, double u[MAXM]) const;
     void eval_x(const Result& r, double t, double x[MAXN]) const;
     int switch_times(const Result& r, double* out, int maxout) const;
-    bool is_general() const { return general_; }
-    double horizon() const { return p_->T; }
+    bool is_general() const { return has_state_cost_; }
+    double horizon() const { return problem_->T; }
 
 private:
     friend class StateSolver;        // tier 2 (state.hpp) reuses the setup data
@@ -68,22 +68,22 @@ private:
     struct EnergyWork {
         Evaluation ev[2];
     };
-    const Problem* p_;
+    const Problem* problem_;
     real x0_[MAXN];
-    const char* sfail_ = nullptr;
+    const char* setup_error_ = nullptr;
     bool setup_tables(const Problem& p);
-    int n_, m_, off_[MAXM];
-    real rows_[2 * MAXM][MAXM], rhs_[2 * MAXM], rownorm2_[2 * MAXM];
-    bool finite_[2 * MAXM];
-    uint16_t sets_[MAXSETS];
-    int nsets_;
-    real free_[MAXN];
+    int n_, m_, chain_offset_[MAXM];
+    real rows_[2 * MAXM][MAXM], rhs_[2 * MAXM], row_norm2_[2 * MAXM];
+    bool bound_finite_[2 * MAXM];
+    uint16_t candidate_sets_[MAXSETS];
+    int num_sets_;
+    real free_response_[MAXN];
     real R_;
-    real jmax_;                      // max of 1/2 v^T R v over the thrust box (HUGE_VAL: unbounded): T jmax_ >= any J
-    real sig_[MAXN];                 // fixed-endpoint stop scale per state: max(|xf_i|, box reach); |free_i| added at the stop
-    bool identity_;
-    bool general_;
-    bool rI_, qf_;                   // R = I; terminal cost (else fixed endpoint)
+    real max_running_cost_;                      // max of 1/2 v^T R v over the thrust box (HUGE_VAL: unbounded): T max_running_cost_ >= any J
+    real stop_scale_[MAXN];                 // fixed-endpoint stop scale per state: max(|xf_i|, box reach); |free_i| added at the stop
+    bool box_is_identity_;
+    bool has_state_cost_;
+    bool r_is_identity_, has_terminal_cost_;                   // R = I; terminal cost (else fixed endpoint)
     real Lc_[MAXM][MAXM], Lci_[MAXM][MAXM];       // R = Lc Lc^T; projection in vt = Lc^T v
     real Lm_[MAXN * MAXN], Linv_[MAXN * MAXN];   // energy: c = Lm nu
     real Cf_[MAXN * MAXN], g_[MAXN];             // Qf = Cf^T Cf; g = Cf (xf - e^{AT} x0)
@@ -98,14 +98,14 @@ private:
 #else
     static constexpr int XS_T2 = XS_NY * XS_NY + (XS_NY * (XS_NY + 1) / 2 > XS_NY * 2 * FLATMPC_MAXSA ? XS_NY * (XS_NY + 1) / 2 : XS_NY * 2 * FLATMPC_MAXSA);
 #endif
-    union {                          // tier-1 solve scratch; StateSolver reuses it as xs_ after the tier-1 solve
+    union {                          // tier-1 solve scratch; StateSolver reuses it as scratch_ after the tier-1 solve
         struct {
-            EnergyWork ew_;
+            EnergyWork energy_work_;
             mutable real G_[MAXN * MAXN], W_[MAXN * MAXN];  // workspace: ds(T)/dc of ev[cur]; Newton matrix
         };
-        double xs_[XS_T1 > XS_T2 ? XS_T1 : XS_T2];
+        double scratch_[XS_T1 > XS_T2 ? XS_T1 : XS_T2];
     };
-    bool capfail_;                   // MAXARC_E was exceeded during this solve
+    bool capacity_exceeded_;                   // MAXARC_E was exceeded during this solve
 
     // shared / energy (an arc sequence is S[0..n-1] with switch times tau[0..n-2])
     void w_at(const real* c, real t, real* w) const;
@@ -115,7 +115,7 @@ private:
     bool projection(uint16_t S, real P[MAXM][MAXM], real q[MAXM]) const;   // v = P w + q on set S
     void arc_span(const real* tau, int n, int a, real* t0, real* t1) const {
         *t0 = a ? tau[a - 1] : 0.0;
-        *t1 = (a + 1 < n) ? tau[a] : (real)p_->T;
+        *t1 = (a + 1 < n) ? tau[a] : (real)problem_->T;
     }
     bool valid_sequence(const uint16_t* S, int n) const;
     void assemble(const uint16_t* S, const real* tau, int n, real* G, real* h) const;
@@ -123,7 +123,7 @@ private:
     real cost(const uint16_t* S, const real* tau, int n, const real* c) const;
     real r_times(int j, const real* v) const {        // (R v)_j
         real s = 0.0;
-        for (int k = 0; k < m_; ++k) s += (real)p_->R[j][k] * v[k];
+        for (int k = 0; k < m_; ++k) s += (real)problem_->R[j][k] * v[k];
         return s;
     }
     void v_at(const real P[MAXM][MAXM], const real* q, const real* c, real t, real* v) const;

@@ -17,7 +17,7 @@ uint32_t calls[NID], pcalls[NID][NID], depth[NID];
 int cur = NONE;
 uint64_t* cur_child = nullptr;
 #if defined(__arm__)
-uint32_t lo_, hi_;
+uint32_t cycle_lo, cycle_hi;
 #else
 }  // namespace prof
 }  // namespace flatmpc

@@ -65,7 +65,7 @@ inline int modal_block_exp(const double* re, const double* im, int i, double L, 
 
 // g[j] = t^j phi_j(lam t), j = 0..K, complex lam = (lr, li): phi_0 = e^z, phi_j(z) = sum_i z^i/(i+j)!,
 // the divided differences of e^{z} at (0, .., 0, z) that couple a slow centre mode to the nilpotent
-// block (g_j' = g_{j-1}, g_0' = lam g_0). |z| <= 4: phi_K by 40 terms of its series, then the stable
+// block (g_j' = solver_{j-1}, g_0' = lam g_0). |z| <= 4: phi_K by 40 terms of its series, then the stable
 // downward recurrence phi_{j-1} = z phi_j + 1/(j-1)!; |z| > 4: upward, phi_j = (phi_{j-1} - 1/(j-1)!)/z
 // from e^z. Relative error <= 1e-13 for K <= 10 (checked against 40-digit values): a fixed
 // evaluation of entire functions, like xexp. (K <= 3 MAXK + 1: w_moments' moments of a slow block)
@@ -212,7 +212,7 @@ void rel_times_winv(double (*rows)[NCOL], int nr, const double* M, int n) {
 #endif
 
 // W^-1 without a stored inverse (SetBasis): W^-1 = Om^-1 W^T J, Om^-1 the signed partner of each paired column
-// (pj) and Gi on the group. w = W^T J z, reading the rows of W in order:
+// (partner) and Gi on the group. w = W^T J z, reading the rows of W in order:
 void wt_j(const double* W, int n, const double* z, double* w) {
     const int h = n / 2;
     for (int c = 0; c < n; ++c) w[c] = 0.0;
@@ -228,7 +228,7 @@ inline __attribute__((always_inline)) void ominv(const SetBasis& sb, int n, cons
     double wg[N2];
     int gi[N2], ng = 0;
     for (int i = 0; i < n; ++i) {
-        const int p = sb.pj[i];
+        const int p = sb.partner[i];
         if (p > 0) eta[i] = w[p - 1];
         else if (p < 0) eta[i] = -w[-p - 1];
         else { gi[ng] = i; wg[ng++] = w[i]; }
@@ -246,14 +246,14 @@ static void rel_times_winv_om(double (*rows)[NCOL], int nr, const SetBasis& sb, 
     const int h = n / 2;
     int gi[N2], ng = 0;
     for (int i = 0; i < n; ++i)
-        if (!sb.pj[i]) gi[ng++] = i;
+        if (!sb.partner[i]) gi[ng++] = i;
     for (int r0 = 0; r0 < nr; r0 += 4) {
         const int k = (nr - r0 < 4) ? nr - r0 : 4;
         double t[4][N2];
         for (int q = 0; q < 4; ++q) {
             const double* r = rows[r0 + ((q < k) ? q : 0)];
             for (int i = 0; i < n; ++i) {
-                const int p = sb.pj[i];
+                const int p = sb.partner[i];
                 if (p > 0) t[q][p - 1] = r[i];
                 else if (p < 0) t[q][-p - 1] = -r[i];
             }
@@ -276,10 +276,10 @@ static void rel_times_winv_om(double (*rows)[NCOL], int nr, const SetBasis& sb, 
     }
 }
 
-// rows[0..nr) <- rows W^-1. Om = W^T J W squares cond W: on a basis where that is unstable (sb.ref) one refinement
+// rows[0..nr) <- rows W^-1. Om = W^T J W squares cond W: on a basis where that is unstable (sb.refine_inverse) one refinement
 // step, x += (y - x W) W^-1, row by row (small stack), brings the rows to the accuracy W itself allows
 void rel_times_winv_refined(double (*rows)[NCOL], int nr, const SetBasis& sb, int n) {
-    if (!sb.ref) { rel_times_winv_om(rows, nr, sb, n); return; }
+    if (!sb.refine_inverse) { rel_times_winv_om(rows, nr, sb, n); return; }
     for (int q = 0; q < nr; ++q) {
         double y[N2], r[1][NCOL];
         for (int j = 0; j < n; ++j) y[j] = rows[q][j];
@@ -294,12 +294,12 @@ void rel_times_winv_refined(double (*rows)[NCOL], int nr, const SetBasis& sb, in
     }
 }
 
-// eta = W^-1 z (Om form), plus the refinement step on a basis with sb.ref
+// eta = W^-1 z (Om form), plus the refinement step on a basis with sb.refine_inverse
 void w_solve(const SetBasis& sb, int n, const double* z, double* eta) {
     double t[N2];
     wt_j(sb.W, n, z, t);
     ominv(sb, n, t, eta);
-    if (!sb.ref) return;
+    if (!sb.refine_inverse) return;
     double r[N2] = {}, d[N2];
     for (int i = 0; i < n; ++i) {
         double s = z[i];
@@ -335,7 +335,7 @@ void matvec(const double* M, int n, int ld, const double* v, double* t) {
 
 }  // namespace
 
-// sb.ref for the builder: on unit vectors z = e_c a refinement step is a repair (the second correction is below half
+// sb.refine_inverse for the builder: on unit vectors z = e_c a refinement step is a repair (the second correction is below half
 // the first) and the first exceeds the rounding of an n-term sum, gamma_n |eta| (else it is the conditioning floor)
 bool needs_refinement(const SetBasis& sb, int n) {
     // floor: the forward error any backward-stable inverse has on this basis, u ||W||_inf ||W^-1||_inf
@@ -393,20 +393,20 @@ bool needs_refinement(const SetBasis& sb, int n) {
 
 bool GeneralSolver::setup(const Problem& p, BasisLookup fn, void* ctx) {
     FLATMPC_PROF_SCOPE(G_SETUP);
-    for (ModalTable& t : mt_) t.b = nullptr;
-    eb_ = nullptr;
-    wok_ = warm_ = false;
+    for (ModalTable& t : modal_tables_) t.basis = nullptr;
+    gap_basis_ = nullptr;
+    arc_map_ok_ = warm_corrector_ = false;
     setup_failure = fn ? check_problem(p) : FLATMPC_STR("no BasisLookup");
     if (setup_failure) return false;
-    p_ = &p;
-    bfn_ = fn;
-    bctx_ = ctx;
+    problem_ = &p;
+    basis_lookup_ = fn;
+    basis_context_ = ctx;
     m_ = p.m;
     n_ = 0;
     for (int j = 0; j < m_; ++j) {
-        off_[j] = n_;
+        chain_offset_[j] = n_;
         n_ += p.orders[j];
-        end_[j] = n_ - 1;
+        chain_end_[j] = n_ - 1;
     }
     setup_failure = FLATMPC_STR("non-finite problem data");        // (check_problem skips R, Q, Qf with has_cost = 0, M without bounds)
     bool fin = true;
@@ -438,11 +438,11 @@ bool GeneralSolver::setup(const Problem& p, BasisLookup fn, void* ctx) {
         for (int j = 0; j < m_; ++j) sa += fabs(p.M[r][j] * LiT_[j][k]);
         return sa;
     };
-    if ((setup_failure = build_rows(p, Mrow, ma, rows_, rhs_, finite_, rownorm2_, &R_))) return false;
-    for (int k = 0; k < 2 * m_; ++k) rhs0_[k] = rhs_[k];
-    for (int i = 0; i < n_; ++i) sig_[i] = fabs(p.xf[i]);
+    if ((setup_failure = build_rows(p, Mrow, ma, rows_, rhs_, bound_finite_, row_norm2_, &R_))) return false;
+    for (int k = 0; k < 2 * m_; ++k) rhs_given_[k] = rhs_[k];
+    for (int i = 0; i < n_; ++i) stop_scale_[i] = fabs(p.xf[i]);
     double V[MAXM * ((1 << MAXM) + MAXM)];
-    if (box_vertices(p, rhs_, finite_, V)) box_reach(p, V, sig_);
+    if (box_vertices(p, rhs_, bound_finite_, V)) box_reach(p, V, stop_scale_);
     // clamp_u inverts M only when it is regular to rounding: kappa_inf(M) m EPS < 1 (box_vertices' rule)
     double A[MAXM * MAXM], Mi[MAXM * MAXM], mn = 0.0, mi = 0.0;
     for (int r = 0; r < m_; ++r) {
@@ -450,15 +450,15 @@ bool GeneralSolver::setup(const Problem& p, BasisLookup fn, void* ctx) {
         for (int j = 0; j < m_; ++j) { A[r * MAXM + j] = p.M[r][j]; Mi[r * MAXM + j] = r == j; s += fabs(p.M[r][j]); }
         mn = fmax(mn, s);
     }
-    mreg_ = p.has_bounds && lu_solve(A, m_, MAXM, Mi, m_, MAXM);
-    for (int r = 0; mreg_ && r < m_; ++r) {
+    m_regular_ = p.has_bounds && lu_solve(A, m_, MAXM, Mi, m_, MAXM);
+    for (int r = 0; m_regular_ && r < m_; ++r) {
         double s = 0.0;
         for (int j = 0; j < m_; ++j) s += fabs(Mi[r * MAXM + j]);
         mi = fmax(mi, s);
     }
-    mreg_ = mreg_ && mn * mi * m_ * DBL_EPSILON < 1.0;
-    nsets_ = 0;
-    for_sets(m_, finite_, [&](uint16_t) { ++nsets_; return false; });
+    m_regular_ = m_regular_ && mn * mi * m_ * DBL_EPSILON < 1.0;
+    num_sets_ = 0;
+    for_sets(m_, bound_finite_, [&](uint16_t) { ++num_sets_; return false; });
     uint32_t h = 2166136261u;                          // FNV-1a over the bytes of what H_S depends on
     auto mix = [&h](const void* v, size_t nb) {
         for (size_t i = 0; i < nb; ++i) h = (h ^ static_cast<const unsigned char*>(v)[i]) * 16777619u;
@@ -467,20 +467,20 @@ bool GeneralSolver::setup(const Problem& p, BasisLookup fn, void* ctx) {
     mix(p.orders, m_ * sizeof p.orders[0]);
     for (int i = 0; i < n_; ++i) mix(p.Q[i], n_ * sizeof p.Q[i][0]);
     for (int r = 0; r < m_; ++r) { mix(p.R[r], m_ * sizeof p.R[r][0]); mix(p.M[r], m_ * sizeof p.M[r][0]); }
-    ph_ = h;
+    problem_hash_ = h;
     return true;
 }
 
 bool GeneralSolver::set_x0(const double* x0) {
-    x0ok_ = true;
-    for (int i = 0; i < n_; ++i) { x0_[i] = x0[i]; x0ok_ = x0ok_ && isfinite(x0[i]); }
-    return x0ok_;
+    x0_ok_ = true;
+    for (int i = 0; i < n_; ++i) { x0_[i] = x0[i]; x0_ok_ = x0_ok_ && isfinite(x0[i]); }
+    return x0_ok_;
 }
 
 
 uint16_t GeneralSolver::set(int i) const {
     uint16_t out = 0;
-    for_sets(m_, finite_, [&](uint16_t S) { if (i-- == 0) { out = S; return true; } return false; });
+    for_sets(m_, bound_finite_, [&](uint16_t S) { if (i-- == 0) { out = S; return true; } return false; });
     return out;
 }
 
@@ -494,7 +494,7 @@ bool GeneralSolver::affine(uint16_t S, double P[MAXM][MAXM], double q[MAXM]) con
 void GeneralSolver::wt_at(const double* lam, double* wt) const {
     for (int k = 0; k < m_; ++k) {
         double s = 0.0;
-        for (int j = 0; j < m_; ++j) s -= LiT_[j][k] * lam[end_[j]];
+        for (int j = 0; j < m_; ++j) s -= LiT_[j][k] * lam[chain_end_[j]];
         wt[k] = s;
     }
 }
@@ -514,17 +514,17 @@ void GeneralSolver::h_times(const double P[MAXM][MAXM], const double* q, const d
     for (int i = 0; i < n; ++i) {
         out[i] = 0.0;
         double b = 0.0;
-        for (int j = 0; j < n; ++j) b -= 0.5 * (p_->Q[i][j] + p_->Q[j][i]) * s[j];
+        for (int j = 0; j < n; ++j) b -= 0.5 * (problem_->Q[i][j] + problem_->Q[j][i]) * s[j];
         out[n + i] = b;
     }
     for (int j = 0; j < m_; ++j) {
         double a = 0.0;
         for (int k = 0; k < m_; ++k) a += LiT_[j][k] * vt[k];
-        out[end_[j]] = a;
+        out[chain_end_[j]] = a;
     }
     for (int j = 0; j < m_; ++j)
-        for (int r = 0; r + 1 < p_->orders[j]; ++r) {
-            const int i = off_[j] + r;
+        for (int r = 0; r + 1 < problem_->orders[j]; ++r) {
+            const int i = chain_offset_[j] + r;
             out[i] += s[i + 1];
             out[n + i + 1] -= lam[i];
         }
@@ -548,29 +548,29 @@ bool GeneralSolver::hmat(uint16_t S, double* H) const {
 bool GeneralSolver::arc(int k, const uint16_t* seq, int N, const double* tau, Arc& a) const {
     FLATMPC_PROF_SCOPE(G_ARC);
     a.t0 = (k == 0) ? 0.0 : tau[k - 1];
-    a.L = ((k == N - 1) ? p_->T : tau[k]) - a.t0;
+    a.L = ((k == N - 1) ? problem_->T : tau[k]) - a.t0;
     a.S = seq[k];
-    a.b = bfn_(bctx_, basis_key(seq[k]));
+    a.basis = basis_lookup_(basis_context_, basis_key(seq[k]));
     a.x = nullptr;
-    if (!a.b || a.b->nc - a.b->nz > NSD) { bkey_ = basis_key(seq[k]); return false; }   // (NSD: a table
+    if (!a.basis || a.basis->nc - a.basis->nz > NSD) { missing_basis_key_ = basis_key(seq[k]); return false; }   // (NSD: a table
                                                                                         // built larger)
-    if (a.b->hash != ph_) { bkey_ = 0x8000u; return false; }   // a table of another problem (keys < 0x8000)
+    if (a.basis->hash != problem_hash_) { missing_basis_key_ = 0x8000u; return false; }   // a table of another problem (keys < 0x8000)
     if (!affine(seq[k], a.P, a.q)) return false;
-    const SetBasis& b = *a.b;
+    const SetBasis& b = *a.basis;
     const int n2 = 2 * n_, s1 = b.ns + b.nc;
     double f[MAXM];
     for (int j = 0; j < m_; ++j) {
         double s = 0.0;
         for (int k2 = 0; k2 < m_; ++k2) s += LiT_[j][k2] * a.q[k2];
-        f[j] = s;                                      // (Bt q) at row end_[j]
+        f[j] = s;                                      // (Bt q) at row chain_end_[j]
     }
-    double w[N2] = {}, phi[N2];                        // phi = W^-1 z, z = f at the rows end_: w = W^T J z
-    if (b.ref) {
-        for (int j = 0; j < m_; ++j) w[end_[j]] = f[j];   // here w is z itself
+    double w[N2] = {}, phi[N2];                        // phi = W^-1 z, z = f at the rows chain_end_: w = W^T J z
+    if (b.refine_inverse) {
+        for (int j = 0; j < m_; ++j) w[chain_end_[j]] = f[j];   // here w is z itself
         w_solve(b, n2, w, phi);
     } else {
         for (int j = 0; j < m_; ++j) {
-            const double* r = b.W + (end_[j] + n_) * n2;
+            const double* r = b.W + (chain_end_[j] + n_) * n2;
             for (int c = 0; c < n2; ++c) w[c] -= r[c] * f[j];
         }
         ominv(b, n2, w, phi);
@@ -593,8 +593,8 @@ bool GeneralSolver::arc(int k, const uint16_t* seq, int N, const double* tau, Ar
 // with the slow blocks' G(j) = L^j phi_j(Ls L) (phi_funcs), the sum by Horner in N; the row form is its
 // transpose. No truncation, no substeps.
 void GeneralSolver::exp_apply(const Arc& a, double L, double* y, bool row, bool aff) const {
-    FLATMPC_PROF_SCOPE(G_CEXP);
-    const SetBasis& b = *a.b;
+    FLATMPC_PROF_SCOPE(G_EXP_APPLY);
+    const SetBasis& b = *a.basis;
     const int nc = b.nc, nz = b.nz, ni = b.ni;
     if (nc == 0 || L == 0.0) return;
     const double* T = b.Tc;                            // row stride nc
@@ -685,8 +685,8 @@ void GeneralSolver::exp_apply(const Arc& a, double L, double* y, bool row, bool 
 // z (augmented, z[2n] = 1) at t0 + sig on arc a
 // za (optional): za_i = sum_j |W_ij y_j|, the terms of z_i (its scale and rounding)
 void GeneralSolver::z_at(const Arc& a, double sig, double* z, double* za) const {
-    FLATMPC_PROF_SCOPE(G_ZAT);
-    const SetBasis& b = *a.b;
+    FLATMPC_PROF_SCOPE(G_Z_AT);
+    const SetBasis& b = *a.basis;
     const int n2 = 2 * n_, ns = b.ns, nc = b.nc, s1 = ns + nc;
     const double* x = a.x;
     const double* cs = b.cs;
@@ -726,9 +726,9 @@ void GeneralSolver::z_at(const Arc& a, double sig, double* z, double* za) const 
 }
 
 void GeneralSolver::z_start(const uint16_t* seq, int N, const double* tau, int k, double* z) const {
-    if (!arc(k, seq, N, tau, ac_)) { for (int i = 0; i <= 2 * n_; ++i) z[i] = 0.0; return; }
-    ac_.x = R_out->x[k];
-    z_at(ac_, 0.0, z);
+    if (!arc(k, seq, N, tau, scratch_arc_)) { for (int i = 0; i <= 2 * n_; ++i) z[i] = 0.0; return; }
+    scratch_arc_.x = result_->x[k];
+    z_at(scratch_arc_, 0.0, z);
 }
 
 // Switching rows of set S (one solve for the projection and the multipliers): inactive rows ->
@@ -740,7 +740,7 @@ int GeneralSolver::switching_rows(uint16_t S, int keys[2 * MAXM], double G[2 * M
     if (!project(rows_, rhs_, m_, S, true, P, q, X, idx, &na)) return -1;
     int nk = 0;
     for (int key = 0; key < 2 * m_; ++key) {
-        if (!finite_[key] || (S & (1u << key))) continue;
+        if (!bound_finite_[key] || (S & (1u << key))) continue;
         keys[nk] = key;
         double c0 = -rhs_[key];
         for (int j = 0; j < m_; ++j) {
@@ -753,8 +753,8 @@ int GeneralSolver::switching_rows(uint16_t S, int keys[2 * MAXM], double G[2 * M
     }
     for (int a = 0; a < na; ++a) {
         keys[nk] = idx[a];
-        for (int j = 0; j < m_; ++j) G[nk][j] = -X[a * ldx + j] * rownorm2_[idx[a]];
-        g0[nk++] = X[a * ldx + m_] * rownorm2_[idx[a]];
+        for (int j = 0; j < m_; ++j) G[nk][j] = -X[a * ldx + j] * row_norm2_[idx[a]];
+        g0[nk++] = X[a * ldx + m_] * row_norm2_[idx[a]];
     }
     return nk;
 }
@@ -765,8 +765,8 @@ int GeneralSolver::switching_rows(uint16_t S, int keys[2 * MAXM], double G[2 * M
 // A = P - iQ in its two slots) and the centre part e^{M sig} [c; 1], M = [[Tc, yp_c], [0, 0]],
 // a polynomial of ni + 1 terms (M^(ni+1) = 0).
 bool GeneralSolver::channels(const Arc& a, ArcFunction& F, const double (*Bx)[N2], int mx) const {
-    FLATMPC_PROF_SCOPE(G_CHAN);
-    const SetBasis& b = *a.b;
+    FLATMPC_PROF_SCOPE(G_CHANNELS);
+    const SetBasis& b = *a.basis;
     const int n = n_, n2 = 2 * n, ns = b.ns, nc = b.nc, s1 = ns + nc;
     double (*Bw)[N2] = F.amp;                          // wt = Bw y (y: modal coordinates); the
     const int mm = Bx ? mx : m_;                       // (Bx: the rows Bx z instead of wt)
@@ -774,15 +774,15 @@ bool GeneralSolver::channels(const Arc& a, ArcFunction& F, const double (*Bx)[N2
         for (int i = 0; i < n2; ++i) Bw[j][i] = Bx ? Bx[j][i] : 0.0;   // amplitudes in place
         for (int l = 0; !Bx && l < m_; ++l) {
             const double f = -LiT_[l][j];
-            const double* Wr = b.W + (n + end_[l]) * n2;
+            const double* Wr = b.W + (n + chain_end_[l]) * n2;
             for (int i = 0; i < n2; ++i) Bw[j][i] += f * Wr[i];
         }
         F.c[j] = 0.0;
     }
-    F.b = a.b;
+    F.basis = a.basis;
     F.L = a.L;
     F.m = mm;
-    F.np = F.nsb = 0;
+    F.num_poly = F.num_slow_blocks = 0;
     for (int i = 0; i < n2;) {
         if (i == ns && nc) { i = s1; continue; }
         const double x0 = a.x[i] / b.cs[i];
@@ -807,7 +807,7 @@ bool GeneralSolver::channels(const Arc& a, ArcFunction& F, const double (*Bx)[N2
     for (int i = 0; i < nc; ++i) y0[i] = v[i] = a.x[ns + i] / b.cs[ns + i];
     v[nz] = 1.0;
     if (ni >= NPOLY) return false;
-    F.np = ni + 1;
+    F.num_poly = ni + 1;
     for (int k = 0; k <= ni; ++k) {                    // N part: v = M^k [c_N; 1] / k!, M = [[N, g_N], [0, 0]]
         for (int j = 0; j < mm; ++j) {
             double s = 0.0;
@@ -821,14 +821,14 @@ bool GeneralSolver::channels(const Arc& a, ArcFunction& F, const double (*Bx)[N2
     // slow blocks: sum_k Re[A_k g_k(sig)] with A_0 = <Bw_s, y_s>, A_1 = <Bw_s, g_s> + <Bw_N X, y_s>,
     // A_(k+1) += <Bw_N N^k X, y_s>, A_(k+2) += <Bw_N N^k X, g_s>; <c, v> of a pair = P - iQ,
     // P = c0 v0 + c1 v1, Q = c0 v1 - c1 v0 (Re[(P - iQ) g] = c G v)
-    F.sk = ni + 2;
+    F.slow_terms = ni + 2;
     F.nz = nz;
-    for (int c = nz; c < nc; c += (b.im[ns + c] != 0.0) ? 2 : 1) F.sc[F.nsb++] = c;
-    if (!F.nsb) return true;
+    for (int c = nz; c < nc; c += (b.im[ns + c] != 0.0) ? 2 : 1) F.slow_col[F.num_slow_blocks++] = c;
+    if (!F.num_slow_blocks) return true;
     for (int j = 0; j < mm; ++j) {
         double r[N2], rn[N2], cx[N2];
         for (int q = 0; q < nc - nz; ++q)
-            for (int k = 0; k < F.sk; ++k) F.sl[j][q][k] = 0.0;
+            for (int k = 0; k < F.slow_terms; ++k) F.slow[j][q][k] = 0.0;
         for (int i = 0; i < nz; ++i) r[i] = Bw[j][ns + i];
         for (int k = 0; k < ni; ++k) {
             for (int l = nz; l < nc; ++l) {
@@ -836,10 +836,10 @@ bool GeneralSolver::channels(const Arc& a, ArcFunction& F, const double (*Bx)[N2
                 for (int i = 0; i < nz; ++i) s += r[i] * b.Tc[i * nc + l];
                 cx[l] = s;
             }
-            for (int q = 0; q < F.nsb; ++q) {
-                const int c = F.sc[q], w = ((q + 1 < F.nsb) ? F.sc[q + 1] : nc) - c;
-                double* s0 = F.sl[j][c - nz];
-                double* s1 = F.sl[j][c - nz + w - 1];  // (= s0 for a real block, unused)
+            for (int q = 0; q < F.num_slow_blocks; ++q) {
+                const int c = F.slow_col[q], w = ((q + 1 < F.num_slow_blocks) ? F.slow_col[q + 1] : nc) - c;
+                double* s0 = F.slow[j][c - nz];
+                double* s1 = F.slow[j][c - nz + w - 1];  // (= s0 for a real block, unused)
                 if (k == 0) {
                     dot(Bw[j] + ns + c, y0 + c, w, s0, s1);
                     dot(Bw[j] + ns + c, g + c, w, s0 + 1, s1 + 1);
@@ -860,31 +860,31 @@ bool GeneralSolver::channels(const Arc& a, ArcFunction& F, const double (*Bx)[N2
 
 // row function g0 + G wt on the arc of F
 void GeneralSolver::row_fn(const ArcFunction& F, const double* G, double g0, RowFunction& f) const {
-    const SetBasis& b = *F.b;
+    const SetBasis& b = *F.basis;
     const int n2 = 2 * n_, ns = b.ns, s1 = ns + b.nc;
-    f.F = &F;
+    f.arc = &F;
     for (int j = 0; j < MAXM; ++j) f.G[j] = (j < m_) ? G[j] : 0.0;
     double c0 = g0, sc = 0.0, Lk = 1.0;
     for (int j = 0; j < m_; ++j) c0 += G[j] * F.c[j];
     for (int i = 0; i < n2; ++i)
-        if (i < ns || i >= s1) sc += fabs(f.u(i));
-    for (int k = 0; k < F.np; ++k) { sc += fabs(f.p(k)) * Lk; Lk *= F.L; }
+        if (i < ns || i >= s1) sc += fabs(f.modal(i));
+    for (int k = 0; k < F.num_poly; ++k) { sc += fabs(f.poly(k)) * Lk; Lk *= F.L; }
     f.c0 = c0;
-    f.scale = sc + fabs(c0) + (F.nsb ? slow_bound(f, 0, F.L, false) : 0.0);
+    f.scale = sc + fabs(c0) + (F.num_slow_blocks ? slow_bound(f, 0, F.L, false) : 0.0);
 }
 
-// Slow blocks of the row f (F.sl): coefficients A (complex, F.sk terms) of block q, differentiated
+// Slow blocks of the row f (F.slow): coefficients A (complex, F.slow_terms terms) of block q, differentiated
 // nder times (d/dsig sum A_k g_k = sum A'_k g_k with A'_0 = lam A_0 + A_1, A'_k = A_(k+1))
 void GeneralSolver::slow_coeffs(const RowFunction& f, int q, int nder, double (*A)[2]) const {
-    const ArcFunction& F = *f.F;
-    const double lr = F.b->re[F.b->ns + F.sc[q]], li = F.b->im[F.b->ns + F.sc[q]];
-    for (int k = 0; k < F.sk; ++k) { A[k][0] = f.s(q, k, 0); A[k][1] = f.s(q, k, 1); }
+    const ArcFunction& F = *f.arc;
+    const double lr = F.basis->re[F.basis->ns + F.slow_col[q]], li = F.basis->im[F.basis->ns + F.slow_col[q]];
+    for (int k = 0; k < F.slow_terms; ++k) { A[k][0] = f.slow(q, k, 0); A[k][1] = f.slow(q, k, 1); }
     for (int d = 0; d < nder; ++d) {
         const double r0 = lr * A[0][0] - li * A[0][1] + A[1][0], i0 = lr * A[0][1] + li * A[0][0] + A[1][1];
         A[0][0] = r0; A[0][1] = i0;
-        for (int k = 1; k < F.sk; ++k) {
-            A[k][0] = (k + 1 < F.sk) ? A[k + 1][0] : 0.0;
-            A[k][1] = (k + 1 < F.sk) ? A[k + 1][1] : 0.0;
+        for (int k = 1; k < F.slow_terms; ++k) {
+            A[k][0] = (k + 1 < F.slow_terms) ? A[k + 1][0] : 0.0;
+            A[k][1] = (k + 1 < F.slow_terms) ? A[k + 1][1] : 0.0;
         }
     }
 }
@@ -892,29 +892,29 @@ void GeneralSolver::slow_coeffs(const RowFunction& f, int q, int nder, double (*
 // bound of |slow part^(nder)| on [0, t] (t >= 0; |g_k(t)| <= t^k/k! e^{max(0, Re lam t)}), or with
 // full = true the Taylor majorant at radius t (e^{|lam| t})
 double GeneralSolver::slow_bound(const RowFunction& f, int nder, double t, bool full) const {
-    const ArcFunction& F = *f.F;
+    const ArcFunction& F = *f.arc;
     double B = 0.0, A[NPOLY + 1][2];
-    for (int q = 0; q < F.nsb; ++q) {
-        const double lr = F.b->re[F.b->ns + F.sc[q]], li = F.b->im[F.b->ns + F.sc[q]];
+    for (int q = 0; q < F.num_slow_blocks; ++q) {
+        const double lr = F.basis->re[F.basis->ns + F.slow_col[q]], li = F.basis->im[F.basis->ns + F.slow_col[q]];
         slow_coeffs(f, q, nder, A);
         double s = 0.0, tk = 1.0;
-        for (int k = 0; k < F.sk; ++k) { s += sqrt(A[k][0] * A[k][0] + A[k][1] * A[k][1]) * tk; tk *= t / (k + 1); }
+        for (int k = 0; k < F.slow_terms; ++k) { s += sqrt(A[k][0] * A[k][0] + A[k][1] * A[k][1]) * tk; tk *= t / (k + 1); }
         B += s * xexp(full ? sqrt(lr * lr + li * li) * t : fmax(0.0, lr * t));
     }
     return B;
 }
 
-// fills a slot of mt_ (-> mc_) for the arc of F at sig (and its bound factors of kind 1 or 2 at half-width h; kind 2:
+// fills a slot of modal_tables_ (-> modal_current_) for the arc of F at sig (and its bound factors of kind 1 or 2 at half-width h; kind 2:
 // node [lo, hi] with midpoint sig)
 void GeneralSolver::modal_table(const ArcFunction& F, double sig, double h, int kind, double lo, double hi) const {
-    FLATMPC_PROF_SCOPE(G_MTAB);
-    const SetBasis& b = *F.b;
+    FLATMPC_PROF_SCOPE(G_MODAL_TABLE);
+    const SetBasis& b = *F.basis;
     const int n2 = 2 * n_, ns = b.ns, s1 = ns + b.nc;
-    ModalTable* t = &mt_[kind];
+    ModalTable* t = &modal_tables_[kind];
     for (int k = 1; kind == 0 && k < 3; ++k)          // kind 0 (e, cs only): any slot at this point
-        if (mt_[k].b == F.b && mt_[k].S == b.S && mt_[k].L == F.L && mt_[k].sig == sig) t = &mt_[k];
-    mc_ = t;
-    const bool at = (t->b == F.b && t->S == b.S && t->L == F.L && t->sig == sig);   // (S: attach() reuses addresses)
+        if (modal_tables_[k].basis == F.basis && modal_tables_[k].S == b.S && modal_tables_[k].L == F.L && modal_tables_[k].sig == sig) t = &modal_tables_[k];
+    modal_current_ = t;
+    const bool at = (t->basis == F.basis && t->S == b.S && t->L == F.L && t->sig == sig);   // (S: attach() reuses addresses)
     if (at && (kind == 0 || (t->h == h && t->lo == lo && t->hi == hi))) return;
     for (int i = 0; i < n2; ++i) {
         if (i == ns && s1 > ns) { i = s1 - 1; continue; }
@@ -927,27 +927,27 @@ void GeneralSolver::modal_table(const ArcFunction& F, double sig, double h, int 
         if (kind == 2) t->bnd[i] = xexp(re * (((re > 0) ? hi : lo) - anc));
         if (om != 0.0) { t->bnd[i + 1] = t->bnd[i]; ++i; }
     }
-    t->b = F.b; t->S = b.S; t->L = F.L; t->sig = sig;
+    t->basis = F.basis; t->S = b.S; t->L = F.L; t->sig = sig;
     t->h = h; t->lo = lo; t->hi = hi;
 }
 
 // derivatives d[0..nd] of f at sig (closed form)
 void GeneralSolver::row_derivs(const RowFunction& f, double sig, int nd, double* d) const {
-    FLATMPC_PROF_SCOPE(G_FEVAL);
-    const SetBasis& b = *f.F->b;
+    FLATMPC_PROF_SCOPE(G_ROW_DERIVS);
+    const SetBasis& b = *f.arc->basis;
     const int n2 = 2 * n_, ns = b.ns, s1 = ns + b.nc;
     for (int k = 0; k <= nd; ++k) d[k] = 0.0;
     d[0] = f.c0;
-    modal_table(*f.F, sig, 0.0, 0);
+    modal_table(*f.arc, sig, 0.0, 0);
     for (int i = 0; i < n2;) {
         if (i == ns && s1 > ns) { i = s1; continue; }
-        const double re = b.re[i], e = mc_->e[i];
+        const double re = b.re[i], e = modal_current_->e[i];
         if (b.im[i] == 0.0) {
-            double v = f.u(i) * e;
+            double v = f.modal(i) * e;
             for (int k = 0; k <= nd; ++k) { d[k] += v; v *= re; }
             ++i;
         } else {
-            const double om = b.im[i], c = mc_->cs[i], sn = mc_->cs[i + 1], P = f.u(i), Q = f.u(i + 1);
+            const double om = b.im[i], c = modal_current_->cs[i], sn = modal_current_->cs[i + 1], P = f.modal(i), Q = f.modal(i + 1);
             double x = e * (P * c + Q * sn), y = e * (P * sn - Q * c);
             for (int k = 0; k <= nd; ++k) {
                 d[k] += x;
@@ -964,26 +964,26 @@ void GeneralSolver::row_derivs(const RowFunction& f, double sig, int nd, double*
 
 // adds the derivatives 0..nd at sig of the slow blocks (sum_k Re[A_k g_k], closed form)
 void GeneralSolver::add_slow(const RowFunction& f, double sig, int nd, double* d) const {
-    const ArcFunction& F = *f.F;
-    for (int q = 0; q < F.nsb; ++q) {
+    const ArcFunction& F = *f.arc;
+    for (int q = 0; q < F.num_slow_blocks; ++q) {
         double A[NPOLY + 1][2], gk[NPOLY + 2][2];
-        const double lr = F.b->re[F.b->ns + F.sc[q]], li = F.b->im[F.b->ns + F.sc[q]];
-        phi_funcs(lr, li, sig, F.sk - 1, gk);
+        const double lr = F.basis->re[F.basis->ns + F.slow_col[q]], li = F.basis->im[F.basis->ns + F.slow_col[q]];
+        phi_funcs(lr, li, sig, F.slow_terms - 1, gk);
         for (int n = 0; n <= nd; ++n) {
             slow_coeffs(f, q, n, A);
-            for (int k = 0; k < F.sk; ++k) d[n] += A[k][0] * gk[k][0] - A[k][1] * gk[k][1];
+            for (int k = 0; k < F.slow_terms; ++k) d[n] += A[k][0] * gk[k][0] - A[k][1] * gk[k][1];
         }
     }
 }
 
 // adds the derivatives 0..nd at sig of the centre polynomial: k! sum_j C(j, k) p_j sig^(j - k)
 void GeneralSolver::add_poly(const RowFunction& f, double sig, int nd, double* d) const {
-    const int np = f.F->np;
+    const int np = f.arc->num_poly;
     double fk = 1.0;
     for (int k = 0; k <= nd && k < np; ++k) {
         double s = 0.0, c = 1.0, sp = 1.0;
         for (int j = k; j < np; ++j) {
-            s += f.p(j) * c * sp;
+            s += f.poly(j) * c * sp;
             c = c * (j + 1) / (j + 1 - k);
             sp *= sig;
         }
@@ -999,21 +999,21 @@ void GeneralSolver::add_poly(const RowFunction& f, double sig, int nd, double* d
 // |A| e^{Re lam (t - anc)} of the fast ones (|lam| h > 1), which only decay away from their anchor.
 double GeneralSolver::node(const RowFunction& f, double lo, double hi, double* d, double* M2p) const {
     FLATMPC_PROF_SCOPE(G_NODE);
-    const SetBasis& b = *f.F->b;
-    const int n2 = 2 * n_, ns = b.ns, s1 = ns + b.nc, np = f.F->np;
-    const double m = 0.5 * (lo + hi), h = 0.5 * (hi - lo), L = f.F->L;
+    const SetBasis& b = *f.arc->basis;
+    const int n2 = 2 * n_, ns = b.ns, s1 = ns + b.nc, np = f.arc->num_poly;
+    const double m = 0.5 * (lo + hi), h = 0.5 * (hi - lo), L = f.arc->L;
     double d0 = f.c0, d1 = 0.0, M2 = 0.0, v = f.c0, v1 = 0.0, M2s = 0.0, E = 0.0;
-    modal_table(*f.F, m, h, 2, lo, hi);
+    modal_table(*f.arc, m, h, 2, lo, hi);
     for (int i = 0; i < n2;) {
         if (i == ns && s1 > ns) { i = s1; continue; }
-        const double re = b.re[i], om = b.im[i], e = mc_->e[i], ee = mc_->bnd[i];
+        const double re = b.re[i], om = b.im[i], e = modal_current_->e[i], ee = modal_current_->bnd[i];
         double x, x1, A;
         if (om == 0.0) {
-            const double u = f.u(i);
+            const double u = f.modal(i);
             x = u * e; x1 = re * x; A = fabs(u);
             ++i;
         } else {
-            const double P = f.u(i), Q = f.u(i + 1), c = mc_->cs[i], sn = mc_->cs[i + 1];
+            const double P = f.modal(i), Q = f.modal(i + 1), c = modal_current_->cs[i], sn = modal_current_->cs[i + 1];
             x = e * (P * c + Q * sn);
             const double y = e * (P * sn - Q * c);
             x1 = re * x - om * y;
@@ -1032,7 +1032,7 @@ double GeneralSolver::node(const RowFunction& f, double lo, double hi, double* d
         d0 += pd[0]; d1 += pd[1]; M2 += s;
         v += pd[0]; v1 += pd[1]; M2s += s;
     }
-    if (f.F->nsb) {                                    // slow blocks: exact f, f'; |f''| bound on [0, hi]
+    if (f.arc->num_slow_blocks) {                                    // slow blocks: exact f, f'; |f''| bound on [0, hi]
         double sd[2] = {0.0, 0.0};
         add_slow(f, m, 1, sd);
         const double s2 = slow_bound(f, 2, hi, false);
@@ -1047,7 +1047,7 @@ double GeneralSolver::node(const RowFunction& f, double lo, double hi, double* d
 
 // root of f in [lo, hi] with f(lo) <= 0 < f(hi): safeguarded Newton
 double GeneralSolver::row_root(const RowFunction& f, double lo, double hi) const {
-    FLATMPC_PROF_SCOPE(G_FROOT);
+    FLATMPC_PROF_SCOPE(G_ROW_ROOT);
     double x = 0.5 * (lo + hi), d[2];
     for (int it = 0; it < 200; ++it) {
         row_derivs(f, x, 1, d);
@@ -1069,10 +1069,10 @@ double GeneralSolver::row_root(const RowFunction& f, double lo, double hi) const
 // NaN when f is not finite.
 double GeneralSolver::branch_bound(const RowFunction& f, double a, double b, double thr, double atol, bool first,
                    double* root, bool* simple) const {
-    FLATMPC_PROF_SCOPE(G_BB);
-    const SetBasis& sb = *f.F->b;
-    if (sb.nc == 2 * n_ && !f.F->nsb) return poly_branch_bound(f, a, b, thr, first, root, simple);
-    const double minw = TEPS * p_->T;
+    FLATMPC_PROF_SCOPE(G_BRANCH_BOUND);
+    const SetBasis& sb = *f.arc->basis;
+    if (sb.nc == 2 * n_ && !f.arc->num_slow_blocks) return poly_branch_bound(f, a, b, thr, first, root, simple);
+    const double minw = TEPS * problem_->T;
     double best = -HUGE_VAL;
     int level = 0;
     uint64_t k = 0;
@@ -1115,10 +1115,10 @@ double GeneralSolver::branch_bound(const RowFunction& f, double a, double b, dou
 // roots of the next one; one root per sign change, safeguarded Newton). Same contract as branch_bound().
 double GeneralSolver::poly_branch_bound(const RowFunction& f, double a, double b, double thr, bool first, double* root,
                     bool* simple) const {
-    FLATMPC_PROF_SCOPE(G_PBB);
-    const int np = f.F->np;
+    FLATMPC_PROF_SCOPE(G_POLY_BRANCH_BOUND);
+    const int np = f.arc->num_poly;
     double P[NPOLY] = {0.0}, Pl[NPOLY], Pd[NPOLY], x[NPOLY + 1], y[NPOLY + 1];
-    for (int k = 0; k < np; ++k) P[k] = f.p(k) + ((k == 0) ? f.c0 : 0.0);
+    for (int k = 0; k < np; ++k) P[k] = f.poly(k) + ((k == 0) ? f.c0 : 0.0);
     if (!isfinite(P[0])) return NAN;
     int lv = 0;                                        // Pl = p^(lv), Pd = p^(lv+1)
     auto level = [&](int l) {
@@ -1161,9 +1161,9 @@ double GeneralSolver::poly_branch_bound(const RowFunction& f, double a, double b
 
 // local scale of the Taylor sign tests: |lam| h <= 2 for the fastest mode
 double GeneralSolver::taylor_scale(const SetBasis& b) const {
-    double r = b.tcn;
+    double r = b.tc_norm;
     for (int i = 0; i < 2 * n_; ++i) r = fmax(r, sqrt(b.re[i] * b.re[i] + b.im[i] * b.im[i]));
-    return fmin(p_->T, 2.0 / fmax(r, 1e-300));
+    return fmin(problem_->T, 2.0 / fmax(r, 1e-300));
 }
 
 // Taylor coefficients cs[0..GN) at sig of the row g0 + G wt
@@ -1189,9 +1189,9 @@ bool GeneralSolver::lex_valid(uint16_t S, const ArcFunction& F, double sig, doub
 // the minimiser's set just right of sig; tol[r] gets the lead() tolerances of its rows
 bool GeneralSolver::lex_active_set(const ArcFunction& F, double sig, double h, uint16_t guess, uint16_t* out, double* tol,
                        uint16_t ev) const {
-    FLATMPC_PROF_SCOPE(G_GLEX);
-    if (guess != 0xFFFFu && valid_set(guess, m_, finite_) && lex_valid(guess, F, sig, h, tol, ev)) { *out = guess; return true; }
-    return for_sets(m_, finite_, [&](uint16_t S) {
+    FLATMPC_PROF_SCOPE(G_LEX_ACTIVE_SET);
+    if (guess != 0xFFFFu && valid_set(guess, m_, bound_finite_) && lex_valid(guess, F, sig, h, tol, ev)) { *out = guess; return true; }
+    return for_sets(m_, bound_finite_, [&](uint16_t S) {
         if (!lex_valid(S, F, sig, h, tol, ev)) return false;
         *out = S;
         return true;
@@ -1200,19 +1200,19 @@ bool GeneralSolver::lex_active_set(const ArcFunction& F, double sig, double h, u
 
 // R + a majorant of the row f's Taylor series at sig with radius h: sum_k |c_k| h^k <= it
 double GeneralSolver::majorant(const ArcFunction& F, const RowFunction& f, double sig, double h) const {
-    const SetBasis& b = *F.b;
+    const SetBasis& b = *F.basis;
     const int n2 = 2 * n_, ns = b.ns, s1 = ns + b.nc;
     double B = fabs(f.c0) + R_, x = 1.0;
     modal_table(F, sig, h, 1);
     for (int i = 0; i < n2;) {
         if (i == ns && s1 > ns) { i = s1; continue; }
         const double om = b.im[i];
-        const double A = (om == 0.0) ? fabs(f.u(i)) : sqrt(f.u(i) * f.u(i) + f.u(i + 1) * f.u(i + 1));
-        B += A * mc_->bnd[i];
+        const double A = (om == 0.0) ? fabs(f.modal(i)) : sqrt(f.modal(i) * f.modal(i) + f.modal(i + 1) * f.modal(i + 1));
+        B += A * modal_current_->bnd[i];
         i += (om == 0.0) ? 1 : 2;
     }
-    for (int k = 0; k < F.np; ++k) { B += fabs(f.p(k)) * x; x *= fabs(sig) + h; }
-    if (F.nsb) B += slow_bound(f, 0, fabs(sig) + h, true);
+    for (int k = 0; k < F.num_poly; ++k) { B += fabs(f.poly(k)) * x; x *= fabs(sig) + h; }
+    if (F.num_slow_blocks) B += slow_bound(f, 0, fabs(sig) + h, true);
     return B;
 }
 
@@ -1267,8 +1267,8 @@ int GeneralSolver::events(const ArcFunction& F, uint16_t S, double sig, double h
         double root;
         bool simple;
         const double vt = GTOL * (f.scale + R_), thr = fmax(tol, vt);   // (vt: verify's tolerance without noise)
-        wthr_ = fmax(wthr_, thr);
-        wrat_ = fmax(wrat_, thr / vt);
+        walk_max_level_ = fmax(walk_max_level_, thr);
+        walk_max_ratio_ = fmax(walk_max_ratio_, thr / vt);
         const double fb = (sig < F.L) ? branch_bound(f, sig, F.L, thr, 0.0, true, &root, &simple) : 0.0;
         if (fb != fb) return -1;
         if (fb > 0) {
@@ -1309,34 +1309,34 @@ double GeneralSolver::leave_time(const ArcFunction& F, const double* G, double g
     return h;
 }
 
-// Exact event walk of the pointwise H-minimiser along the current BVP solution -> wseq_/wtau_.
+// Exact event walk of the pointwise H-minimiser along the current BVP solution -> walk_seq_/walk_tau_.
 // Per arc of the iterate, the switching rows are exponential-polynomials: the first crossing is
 // found by branch_bound() (certified, no grid), the set after it by the Taylor sign tests at the event.
 bool GeneralSolver::event_walk(const uint16_t* seq, int N, const double* tau, double jd, int* ndeg) {
-    FLATMPC_PROF_SCOPE(G_GWALK);
-    const double T = p_->T;
+    FLATMPC_PROF_SCOPE(G_EVENT_WALK);
+    const double T = problem_->T;
     *ndeg = 0;
     int ns = 0;
-    if (!p_->has_bounds) {
-        wseq_[0] = 0;
-        wn_ = 1;
+    if (!problem_->has_bounds) {
+        walk_seq_[0] = 0;
+        num_walk_arcs_ = 1;
         return true;
     }
     uint16_t S = 0xFFFFu, zev = 0;                   // zev: rows of the last event (at zt), zero there by construction
-    double zt = -1.0, zdt = 0.0;                     // zdt: that event's time uncertainty (wdt_)
+    double zt = -1.0, zdt = 0.0;                     // zdt: that event's time uncertainty (walk_tau_error_)
     ArcFunction F;
-    wthr_ = wrat_ = 0.0;
+    walk_max_level_ = walk_max_ratio_ = 0.0;
     for (int ka = 0; ka < N; ++ka) {
-        Arc& a = ac_;
+        Arc& a = scratch_arc_;
         if (!arc(ka, seq, N, tau, a)) return false;
-        a.x = R_out->x[ka];
+        a.x = result_->x[ka];
         if (!channels(a, F)) return false;
-        const double h = taylor_scale(*a.b), t0 = a.t0;
+        const double h = taylor_scale(*a.basis), t0 = a.t0;
         double ltol[2 * MAXM];
         bool lexed = false;
         if (S == 0xFFFFu) {
             if (!lex_active_set(F, 0.0, h, 0, &S, ltol, 0)) return false;    // (a) initial set
-            wseq_[ns++] = S;
+            walk_seq_[ns++] = S;
             lexed = true;
         }
         double sig = 0.0;
@@ -1362,15 +1362,15 @@ bool GeneralSolver::event_walk(const uint16_t* seq, int N, const double* tau, do
                         *key = keyk[q]; *root = rootk[q]; *simple = simplek[q];
                         return true;
                     },
-                    s1, TEPS * T, imm, [&](uint16_t cand) { return valid_set(cand, m_, finite_); },
+                    s1, TEPS * T, imm, [&](uint16_t cand) { return valid_set(cand, m_, bound_finite_); },
                     [&](uint16_t guess, uint16_t zv, uint16_t* out) {
                         ++*ndeg;
-                        return lexed = lex_active_set(F, s1, h, valid_set(guess, m_, finite_) ? guess : 0xFFFFu, out, ltol, zv);
+                        return lexed = lex_active_set(F, s1, h, valid_set(guess, m_, bound_finite_) ? guess : 0xFFFFu, out, ltol, zv);
                     },
-                    &zev, S, wseq_, wtau_, t0 + s1, ns, NA, &capfail_, stall))
+                    &zev, S, walk_seq_, walk_tau_, t0 + s1, ns, NA, &capacity_exceeded_, stall))
                 return false;
             // the event's time uncertainty: the walk's grouping plus the time its rows take to move by their event
-            // level, the junction residual Newton left (a row the plan zeroes at tau is within rres_ of zero there) and
+            // level, the junction residual Newton left (a row the plan zeroes at tau is within junction_residual_max_ of zero there) and
             // the continuity defect jd (the walk reads the left arc)
             zdt = TEPS * T;
             int keys[2 * MAXM];
@@ -1379,28 +1379,28 @@ bool GeneralSolver::event_walk(const uint16_t* seq, int N, const double* tau, do
             for (int q = 0; q < nc; ++q)
                 if (rootk[q] <= s1 + TEPS * T)
                     for (int r = 0; r < nk; ++r)
-                        if (keys[r] == keyk[q]) zdt = fmax(zdt, TEPS * T + leave_time(F, G[r], g0[r], s1, h, thrk[q] + rres_ + jd));
-            if (ns > ns0) wdt_[ns - 2] = zdt;
+                        if (keys[r] == keyk[q]) zdt = fmax(zdt, TEPS * T + leave_time(F, G[r], g0[r], s1, h, thrk[q] + junction_residual_max_ + jd));
+            if (ns > ns0) walk_tau_error_[ns - 2] = zdt;
             zt = t0 + s1;
             sig = s1;
         }
     }
-    wn_ = ns;
+    num_walk_arcs_ = ns;
     return true;
 }
 
 // The BVP's continuity defect at the junctions in row units: max |row on the left arc's end - row on the right arc's
 // start| over each junction's switching rows (inactive side, as junction_rows). Newton's junction residual reads the right side;
-// a row is not determined better than this (measured: 1e-11..1e-8, above rres_, where the plan's and the walk's junction
-// times differed beyond TEPS T + leave_time(rres_) and where verify's rows exceeded its tolerance near a junction)
+// a row is not determined better than this (measured: 1e-11..1e-8, above junction_residual_max_, where the plan's and the walk's junction
+// times differed beyond TEPS T + leave_time(junction_residual_max_) and where verify's rows exceeded its tolerance near a junction)
 double GeneralSolver::junction_defect(const uint16_t* seq, int N, const double* tau) const {
     double jd = 0.0;
     for (int j = 1; j < N; ++j) {
         double zl[N2 + 1], zr[N2 + 1], wl[MAXM], wr[MAXM], G[2 * MAXM][MAXM], g0[2 * MAXM];
         int keys[2 * MAXM];
-        Arc& a = ac_;
+        Arc& a = scratch_arc_;
         if (!arc(j - 1, seq, N, tau, a)) return NAN;
-        a.x = R_out->x[j - 1];
+        a.x = result_->x[j - 1];
         z_at(a, a.L, zl);
         z_start(seq, N, tau, j, zr);
         wt_at(zl + n_, wl);
@@ -1428,18 +1428,18 @@ double GeneralSolver::junction_defect(const uint16_t* seq, int N, const double* 
 // noisier than any per-row tolerance there, while the plan is optimal), and the term bound gamma_{N 2n} S sat below
 // that noise anyway, rejecting 48 certified plans and no wrong one (results/numerical_conditioning.md).
 double GeneralSolver::junction_accuracy(const uint16_t* seq, int N, const double* tau) const {
-    FLATMPC_PROF_SCOPE(G_JBOUND);
+    FLATMPC_PROF_SCOPE(G_JUNCTION_ACCURACY);
     double r = 0.0, z[N2 + 1], za[N2 + 1], wt[MAXM], l[MAXM], G[2 * MAXM][MAXM], g0[2 * MAXM];
     Arc a;
     for (int k = 0; k < N; ++k) {
         if (!arc(k, seq, N, tau, a)) return HUGE_VAL;
-        a.x = R_out->x[k];
+        a.x = result_->x[k];
         for (int e = 0; e < 2; ++e) {
             z_at(a, e ? a.L : 0.0, z, za);
             wt_at(z + n_, wt);
             for (int c = 0; c < m_; ++c) {             // |wt|'s terms: sum_j |LiT_jc| za(lambda at chain end j)
                 l[c] = 0.0;
-                for (int j = 0; j < m_; ++j) l[c] += fabs(LiT_[j][c]) * za[n_ + end_[j]];
+                for (int j = 0; j < m_; ++j) l[c] += fabs(LiT_[j][c]) * za[n_ + chain_end_[j]];
             }
             const uint16_t X = (uint16_t)(e || !k ? 0 : seq[k - 1] ^ seq[k]);   // (b): junction k, right arc's side
             for (int sd = 0; sd < (X ? 2 : 1); ++sd) {
@@ -1459,22 +1459,22 @@ double GeneralSolver::junction_accuracy(const uint16_t* seq, int N, const double
 }
 
 // max over the trajectory of the switching rows of each arc's own set (<= 0 at a PMP point). Returns the largest ratio
-// of a row's max to its tolerance vt = GTOL (amplitude + R) + min(cerr, BOXTOL) amplitude + D (tier 1's vtol(amp), the
+// of a row's max to its tolerance vt = GTOL (amplitude + R) + min(cerr, BOXTOL) amplitude + D (tier 1's event_tol(amp), the
 // walk's event tolerance, plus the basis's costate-row error the builder measured, at most BOXTOL (above it the plan's
 // own costate check, costate_gap, decides), plus D = junction_accuracy: a row is not determined better than the tau stop left it at its
 // junction, nor than its junction defect); a box row (inactive: a gap in input units) is also held to
 // BOXTOL R - D, so its true value is within the box acceptance. bb's max is within its level of the true one, a tenth of vt. *worst = the largest row max
 double GeneralSolver::verify(const uint16_t* seq, int N, const double* tau, double D, double* worst) {
-    FLATMPC_PROF_SCOPE(G_GVERIFY);
+    FLATMPC_PROF_SCOPE(G_VERIFY);
     double q = 0.0;
     ArcFunction F;
     RowFunction f;
     *worst = HUGE_VAL;
     double w = 0.0;
     for (int ka = 0; ka < N; ++ka) {
-        Arc& a = ac_;
+        Arc& a = scratch_arc_;
         if (!arc(ka, seq, N, tau, a)) return HUGE_VAL;
-        a.x = R_out->x[ka];
+        a.x = result_->x[ka];
         int keys[2 * MAXM];
         double G[2 * MAXM][MAXM], g0[2 * MAXM];
         const int nk = switching_rows(a.S, keys, G, g0);
@@ -1483,7 +1483,7 @@ double GeneralSolver::verify(const uint16_t* seq, int N, const double* tau, doub
         if (!channels(a, F)) return HUGE_VAL;
         for (int r = 0; r < nk; ++r) {
             row_fn(F, G[r], g0[r], f);
-            const double vt = GTOL * (f.scale + R_) + fmin(a.b->cerr, BOXTOL) * f.scale + D;
+            const double vt = GTOL * (f.scale + R_) + fmin(a.basis->costate_error, BOXTOL) * f.scale + D;
             const double v = branch_bound(f, 0.0, a.L, 0.1 * vt, 0.1 * vt, false, nullptr, nullptr);
             if (v != v) return HUGE_VAL;
             w = fmax(w, v);
@@ -1517,20 +1517,20 @@ void cphi1(double zr, double zi, double* or_, double* oi) {
 // I_j = int_sa^sb wt_j on the arc of F (closed form): modes e^{lam (sa - anc)} len phi1(lam len)
 // (stable) or e^{lam (sb - anc)} len phi1(-lam len) (unstable), plus the integrated polynomial
 void GeneralSolver::w_integral(const ArcFunction& F, double sa, double sb, double* I) const {
-    const SetBasis& b = *F.b;
+    const SetBasis& b = *F.basis;
     const int n2 = 2 * n_, ns = b.ns, s1 = ns + b.nc;
     const double len = sb - sa;
     for (int j = 0; j < m_; ++j) {
         double s = F.c[j] * len, ka = sa, kb = sb;
-        for (int k = 0; k < F.np; ++k) { s += F.poly[j][k] * (kb - ka) / (k + 1); ka *= sa; kb *= sb; }
-        for (int q = 0; q < F.nsb; ++q) {              // slow: int g_k = g_(k+1)
+        for (int k = 0; k < F.num_poly; ++k) { s += F.poly[j][k] * (kb - ka) / (k + 1); ka *= sa; kb *= sb; }
+        for (int q = 0; q < F.num_slow_blocks; ++q) {              // slow: int g_k = solver_(k+1)
             double ga[NPOLY + 2][2], gb[NPOLY + 2][2];
-            const double lr = b.re[ns + F.sc[q]], li = b.im[ns + F.sc[q]];
-            phi_funcs(lr, li, sa, F.sk, ga);
-            phi_funcs(lr, li, sb, F.sk, gb);
-            const double* s0 = F.sl[j][F.sc[q] - F.nz];
-            const double* s1 = F.sl[j][F.sc[q] - F.nz + ((li != 0.0) ? 1 : 0)];
-            for (int k = 0; k < F.sk; ++k)
+            const double lr = b.re[ns + F.slow_col[q]], li = b.im[ns + F.slow_col[q]];
+            phi_funcs(lr, li, sa, F.slow_terms, ga);
+            phi_funcs(lr, li, sb, F.slow_terms, gb);
+            const double* s0 = F.slow[j][F.slow_col[q] - F.nz];
+            const double* s1 = F.slow[j][F.slow_col[q] - F.nz + ((li != 0.0) ? 1 : 0)];
+            for (int k = 0; k < F.slow_terms; ++k)
                 s += s0[k] * (gb[k + 1][0] - ga[k + 1][0]) - ((li != 0.0) ? s1[k] : 0.0) * (gb[k + 1][1] - ga[k + 1][1]);
         }
         I[j] = s;
@@ -1552,11 +1552,11 @@ void GeneralSolver::w_integral(const ArcFunction& F, double sa, double sb, doubl
 }
 
 // I_j,k = int_0^L (L - s)^k / k! wt_j(s) ds, k < MAXK, on the arc of F (closed form, the moments e^{A(L-s)} B needs):
-// a mode anchored at 0 gives L^(k+1) phi_(k+1)(lam L) = g_(k+1)(L); one anchored at L (r = L - s) gives
-// int_0^L r^k/k! e^{-lam r} dr = sum_i (-1)^i L^(k-i)/(k-i)! g_(i+1)(L) of -lam; the centre polynomial's s^p gives
-// p! L^(k+p+1)/(k+p+1)!, a slow block's g_p (the p-fold integral of its exponential) gives g_(p+k+1)(L)
+// a mode anchored at 0 gives L^(k+1) phi_(k+1)(lam L) = solver_(k+1)(L); one anchored at L (r = L - s) gives
+// int_0^L r^k/k! e^{-lam r} dr = sum_i (-1)^i L^(k-i)/(k-i)! solver_(i+1)(L) of -lam; the centre polynomial's s^p gives
+// p! L^(k+p+1)/(k+p+1)!, a slow block's g_p (the p-fold integral of its exponential) gives solver_(p+k+1)(L)
 void GeneralSolver::w_moments(const ArcFunction& F, double I[MAXM][MAXK]) const {
-    const SetBasis& b = *F.b;
+    const SetBasis& b = *F.basis;
     const int n2 = 2 * n_, ns = b.ns, s1 = ns + b.nc;
     const double L = F.L;
     double Lp[NPOLY + MAXK], g[3 * MAXK + 2][2];      // Lp[i] = L^i / i!
@@ -1565,17 +1565,17 @@ void GeneralSolver::w_moments(const ArcFunction& F, double I[MAXM][MAXK]) const 
     for (int j = 0; j < F.m; ++j)
         for (int k = 0; k < MAXK; ++k) {
             double s = F.c[j] * Lp[k + 1];
-            for (int q = 0; q < F.np; ++q) s += F.poly[j][q] * factorial(q) * Lp[k + q + 1];
+            for (int q = 0; q < F.num_poly; ++q) s += F.poly[j][q] * factorial(q) * Lp[k + q + 1];
             I[j][k] = s;
         }
-    for (int q = 0; q < F.nsb; ++q) {
-        const double lr = b.re[ns + F.sc[q]], li = b.im[ns + F.sc[q]];
-        phi_funcs(lr, li, L, F.sk + MAXK - 1, g);
+    for (int q = 0; q < F.num_slow_blocks; ++q) {
+        const double lr = b.re[ns + F.slow_col[q]], li = b.im[ns + F.slow_col[q]];
+        phi_funcs(lr, li, L, F.slow_terms + MAXK - 1, g);
         for (int j = 0; j < F.m; ++j) {
-            const double* s0 = F.sl[j][F.sc[q] - F.nz];
-            const double* s1 = F.sl[j][F.sc[q] - F.nz + ((li != 0.0) ? 1 : 0)];
+            const double* s0 = F.slow[j][F.slow_col[q] - F.nz];
+            const double* s1 = F.slow[j][F.slow_col[q] - F.nz + ((li != 0.0) ? 1 : 0)];
             for (int k = 0; k < MAXK; ++k)
-                for (int p = 0; p < F.sk; ++p)
+                for (int p = 0; p < F.slow_terms; ++p)
                     I[j][k] += s0[p] * g[p + k + 1][0] - ((li != 0.0) ? s1[p] * g[p + k + 1][1] : 0.0);
         }
     }
@@ -1609,23 +1609,23 @@ void GeneralSolver::w_moments(const ArcFunction& F, double I[MAXM][MAXK]) const 
 // int e^{A(L-s)} (E y(s))_x ds, E = H_S W - W Lam (its state rows, per column eps_c = max_i |E_ic|, once per set),
 // so |gap_i| <= sum_l (e^{AL})_il sum_c eps_c int_0^L |y_c|, int_0^L |y_c| <= (|a_c| + |a_pair|) min(L, 1/|Re lam|) + |yp_c| L
 // (|y_c(s)| <= |coefficients| e^{-|Re lam| |s - anchor|}). L = T and yp are fixed for the set, so per coefficient
-// kap_c = (eps_c + eps_pair) min(T, 1/|Re lam|) / cs_c and the yp term are kept with the set (eb_); the
+// kap_c = (eps_c + eps_pair) min(T, 1/|Re lam|) / cs_c and the yp term are kept with the set (gap_basis_); the
 // closed form runs only when that bound (against max |x0|, |xf| <= X) is not already within the tolerance.
 // shortcut: the check's own rounding (~EPS times its terms) is not charged; it is far below BOXTOL X unless the arc's
 // terms cancel by 1e8, upgrade: carry the terms' magnitudes as terminal_defect does (za).
 double GeneralSolver::state_gap(const GeneralResult& R) {
-    FLATMPC_PROF_SCOPE(G_XGAP);
+    FLATMPC_PROF_SCOPE(G_STATE_GAP);
     const int n = n_, n2 = 2 * n;
     double e[MAXN], en[MAXN], z0[N2 + 1], z1[N2 + 1], I[MAXM][MAXK], Lp[MAXK + 1], X = 0.0;
-    for (int i = 0; i < n; ++i) { e[i] = 0.0; z1[i] = x0_[i]; X = fmax(X, fmax(fabs(x0_[i]), fabs(p_->xf[i]))); }
+    for (int i = 0; i < n; ++i) { e[i] = 0.0; z1[i] = x0_[i]; X = fmax(X, fmax(fabs(x0_[i]), fabs(problem_->xf[i]))); }
     if (R.narcs == 1) {
-        Arc& a = ac_;
+        Arc& a = scratch_arc_;
         if (!arc(0, R.S, 1, R.t1, a)) return HUGE_VAL;
-        const SetBasis& b = *a.b;
+        const SetBasis& b = *a.basis;
         if (b.nc == 0) {
-            if (eb_ != a.b || eS_ != b.S || eL_ != a.L) {   // (a pointer + set key, as mt_)
+            if (gap_basis_ != a.basis || gap_set_ != b.S || gap_L_ != a.L) {   // (a pointer + set key, as modal_tables_)
                 double w[N2 + 1], o[N2 + 1], q0[MAXM] = {0.0, 0.0, 0.0, 0.0}, eps[N2];
-                ey_ = 0.0;
+                gap_yp_ = 0.0;
                 for (int c = 0; c < n2; ++c) {
                     const int pc = (b.im[c] > 0.0) ? c + 1 : (b.im[c] < 0.0) ? c - 1 : c;   // pair partner
                     for (int i = 0; i < n2; ++i) w[i] = b.W[i * n2 + c];
@@ -1634,21 +1634,21 @@ double GeneralSolver::state_gap(const GeneralResult& R) {
                     double m = 0.0;                    // (W Lam)_ic = re W_ic - im_c W_i,pc
                     for (int i = 0; i < n; ++i) m = fmax(m, fabs(o[i] - (b.re[c] * w[i] - b.im[c] * b.W[i * n2 + pc])));
                     eps[c] = m;
-                    ey_ += m * fabs(a.yp[c]) * a.L;
+                    gap_yp_ += m * fabs(a.yp[c]) * a.L;
                 }
                 for (int c = 0; c < n2; ++c) {
                     const int pc = (b.im[c] > 0.0) ? c + 1 : (b.im[c] < 0.0) ? c - 1 : c;
-                    kap_[c] = (eps[c] + (pc == c ? 0.0 : eps[pc])) * fmin(a.L, 1.0 / fabs(b.re[c])) / b.cs[c];
+                    gap_factor_[c] = (eps[c] + (pc == c ? 0.0 : eps[pc])) * fmin(a.L, 1.0 / fabs(b.re[c])) / b.cs[c];
                 }
-                eb_ = a.b;
-                eS_ = b.S;
-                eL_ = a.L;
+                gap_basis_ = a.basis;
+                gap_set_ = b.S;
+                gap_L_ = a.L;
             }
-            double sm = ey_, ph = 0.0;
-            for (int c = 0; c < n2; ++c) sm += kap_[c] * fabs(R.x[0][c]);
+            double sm = gap_yp_, ph = 0.0;
+            for (int c = 0; c < n2; ++c) sm += gap_factor_[c] * fabs(R.x[0][c]);
             for (int j = 0; j < m_; ++j) {             // max_i sum_l (e^{AL})_il: a chain's first row
                 double f = 0.0, t = 1.0;
-                for (int d = 0; d <= end_[j] - off_[j]; ++d) { f += t; t *= a.L / (d + 1); }
+                for (int d = 0; d <= chain_end_[j] - chain_offset_[j]; ++d) { f += t; t *= a.L / (d + 1); }
                 ph = fmax(ph, f);
             }
             if (ph * sm <= BOXTOL * X) return ph * sm / X;
@@ -1656,7 +1656,7 @@ double GeneralSolver::state_gap(const GeneralResult& R) {
     }
     ArcFunction F;
     for (int k = 0; k < R.narcs; ++k) {
-        Arc& a = ac_;
+        Arc& a = scratch_arc_;
         if (!arc(k, R.S, R.narcs, R.t1, a)) return HUGE_VAL;
         a.x = R.x[k];
         if (!channels(a, F)) return HUGE_VAL;
@@ -1668,15 +1668,15 @@ double GeneralSolver::state_gap(const GeneralResult& R) {
         Lp[0] = 1.0;
         for (int i = 1; i <= MAXK; ++i) Lp[i] = Lp[i - 1] * a.L / i;
         for (int j = 0; j < m_; ++j)
-            for (int i = off_[j]; i <= end_[j]; ++i) {
-                const int d = end_[j] - i;             // int (L-s)^d/d! u_j, u = LiT vt, vt = P wt + q
+            for (int i = chain_offset_[j]; i <= chain_end_[j]; ++i) {
+                const int d = chain_end_[j] - i;             // int (L-s)^d/d! u_j, u = LiT vt, vt = P wt + q
                 double x = 0.0, ei = 0.0;
                 for (int c = 0; c < m_; ++c) {
                     double v = a.q[c] * Lp[d + 1];
                     for (int l = 0; l < m_; ++l) v += a.P[c][l] * I[l][d];
                     x += LiT_[j][c] * v;
                 }
-                for (int l = i; l <= end_[j]; ++l) { x += Lp[l - i] * z0[l]; ei += Lp[l - i] * e[l]; }
+                for (int l = i; l <= chain_end_[j]; ++l) { x += Lp[l - i] * z0[l]; ei += Lp[l - i] * e[l]; }
                 en[i] = ei + fabs(z1[i] - x);
                 X = fmax(X, fabs(z1[i]));
             }
@@ -1699,17 +1699,17 @@ double GeneralSolver::state_gap(const GeneralResult& R) {
 // gaps become 1e-4 R at plans the exact re-simulation certifies, as with junction_accuracy's rounding term.)
 // shortcut: the check's own rounding is not charged (as state_gap), upgrade: carry the moments' term magnitudes.
 double GeneralSolver::costate_gap(const GeneralResult& R) {
-    FLATMPC_PROF_SCOPE(G_XGAP);
+    FLATMPC_PROF_SCOPE(G_STATE_GAP);
     const int n = n_, n2 = 2 * n;
     double e[MAXN], en[MAXN], z0[N2 + 1], z1[N2 + 1], zp[N2 + 1], Lp[MAXK + 1], X = 0.0;
     double Bx[MAXM][N2], I[MAXM][MAXK], Iq[MAXN][MAXK];
     for (int i = 0; i < n; ++i) e[i] = 0.0;
     ArcFunction F;
     for (int k = 0; k < R.narcs; ++k) {
-        Arc& a = ac_;
+        Arc& a = scratch_arc_;
         if (!arc(k, R.S, R.narcs, R.t1, a)) return HUGE_VAL;
         a.x = R.x[k];
-        const SetBasis& b = *a.b;
+        const SetBasis& b = *a.basis;
         z_at(a, 0.0, z0);
         z_at(a, a.L, z1);
         for (int i = 0; i < n; ++i) X = fmax(X, fmax(fabs(z0[n + i]), fabs(z1[n + i])));
@@ -1720,7 +1720,7 @@ double GeneralSolver::costate_gap(const GeneralResult& R) {
             for (int j = 0; j < mm; ++j)
                 for (int c = 0; c < n2; ++c) {
                     double t = 0.0;
-                    for (int q = 0; q < n; ++q) t += p_->Q[l0 + j][q] * b.W[q * n2 + c];
+                    for (int q = 0; q < n; ++q) t += problem_->Q[l0 + j][q] * b.W[q * n2 + c];
                     Bx[j][c] = t;
                 }
             if (!channels(a, F, Bx, mm)) return HUGE_VAL;
@@ -1731,9 +1731,9 @@ double GeneralSolver::costate_gap(const GeneralResult& R) {
         Lp[0] = 1.0;
         for (int i = 1; i <= MAXK; ++i) Lp[i] = Lp[i - 1] * a.L / i;
         for (int j = 0; j < m_; ++j)
-            for (int i = off_[j]; i <= end_[j]; ++i) {
+            for (int i = chain_offset_[j]; i <= chain_end_[j]; ++i) {
                 double pr = 0.0, ei = 0.0;
-                for (int l = off_[j]; l <= i; ++l) {
+                for (int l = chain_offset_[j]; l <= i; ++l) {
                     const int d = i - l;
                     pr += ((d & 1) ? -1.0 : 1.0) * (Lp[d] * z0[n + l] - Iq[l][d]);
                     ei += Lp[d] * e[l];
@@ -1752,7 +1752,7 @@ double GeneralSolver::costate_gap(const GeneralResult& R) {
 
 // lambda(0)'x0 - lambda(T)'s(T)
 double GeneralSolver::end_terms(const uint16_t* seq, int N, const double* tau) const {
-    FLATMPC_PROF_SCOPE(G_GENDS);
+    FLATMPC_PROF_SCOPE(G_END_TERMS);
     double z0[N2 + 1], J = 0.0;
     z_start(seq, N, tau, 0, z0);
     for (int i = 0; i < n_; ++i) J += z0[n_ + i] * x0_[i] - zT_[n_ + i] * zT_[i];
@@ -1763,14 +1763,14 @@ double GeneralSolver::end_terms(const uint16_t* seq, int N, const double* tau) c
 // so int = 1/2 [lambda(0)'x0 - lambda(T)'s(T) - int mu'b dt] (the terminal cost: terminal_defect); mu is linear in wt
 // on a saturated arc, and int wt = sum of modal phi1 terms + the integrated polynomial.
 double GeneralSolver::cost(const uint16_t* seq, int N, const double* tau, double ends) {
-    FLATMPC_PROF_SCOPE(G_GCOST);
+    FLATMPC_PROF_SCOPE(G_COST);
     double J = ends, mub = 0.0;
     ArcFunction F;
     for (int ka = 0; ka < N; ++ka) {
         if (!seq[ka]) continue;
-        Arc& a = ac_;
+        Arc& a = scratch_arc_;
         if (!arc(ka, seq, N, tau, a)) return HUGE_VAL;
-        a.x = R_out->x[ka];
+        a.x = result_->x[ka];
         if (!channels(a, F)) return HUGE_VAL;
         double I[MAXM];                                // int_0^L wt_j
         w_integral(F, 0.0, a.L, I);
@@ -1782,37 +1782,37 @@ double GeneralSolver::cost(const uint16_t* seq, int N, const double* tau, double
             if (!(seq[ka] & (1u << keys[r]))) continue;   // active row: -mu |a|^2 = G wt + g0
             double v = g0[r] * a.L;
             for (int j = 0; j < m_; ++j) v += G[r][j] * I[j];
-            mub -= rhs_[keys[r]] * v / rownorm2_[keys[r]];
+            mub -= rhs_[keys[r]] * v / row_norm2_[keys[r]];
         }
     }
     return 0.5 * (J - mub);
 }
 
 void GeneralSolver::scale_bounds(double kap) {
-    FLATMPC_PROF_SCOPE(G_GSCALE);
-    bkap_ = kap;
-    for (int k = 0; k < 2 * m_; ++k) rhs_[k] = rhs0_[k] * kap;
+    FLATMPC_PROF_SCOPE(G_SCALE_BOUNDS);
+    bound_scale_ = kap;
+    for (int k = 0; k < 2 * m_; ++k) rhs_[k] = rhs_given_[k] * kap;
 }
 
 // max_t of (row r of the unscaled bounds) / bound along the current trajectory (exact max)
 double GeneralSolver::max_bound_ratio(const uint16_t* seq, int N, const double* tau) {
-    FLATMPC_PROF_SCOPE(G_GMAXR);
+    FLATMPC_PROF_SCOPE(G_MAX_BOUND_RATIO);
     double r = 0.0;
     ArcFunction F;
     RowFunction f;
     for (int ka = 0; ka < N; ++ka) {
-        Arc& a = ac_;
+        Arc& a = scratch_arc_;
         if (!arc(ka, seq, N, tau, a)) return HUGE_VAL;
-        a.x = R_out->x[ka];
+        a.x = result_->x[ka];
         if (!channels(a, F)) return HUGE_VAL;
         for (int k = 0; k < 2 * m_; ++k) {
-            if (!finite_[k] || !(rhs0_[k] > 0)) continue;
+            if (!bound_finite_[k] || !(rhs_given_[k] > 0)) continue;
             double G[MAXM], g0 = 0.0;                  // rows_[k] (P wt + q) / rhs0
             for (int j = 0; j < m_; ++j) {
                 double s = 0.0;
                 for (int i = 0; i < m_; ++i) s += rows_[k][i] * a.P[i][j];
-                G[j] = s / rhs0_[k];
-                g0 += rows_[k][j] * a.q[j] / rhs0_[k];
+                G[j] = s / rhs_given_[k];
+                g0 += rows_[k][j] * a.q[j] / rhs_given_[k];
             }
             row_fn(F, G, g0, f);
             // (to the box acceptance BOXTOL, in bound units: it only decides ratio <= 1 and seeds kappa)
@@ -1825,19 +1825,19 @@ double GeneralSolver::max_bound_ratio(const uint16_t* seq, int N, const double* 
 }
 
 // ---- linear BVP for fixed junction times ----
-// relation rows rel_[r] (r < n): [z coefficients (2n) | rhs (col N2) | nb sensitivity columns]
+// relation rows relation_[r] (r < n): [z coefficients (2n) | rhs (col N2) | nb sensitivity columns]
 void GeneralSolver::init_relation() {
     for (int r = 0; r < n_; ++r) {
-        for (int c = 0; c < NCOL; ++c) rel_[r][c] = 0;
-        rel_[r][r] = 1;
-        rel_[r][N2] = hom_ ? 0.0 : x0_[r];             // (refine: x0's defect enters at junction 0)
+        for (int c = 0; c < NCOL; ++c) relation_[r][c] = 0;
+        relation_[r][r] = 1;
+        relation_[r][N2] = homogeneous_sweep_ ? 0.0 : x0_[r];             // (refine: x0's defect enters at junction 0)
     }
 }
 
 // Advance the relation from the start of arc a to its end (z-space at both ends).
 bool GeneralSolver::sweep_arc(const Arc& a, int nb) {
-    FLATMPC_PROF_SCOPE(G_FSTEP);
-    const SetBasis& b = *a.b;
+    FLATMPC_PROF_SCOPE(G_SWEEP_ARC);
+    const SetBasis& b = *a.basis;
     const int n = n_, n2 = 2 * n, ns = b.ns, nc = b.nc, s1 = ns + nc;
     const int c1 = N2 + 1 + nb;
     if (nc == n2) { sweep_vertex_arc(a); return reorthonormalize(c1); }
@@ -1848,9 +1848,9 @@ bool GeneralSolver::sweep_arc(const Arc& a, int nb) {
         if (sz == 2) eu[i + 1] = E[1];
         i += sz;
     }
-    rel_times_winv(rel_, n, b.W, n2);                          // modal coordinates: rows W
+    rel_times_winv(relation_, n, b.W, n2);                          // modal coordinates: rows W
     for (int r = 0; r < n; ++r) {
-        double* t = rel_[r];
+        double* t = relation_[r];
         double d = t[N2];
         for (int j = 0; j < ns; ++j) d -= t[j] * a.yp[j];
         for (int j = s1; j < n2; ++j) d -= t[j] * a.yp[j];
@@ -1879,7 +1879,7 @@ bool GeneralSolver::sweep_arc(const Arc& a, int nb) {
     // eliminate the stable coefficients a with E_s a - eta_s = -yp_s (lower rows); the column of
     // a_i then holds the coefficients of eta_i
     double low[2][NCOL], *R[MAXN + 2], e1[MAXN + 2], e2[MAXN + 2];
-    for (int r = 0; r < n; ++r) R[r] = rel_[r];
+    for (int r = 0; r < n; ++r) R[r] = relation_[r];
     R[n] = low[0];
     R[n + 1] = low[1];
     for (int i = 0; i < ns;) {
@@ -1904,7 +1904,7 @@ bool GeneralSolver::sweep_arc(const Arc& a, int nb) {
         }
         i += sz;
     }
-    rel_times_winv_refined(rel_, n, b, n2);                        // back to z: eta = W^-1 z
+    rel_times_winv_refined(relation_, n, b, n2);                        // back to z: eta = W^-1 z
     return reorthonormalize(c1);
 }
 
@@ -1912,30 +1912,30 @@ bool GeneralSolver::sweep_arc(const Arc& a, int nb) {
 // in z directly: C' = C e^{-HL} = sum_k w_k, w_k = C (-HL)^k / k!, d' = d + sum_k (w_k f) L / (k + 1)
 // (= C int_0^L e^{-Hs} f ds). Finite sums: w_k = 0 for k >= the nilpotency index (<= 2 n).
 void GeneralSolver::sweep_vertex_arc(const Arc& a) {
-    FLATMPC_PROF_SCOPE(G_VSTEP);
+    FLATMPC_PROF_SCOPE(G_SWEEP_VERTEX_ARC);
     const int n = n_, n2 = 2 * n;
     double f[MAXM];
     for (int j = 0; j < m_; ++j) {
         double s = 0.0;
         for (int k = 0; k < m_; ++k) s += LiT_[j][k] * a.q[k];
-        f[j] = s;                                      // (Bt q) at row end_[j]
+        f[j] = s;                                      // (Bt q) at row chain_end_[j]
     }
     for (int r = 0; r < n; ++r) {
-        double* row = rel_[r];
+        double* row = relation_[r];
         double w[N2], v[N2], d = row[N2];
         for (int j = 0; j < n2; ++j) w[j] = row[j];
         for (int k = 0; k <= n2; ++k) {
             double wf = 0.0, nz = 0.0;
-            for (int j = 0; j < m_; ++j) wf += w[end_[j]] * f[j];
+            for (int j = 0; j < m_; ++j) wf += w[chain_end_[j]] * f[j];
             d += wf * a.L / (k + 1);
             if (k) for (int j = 0; j < n2; ++j) row[j] += w[j];
             for (int j = 0; j < n2; ++j) v[j] = 0.0;   // v = w H: s-part w_s A - w_l Q, l-part -w_l A^T
             for (int i = 0; i < n; ++i)
                 if (w[n + i] != 0.0)                   // (w_l vanishes after the longest chain's steps)
-                    for (int j = 0; j < n; ++j) v[j] -= w[n + i] * 0.5 * (p_->Q[i][j] + p_->Q[j][i]);
+                    for (int j = 0; j < n; ++j) v[j] -= w[n + i] * 0.5 * (problem_->Q[i][j] + problem_->Q[j][i]);
             for (int j = 0; j < m_; ++j)
-                for (int q = 0; q + 1 < p_->orders[j]; ++q) {
-                    const int i = off_[j] + q;
+                for (int q = 0; q + 1 < problem_->orders[j]; ++q) {
+                    const int i = chain_offset_[j] + q;
                     v[i + 1] += w[i];
                     v[n + i] -= w[n + i + 1];
                 }
@@ -1949,25 +1949,25 @@ void GeneralSolver::sweep_vertex_arc(const Arc& a) {
 
 // re-orthonormalise the relation rows (modified Gram-Schmidt, twice), same ops on rhs/sensitivities
 bool GeneralSolver::reorthonormalize(int c1) {
-    FLATMPC_PROF_SCOPE(G_ORTHO);
+    FLATMPC_PROF_SCOPE(G_REORTHONORMALIZE);
     const int n = n_, n2 = 2 * n;
     for (int i = 0; i < n; ++i) {
         for (int pass = 0; pass < 2; ++pass)
             for (int k = 0; k < i; ++k) {
-                const double s = dot(n2, rel_[i], rel_[k]);
-                axpy(n2, s, rel_[k], rel_[i]);
-                axpy(c1 - N2, s, rel_[k] + N2, rel_[i] + N2);
+                const double s = dot(n2, relation_[i], relation_[k]);
+                axpy(n2, s, relation_[k], relation_[i]);
+                axpy(c1 - N2, s, relation_[k] + N2, relation_[i] + N2);
             }
-        const double nn = sqrt(dot(n2, rel_[i], rel_[i]));
+        const double nn = sqrt(dot(n2, relation_[i], relation_[i]));
         if (nn == 0.0) return false;
-        for (int j = 0; j < n2; ++j) rel_[i][j] = (rel_[i][j] / nn);
-        for (int j = N2; j < c1; ++j) rel_[i][j] = (rel_[i][j] / nn);
+        for (int j = 0; j < n2; ++j) relation_[i][j] = (relation_[i][j] / nn);
+        for (int j = N2; j < c1; ++j) relation_[i][j] = (relation_[i][j] / nn);
     }
     return true;
 }
 
 // Vector-field jump (f_{j-1} - f_j)(z(tau_j)) = (Bt (vt_{j-1} - vt_j), 0): only the chain-end
-// entries end_[i] are nonzero; D[i] holds them.
+// entries chain_end_[i] are nonzero; D[i] holds them.
 void GeneralSolver::jump(const uint16_t* seq, int N, const double* tau, int j, double* D) const {
     FLATMPC_PROF_SCOPE(G_JUMP);
     double z[N2 + 1], wt[MAXM], P[MAXM][MAXM], q[MAXM], dv[MAXM];
@@ -1994,45 +1994,45 @@ void GeneralSolver::inject(int k, int b0, int nb) {
     const int col = N2 + 1 + (k - 1 - b0);
     for (int r = 0; r < n_; ++r) {
         double s = 0.0;
-        for (int i = 0; i < m_; ++i) s += rel_[r][end_[i]] * Dj_[k - 1 - b0][i];
-        rel_[r][col] += s;
+        for (int i = 0; i < m_; ++i) s += relation_[r][chain_end_[i]] * Dj_[k - 1 - b0][i];
+        relation_[r][col] += s;
     }
 }
 
 bool GeneralSolver::advance(const uint16_t* seq, int N, const double* tau, int k, int b0, int nb) {
     inject(k, b0, nb);
-    if (!defect_jump(seq, N, tau, k) || !arc(k, seq, N, tau, ac_)) return false;
-    if (hom_ || hx_) make_homogeneous(ac_);
-    return sweep_arc(ac_, nb);
+    if (!defect_jump(seq, N, tau, k) || !arc(k, seq, N, tau, scratch_arc_)) return false;
+    if (homogeneous_sweep_ || unit_x0_map_) make_homogeneous(scratch_arc_);
+    return sweep_arc(scratch_arc_, nb);
 }
 
-// plan defect at junction k of R_out->x on (seq, tau): z_k(tau_k^+) - z_{k-1}(tau_k^-); k = 0: (s_0(0) - x0, 0)
+// plan defect at junction k of result_->x on (seq, tau): z_k(tau_k^+) - z_{k-1}(tau_k^-); k = 0: (s_0(0) - x0, 0)
 bool GeneralSolver::plan_defect(const uint16_t* seq, int N, const double* tau, int k, double* d) const {
     Arc a;
     double z[N2 + 1], w[N2 + 1];
     if (!arc(k, seq, N, tau, a)) return false;
-    a.x = R_out->x[k];
+    a.x = result_->x[k];
     z_at(a, 0.0, z);
     if (k == 0)
         for (int i = 0; i < n_; ++i) { w[i] = x0_[i]; w[n_ + i] = z[n_ + i]; }
     else {
         if (!arc(k - 1, seq, N, tau, a)) return false;
-        a.x = R_out->x[k - 1];
+        a.x = result_->x[k - 1];
         z_at(a, a.L, w);
     }
     for (int i = 0; i < 2 * n_; ++i) d[i] = z[i] - w[i];
     return true;
 }
 
-// correction sweep (hom_): the relation at tau_k^+ takes the plan's defect, delta(tau_k^+) = delta(tau_k^-) - D_k
+// correction sweep (homogeneous_sweep_): the relation at tau_k^+ takes the plan's defect, delta(tau_k^+) = delta(tau_k^-) - D_k
 bool GeneralSolver::defect_jump(const uint16_t* seq, int N, const double* tau, int k) {
-    if (!hom_) return true;
+    if (!homogeneous_sweep_) return true;
     double D[N2];
     if (!plan_defect(seq, N, tau, k, D)) return false;
     for (int r = 0; r < n_; ++r) {
         double s = 0.0;
-        for (int j = 0; j < 2 * n_; ++j) s += rel_[r][j] * D[j];
-        rel_[r][N2] -= s;
+        for (int j = 0; j < 2 * n_; ++j) s += relation_[r][j] * D[j];
+        relation_[r][N2] -= s;
     }
     return true;
 }
@@ -2054,14 +2054,14 @@ bool GeneralSolver::forward(const uint16_t* seq, int N, const double* tau, int b
     if (k0 == 0) init_relation();
     for (int c = 0; c < k0 / st; ++c)
         for (int r = 0; r < n_; ++r)
-            for (int j = N2 + 1; j < w; ++j) ck_[c][r][j] = 0.0;
+            for (int j = N2 + 1; j < w; ++j) checkpoints_[c][r][j] = 0.0;
     if (k0 > 0)
         for (int r = 0; r < n_; ++r)
-            for (int c = 0; c < w; ++c) rel_[r][c] = ck_[k0 / st - 1][r][c];
+            for (int c = 0; c < w; ++c) relation_[r][c] = checkpoints_[k0 / st - 1][r][c];
     for (int k = k0; k <= N; ++k) {
         if (k > k0 && k % st == 0)
             for (int r = 0; r < n_; ++r)
-                for (int c = 0; c < w; ++c) ck_[k / st - 1][r][c] = rel_[r][c];
+                for (int c = 0; c < w; ++c) checkpoints_[k / st - 1][r][c] = relation_[r][c];
         if (k < N && !advance(seq, N, tau, k, b0, nb)) return false;
     }
     *stride = st;
@@ -2070,12 +2070,12 @@ bool GeneralSolver::forward(const uint16_t* seq, int N, const double* tau, int b
 
 // relation at tau_k^+ (start of arc k) from the nearest stored one
 bool GeneralSolver::load_relation(const uint16_t* seq, int N, const double* tau, int k, int stride, int b0, int nb) {
-    FLATMPC_PROF_SCOPE(G_LOAD);
+    FLATMPC_PROF_SCOPE(G_LOAD_RELATION);
     const int c = k / stride, w = N2 + 1 + nb;
     if (c == 0) init_relation();
     else
         for (int r = 0; r < n_; ++r) {
-            for (int j = 0; j < w; ++j) rel_[r][j] = ck_[c - 1][r][j];
+            for (int j = 0; j < w; ++j) relation_[r][j] = checkpoints_[c - 1][r][j];
         }
     for (int j = c * stride; j < k; ++j)
         if (!advance(seq, N, tau, j, b0, nb)) return false;
@@ -2089,19 +2089,19 @@ bool GeneralSolver::load_relation(const uint16_t* seq, int N, const double* tau,
 bool GeneralSolver::terminal(int nb, double* zT, const double* zp) {
     FLATMPC_PROF_SCOPE(G_TERMINAL);
     const int n = n_;
-    const bool qf = p_->has_Qf;
+    const bool qf = problem_->has_Qf;
     static const double zero[MAXN] = {};
-    const double* xf = hx_ ? zero : p_->xf;           // (solve_bvp_one_arc's map columns: homogeneous)
+    const double* xf = unit_x0_map_ ? zero : problem_->xf;           // (solve_bvp_one_arc's map columns: homogeneous)
     double cs[MAXN], cl[MAXN];
     for (int r = 0; r < n; ++r) {
-        double* row = rel_[r];
+        double* row = relation_[r];
         for (int j = 0; j < n; ++j) { cs[j] = row[j]; cl[j] = row[n + j]; }
         double d = row[N2];
         for (int j = 0; j < n; ++j) {
             if (qf) {
                 double s = cs[j], u = 0.0;
                 for (int i = 0; i < n; ++i) {
-                    const double q = 0.5 * (p_->Qf[i][j] + p_->Qf[j][i]);
+                    const double q = 0.5 * (problem_->Qf[i][j] + problem_->Qf[j][i]);
                     s += cl[i] * q;
                     u += q * (zp ? zp[i] - xf[i] : xf[i]);
                 }
@@ -2115,11 +2115,11 @@ bool GeneralSolver::terminal(int nb, double* zT, const double* zp) {
         }
         row[N2] = d;
     }
-    if (!lu_solve(&rel_[0][0], n, NCOL, &rel_[0][N2], 1 + nb, NCOL)) return false;
+    if (!lu_solve(&relation_[0][0], n, NCOL, &relation_[0][N2], 1 + nb, NCOL)) return false;
     for (int c = 0; c <= nb; ++c) {
         double z[N2];
         for (int i = 0; i < n; ++i) {
-            const double v = rel_[i][N2 + c];
+            const double v = relation_[i][N2 + c];
             if (qf) z[i] = v;
             else { z[i] = (c > 0) ? 0.0 : zp ? xf[i] - zp[i] : xf[i]; z[n + i] = v; }
         }
@@ -2127,7 +2127,7 @@ bool GeneralSolver::terminal(int nb, double* zT, const double* zp) {
             for (int i = 0; i < n; ++i) {
                 double s = 0.0;
                 for (int j = 0; j < n; ++j)
-                    s += 0.5 * (p_->Qf[i][j] + p_->Qf[j][i]) * (z[j] - ((c > 0) ? 0.0 : zp ? xf[j] - zp[j] : xf[j]));
+                    s += 0.5 * (problem_->Qf[i][j] + problem_->Qf[j][i]) * (z[j] - ((c > 0) ? 0.0 : zp ? xf[j] - zp[j] : xf[j]));
                 z[n + i] = (zp && c == 0) ? s - zp[n + i] : s;
             }
         for (int i = 0; i < 2 * n; ++i) {
@@ -2141,7 +2141,7 @@ bool GeneralSolver::terminal(int nb, double* zT, const double* zp) {
 // recover()'s end rows for refine(), in z units: W_s (E_s a - eta_s) = 0 for the rhs column (the defects it
 // corrects are z-space misfits; the modal rows weight them by W's column norms, up to 3e3 in TINY)
 void GeneralSolver::end_rows(const Arc& a, const double* eta) {
-    const SetBasis& b = *a.b;
+    const SetBasis& b = *a.basis;
     const int n2 = 2 * n_, ns = b.ns;
     double E[4], lr[N2];
     for (int r = 0; r < n2; ++r) {
@@ -2158,26 +2158,26 @@ void GeneralSolver::end_rows(const Arc& a, const double* eta) {
         for (int i = 0; i < ns; ++i) lc += b.W[r * n2 + i] * (eta[i] - a.yp[i]);
         for (int j = 0; j < ns; ++j) {                // Givens: rotate the row into R row j
             if (lr[j] == 0.0) continue;
-            const double rj = rel_[j][j], hh = sqrt(rj * rj + lr[j] * lr[j]);
+            const double rj = relation_[j][j], hh = sqrt(rj * rj + lr[j] * lr[j]);
             const double cg = rj / hh, sg = lr[j] / hh;
             for (int k = j; k < ns; ++k) {
-                const double u = rel_[j][k], w = lr[k];
-                rel_[j][k] = (cg * u + sg * w);
+                const double u = relation_[j][k], w = lr[k];
+                relation_[j][k] = (cg * u + sg * w);
                 lr[k] = -sg * u + cg * w;
             }
-            const double u = rel_[j][N2];
-            rel_[j][N2] = (cg * u + sg * lc);
+            const double u = relation_[j][N2];
+            relation_[j][N2] = (cg * u + sg * lc);
             lc = -sg * u + cg * lc;
         }
     }
 }
 
 // Backward step over arc a: given z(t1) (zb for the BVP column, Z_ for nb homogeneous
-// sensitivity columns) and the relation at t0 in rel_, solve for the arc coefficients
+// sensitivity columns) and the relation at t0 in relation_, solve for the arc coefficients
 // (-> xout for the BVP column) and replace the columns by z(t0).
 bool GeneralSolver::recover(const Arc& a, int nb, bool aff, double* xout, double* zb) {
     FLATMPC_PROF_SCOPE(G_RECOVER);
-    const SetBasis& b = *a.b;
+    const SetBasis& b = *a.basis;
     const int n = n_, n2 = 2 * n, ns = b.ns, nc = b.nc, s1 = ns + nc;
     const int ncols = aff ? 1 : nb, c0 = aff ? N2 : N2 + 1;
     if (ns > n) return false;
@@ -2213,9 +2213,9 @@ bool GeneralSolver::recover(const Arc& a, int nb, bool aff, double* xout, double
         }
     }
     // upper rows: (C W)_s a = rhs - (C W)_s yp_s - (C W)_c c - (C W)_u u0
-    rel_times_winv(rel_, n, b.W, n2);
+    rel_times_winv(relation_, n, b.W, n2);
     for (int r = 0; r < n; ++r) {
-        double* row = rel_[r];
+        double* row = relation_[r];
         for (int c = 0; c < ncols; ++c) {
             double s = row[c0 + c];
             if (aff) for (int j = 0; j < ns; ++j) s -= row[j] * a.yp[j];
@@ -2226,7 +2226,7 @@ bool GeneralSolver::recover(const Arc& a, int nb, bool aff, double* xout, double
     // QR of the upper a-part (Householder), then absorb the lower rows E_s a = eta_s - yp_s
     for (int k = 0; k < ns; ++k) {
         double v[MAXN], sg = 0.0;
-        for (int r = k; r < n; ++r) { v[r] = rel_[r][k]; sg += v[r] * v[r]; }
+        for (int r = k; r < n; ++r) { v[r] = relation_[r][k]; sg += v[r] * v[r]; }
         sg = sqrt(sg);
         if (sg == 0.0) continue;
         const double alpha = (v[k] > 0) ? -sg : sg;
@@ -2237,12 +2237,12 @@ bool GeneralSolver::recover(const Arc& a, int nb, bool aff, double* xout, double
         for (int c = k; c < c0 + ncols; ++c) {
             if (c >= ns && c < c0) continue;
             double s = 0.0;
-            for (int r = k; r < n; ++r) s += v[r] * rel_[r][c];
+            for (int r = k; r < n; ++r) s += v[r] * relation_[r][c];
             s *= 2.0 / vv;
-            for (int r = k; r < n; ++r) rel_[r][c] = (rel_[r][c] - s * v[r]);
+            for (int r = k; r < n; ++r) relation_[r][c] = (relation_[r][c] - s * v[r]);
         }
     }
-    if (hom_) end_rows(a, zb);
+    if (homogeneous_sweep_) end_rows(a, zb);
     else
         for (int i = 0; i < ns;) {
             const int sz = modal_block_exp(b.re, b.im, i, a.L, E);
@@ -2255,35 +2255,35 @@ bool GeneralSolver::recover(const Arc& a, int nb, bool aff, double* xout, double
                     lc[c] = aff ? zb[i + l] - a.yp[i + l] : (double)Z_[i + l][c];
                 for (int j = i; j < ns; ++j) {        // Givens: rotate the row into R row j
                     if (lr[j] == 0.0) continue;
-                    const double rj = rel_[j][j], hh = sqrt(rj * rj + lr[j] * lr[j]);
+                    const double rj = relation_[j][j], hh = sqrt(rj * rj + lr[j] * lr[j]);
                     const double cg = rj / hh, sg = lr[j] / hh;
                     for (int k = j; k < ns; ++k) {
-                        const double u = rel_[j][k], w = lr[k];
-                        rel_[j][k] = (cg * u + sg * w);
+                        const double u = relation_[j][k], w = lr[k];
+                        relation_[j][k] = (cg * u + sg * w);
                         lr[k] = -sg * u + cg * w;
                     }
                     for (int c = 0; c < ncols; ++c) {
-                        const double u = rel_[j][c0 + c], w = lc[c];
-                        rel_[j][c0 + c] = (cg * u + sg * w);
+                        const double u = relation_[j][c0 + c], w = lc[c];
+                        relation_[j][c0 + c] = (cg * u + sg * w);
                         lc[c] = -sg * u + cg * w;
                     }
                 }
             }
             i += sz;
         }
-    for (int c = 0; c < ncols; ++c)                    // back substitution -> a in rel_ col c0+c
+    for (int c = 0; c < ncols; ++c)                    // back substitution -> a in relation_ col c0+c
         for (int i = ns - 1; i >= 0; --i) {
-            double s = rel_[i][c0 + c];
-            for (int k = i + 1; k < ns; ++k) s -= rel_[i][k] * rel_[k][c0 + c];
-            if (rel_[i][i] == 0) return false;
-            rel_[i][c0 + c] = (s / rel_[i][i]);
+            double s = relation_[i][c0 + c];
+            for (int k = i + 1; k < ns; ++k) s -= relation_[i][k] * relation_[k][c0 + c];
+            if (relation_[i][i] == 0) return false;
+            relation_[i][c0 + c] = (s / relation_[i][i]);
         }
     // z(t0) = W (a + yp_s, c, u0)
     for (int c = 0; c < ncols; ++c) {
         double y[N2];
         for (int i = 0; i < ns; ++i) {
-            y[i] = rel_[i][c0 + c] + (aff ? a.yp[i] : 0.0);
-            if (aff && xout) xout[i] = (rel_[i][c0 + c] * b.cs[i]);
+            y[i] = relation_[i][c0 + c] + (aff ? a.yp[i] : 0.0);
+            if (aff && xout) xout[i] = (relation_[i][c0 + c] * b.cs[i]);
         }
         for (int i = ns; i < n2; ++i) y[i] = aff ? zb[i] : (double)Z_[i][c];
         matvec(b.W, n2, n2, y, t);
@@ -2295,25 +2295,25 @@ bool GeneralSolver::recover(const Arc& a, int nb, bool aff, double* xout, double
     return true;
 }
 
-// Linear BVP for fixed junction times -> arc coefficients R_out->x, zT_
+// Linear BVP for fixed junction times -> arc coefficients result_->x, zT_
 bool GeneralSolver::solve_bvp(const uint16_t* seq, int N, const double* tau) {
-    FLATMPC_PROF_SCOPE(G_BVP);
-    if (N > NA) { capfail_ = true; return false; }
-    if (N == 1 && warm_) return solve_bvp_one_arc(seq, tau);
+    FLATMPC_PROF_SCOPE(G_SOLVE_BVP);
+    if (N > NA) { capacity_exceeded_ = true; return false; }
+    if (N == 1 && warm_corrector_) return solve_bvp_one_arc(seq, tau);
     int stride;
     if (!forward(seq, N, tau, 0, 0, &stride) || !terminal(0, zT_)) return false;
     double zb[N2];
     for (int i = 0; i < 2 * n_; ++i) zb[i] = zT_[i];
     for (int k = N - 1; k >= 0; --k) {
-        if (!load_relation(seq, N, tau, k, stride, 0, 0) || !arc(k, seq, N, tau, ac_)) return false;
-        if (hx_) make_homogeneous(ac_);
-        if (!recover(ac_, 0, true, R_out->x[k], zb)) return false;
+        if (!load_relation(seq, N, tau, k, stride, 0, 0) || !arc(k, seq, N, tau, scratch_arc_)) return false;
+        if (unit_x0_map_) make_homogeneous(scratch_arc_);
+        if (!recover(scratch_arc_, 0, true, result_->x[k], zb)) return false;
         for (int i = 0; i < 2 * n_; ++i)
-            if (!isfinite(R_out->x[k][i])) return false;
+            if (!isfinite(result_->x[k][i])) return false;
     }
     for (int i = 0; i < 2 * n_; ++i)
         if (!isfinite(zT_[i])) return false;
-    if (hx_) return true;                              // (solve_bvp_one_arc's map columns: the map's affine part is refined)
+    if (unit_x0_map_) return true;                              // (solve_bvp_one_arc's map columns: the map's affine part is refined)
     // the BVP's conditioning shows in the arcs: defect corrections while the terminal residual is above its tolerance
     // and its own rounding (terminal_defect) and they lower it (each one a BVP, from the iteration budget). Here, not on the
     // final plan only: Newton must zero the junction rows of the refined arcs (g1 ww: refining only the final plan
@@ -2332,44 +2332,44 @@ bool GeneralSolver::solve_bvp(const uint16_t* seq, int N, const double* tau) {
 // map is built once per (set, bounds, T) and reused while they stay the same: a one-arc MPC plan keeps its set and its
 // length T under the shift, so only x0 changes. The plan still passes the same walk / terminal_defect / verify gates.
 bool GeneralSolver::solve_bvp_one_arc(const uint16_t* seq, const double* tau) {
-    FLATMPC_PROF_SCOPE(G_BVP1);
+    FLATMPC_PROF_SCOPE(G_SOLVE_BVP_ONE_ARC);
     const int n = n_, n2 = 2 * n;
-    bool hit = wok_ && wS_ == seq[0] && wT_ == p_->T;
-    for (int k = 0; hit && k < 2 * m_; ++k) hit = wrhs_[k] == rhs_[k];
+    bool hit = arc_map_ok_ && arc_map_set_ == seq[0] && arc_map_T_ == problem_->T;
+    for (int k = 0; hit && k < 2 * m_; ++k) hit = arc_map_rhs_[k] == rhs_[k];
     if (!hit) {
         double xs[MAXN];
         bool ok = true;
-        wok_ = warm_ = false;
+        arc_map_ok_ = warm_corrector_ = false;
         for (int i = 0; i < n; ++i) xs[i] = x0_[i];
         for (int c = 0; ok && c <= n; ++c) {
             for (int i = 0; i < n; ++i) x0_[i] = (i == c - 1) ? 1.0 : 0.0;
-            hx_ = c > 0;
+            unit_x0_map_ = c > 0;
             ok = solve_bvp(seq, 1, tau);
             for (int i = 0; ok && i < n2; ++i) {
-                if (c == 0) { wc_[0][i] = R_out->x[0][i]; wc_[1][i] = zT_[i]; }
-                else { wM_[0][i][c - 1] = R_out->x[0][i]; wM_[1][i][c - 1] = zT_[i]; }
+                if (c == 0) { arc_map_c_[0][i] = result_->x[0][i]; arc_map_c_[1][i] = zT_[i]; }
+                else { arc_map_M_[0][i][c - 1] = result_->x[0][i]; arc_map_M_[1][i][c - 1] = zT_[i]; }
             }
         }
-        hx_ = false;
-        warm_ = true;
+        unit_x0_map_ = false;
+        warm_corrector_ = true;
         for (int i = 0; i < n; ++i) x0_[i] = xs[i];
         if (!ok) return false;
-        wok_ = true;
-        wS_ = seq[0];
-        wT_ = p_->T;
-        for (int k = 0; k < 2 * m_; ++k) wrhs_[k] = rhs_[k];
+        arc_map_ok_ = true;
+        arc_map_set_ = seq[0];
+        arc_map_T_ = problem_->T;
+        for (int k = 0; k < 2 * m_; ++k) arc_map_rhs_[k] = rhs_[k];
     }
     for (int i = 0; i < n2; ++i) {
-        double s = wc_[0][i], t = wc_[1][i];
-        for (int j = 0; j < n; ++j) { s += wM_[0][i][j] * x0_[j]; t += wM_[1][i][j] * x0_[j]; }
-        R_out->x[0][i] = s;
+        double s = arc_map_c_[0][i], t = arc_map_c_[1][i];
+        for (int j = 0; j < n; ++j) { s += arc_map_M_[0][i][j] * x0_[j]; t += arc_map_M_[1][i][j] * x0_[j]; }
+        result_->x[0][i] = s;
         zT_[i] = t;
         if (!isfinite(s) || !isfinite(t)) return false;
     }
     return true;
 }
 
-// One defect correction (iterative refinement) of the BVP solution R_out->x of (seq, tau): the backward recovery
+// One defect correction (iterative refinement) of the BVP solution result_->x of (seq, tau): the backward recovery
 // fits each arc's stable part in least squares to its start relation and its end value, so the plan the arcs
 // represent misses x0, continuity and the terminal condition by the BVP's conditioning times rounding. Those
 // defects drive the same sweep without particular parts; the correction is added to the arcs, zT_ follows.
@@ -2378,23 +2378,23 @@ bool GeneralSolver::refine(const uint16_t* seq, int N, const double* tau) {
     double zp[N2 + 1], zb[N2], dT[N2], dx[N2], D[N2];
     Arc a;
     if (!arc(N - 1, seq, N, tau, a)) return false;
-    a.x = R_out->x[N - 1];
+    a.x = result_->x[N - 1];
     z_at(a, a.L, zp);
-    hom_ = true;
+    homogeneous_sweep_ = true;
     int stride;
     bool ok = forward(seq, N, tau, 0, 0, &stride) && terminal(0, zb, zp);
     for (int i = 0; i < 2 * n_; ++i) dT[i] = zb[i];
     for (int k = N - 1; ok && k >= 0; --k) {
-        ok = load_relation(seq, N, tau, k, stride, 0, 0) && arc(k, seq, N, tau, ac_);
-        if (ok) make_homogeneous(ac_);
-        ok = ok && recover(ac_, 0, true, dx, zb) && (k == 0 || plan_defect(seq, N, tau, k, D));
+        ok = load_relation(seq, N, tau, k, stride, 0, 0) && arc(k, seq, N, tau, scratch_arc_);
+        if (ok) make_homogeneous(scratch_arc_);
+        ok = ok && recover(scratch_arc_, 0, true, dx, zb) && (k == 0 || plan_defect(seq, N, tau, k, D));
         for (int i = 0; ok && i < 2 * n_; ++i) {
-            R_out->x[k][i] += dx[i];                   // (D_k is taken before arc k changes)
+            result_->x[k][i] += dx[i];                   // (D_k is taken before arc k changes)
             if (k) zb[i] += D[i];
-            ok = isfinite(R_out->x[k][i]);
+            ok = isfinite(result_->x[k][i]);
         }
     }
-    hom_ = false;
+    homogeneous_sweep_ = false;
     for (int i = 0; ok && i < 2 * n_; ++i) zT_[i] = zp[i] + dT[i];
     return ok;
 }
@@ -2402,7 +2402,7 @@ bool GeneralSolver::refine(const uint16_t* seq, int N, const double* tau) {
 // Residual rows of the junction conditions: one per switching row, evaluated on the side where
 // the row is inactive (control continuity). Returns -1 if there are more than NR.
 int GeneralSolver::junction_rows(const uint16_t* seq, int N) {
-    FLATMPC_PROF_SCOPE(G_JROWS);
+    FLATMPC_PROF_SCOPE(G_JUNCTION_ROWS);
     int nr = 0;
     for (int j = 1; j < N; ++j) {
         const uint16_t L = seq[j - 1], Rr = seq[j], X = (uint16_t)(L ^ Rr);
@@ -2414,19 +2414,19 @@ int GeneralSolver::junction_rows(const uint16_t* seq, int N) {
             const int nk = switching_rows(side, keys, Gs, gs);
             for (int q = 0; q < nk; ++q)
                 if (keys[q] == key) {
-                    if (nr >= NR) { capfail_ = true; return -1; }
-                    jq_[nr] = (int8_t)j;
-                    jk_[nr] = (int8_t)key;
+                    if (nr >= NR) { capacity_exceeded_ = true; return -1; }
+                    row_junction_[nr] = (int8_t)j;
+                    row_key_[nr] = (int8_t)key;
                     ++nr;
                 }
         }
     }
-    nr_ = nr;
+    num_rows_ = nr;
     return nr;
 }
 
 bool GeneralSolver::junction_row(const uint16_t* seq, int q, double G[MAXM], double* g0) const {
-    const int j = jq_[q], key = jk_[q];
+    const int j = row_junction_[q], key = row_key_[q];
     const uint16_t side = (seq[j] & (1u << key)) ? seq[j - 1] : seq[j];
     int keys[2 * MAXM];
     double Gs[2 * MAXM][MAXM], gs[2 * MAXM];
@@ -2443,12 +2443,12 @@ bool GeneralSolver::junction_row(const uint16_t* seq, int q, double G[MAXM], dou
 }
 
 double GeneralSolver::junction_residual(const uint16_t* seq, int N, const double* tau, double* rv) const {
-    FLATMPC_PROF_SCOPE(G_RESID);
+    FLATMPC_PROF_SCOPE(G_JUNCTION_RESIDUAL);
     double mx = 0.0;
-    for (int q = 0; q < nr_; ++q) {
+    for (int q = 0; q < num_rows_; ++q) {
         double z[N2 + 1], wt[MAXM], G[MAXM], g0 = 0.0;
         junction_row(seq, q, G, &g0);
-        z_start(seq, N, tau, jq_[q], z);
+        z_start(seq, N, tau, row_junction_[q], z);
         wt_at(z + n_, wt);
         double v = g0;
         for (int c = 0; c < m_; ++c) v += G[c] * wt[c];
@@ -2461,7 +2461,7 @@ double GeneralSolver::junction_residual(const uint16_t* seq, int N, const double
 // Jacobian of the junction residuals w.r.t. the junction times (implicit part): moving tau_j
 // injects the jump D_j into the homogeneous BVP. Columns in blocks of NB -> J_.
 bool GeneralSolver::sensitivities(const uint16_t* seq, int N, const double* tau) {
-    FLATMPC_PROF_SCOPE(G_SENS);
+    FLATMPC_PROF_SCOPE(G_SENSITIVITIES);
     const int nj = N - 1;
     for (int b0 = 0; b0 < nj; b0 += NB) {
         const int nb = (nj - b0 < NB) ? nj - b0 : NB;
@@ -2470,8 +2470,8 @@ bool GeneralSolver::sensitivities(const uint16_t* seq, int N, const double* tau)
         if (!forward(seq, N, tau, b0, nb, &stride) || !terminal(nb, nullptr)) return false;
         for (int k = N - 1; k >= 0; --k) {
             if (k + 1 <= N - 1)                        // Z_ = dz(tau_{k+1}^-): rows of junction k+1
-                for (int q = 0; q < nr_; ++q) {
-                    if (jq_[q] != k + 1) continue;
+                for (int q = 0; q < num_rows_; ++q) {
+                    if (row_junction_[q] != k + 1) continue;
                     double G[MAXM], g0;
                     junction_row(seq, q, G, &g0);
                     for (int c = 0; c < nb; ++c) {
@@ -2482,11 +2482,11 @@ bool GeneralSolver::sensitivities(const uint16_t* seq, int N, const double* tau)
                         J_[q][b0 + c] = (real)v;
                     }
                 }
-            if (!load_relation(seq, N, tau, k, stride, b0, nb) || !arc(k, seq, N, tau, ac_)) return false;
-            if (!recover(ac_, nb, false, nullptr, nullptr)) return false;
+            if (!load_relation(seq, N, tau, k, stride, b0, nb) || !arc(k, seq, N, tau, scratch_arc_)) return false;
+            if (!recover(scratch_arc_, nb, false, nullptr, nullptr)) return false;
             if (k >= 1 && k - 1 >= b0 && k - 1 < b0 + nb)    // left limit at tau_k
                 for (int i = 0; i < m_; ++i)
-                    Z_[end_[i]][k - 1 - b0] = (real)(Z_[end_[i]][k - 1 - b0] - Dj_[k - 1 - b0][i]);
+                    Z_[chain_end_[i]][k - 1 - b0] = (real)(Z_[chain_end_[i]][k - 1 - b0] - Dj_[k - 1 - b0][i]);
         }
     }
     return true;
@@ -2502,7 +2502,7 @@ uint16_t GeneralSolver::swapped_set(const uint16_t* seq, int N, int j) const {
     for (uint16_t x = D; x; x &= (uint16_t)(x - 1)) ++nd;
     if (!(nd == 2 && one && (first & D) == first)) return 0xFFFFu;
     const uint16_t Mn = (uint16_t)(A ^ (D & ~first));
-    return valid_set(Mn, m_, finite_) ? Mn : 0xFFFFu;
+    return valid_set(Mn, m_, bound_finite_) ? Mn : 0xFFFFu;
 }
 
 // Exact event: arc j shrinks to zero length along a Newton step. Equal neighbours -> merge
@@ -2528,7 +2528,7 @@ void GeneralSolver::collapse(uint16_t* seq, int* N, double* tau, int j) const {
     if (Mn != 0xFFFFu) {
         seq[j] = Mn;
         tau[j - 1] = mid;
-        tau[j] = mid + 2 * TEPS * p_->T;   // just above the gap: Newton sizes the swapped arc
+        tau[j] = mid + 2 * TEPS * problem_->T;   // just above the gap: Newton sizes the swapped arc
         return;
     }
     for (int k = j; k + 1 < n; ++k) seq[k] = seq[k + 1];
@@ -2554,29 +2554,29 @@ bool GeneralSolver::cross(const uint16_t* seq, int N, const double* tn, uint16_t
         t[j - 1] = t[j];
         t[j] = x;
     }
-    const double gap = TEPS * p_->T;
+    const double gap = TEPS * problem_->T;
     double pv = 0.0;
     for (int j = 0; j + 1 < N; ++j) {
         if (!(t[j] - pv > gap)) return false;
         pv = t[j];
     }
-    return p_->T - pv > gap;
+    return problem_->T - pv > gap;
 }
 
 // explicit part of d r_q / d tau_k: the evaluation point moves, z(tau_k^-)' = zdot, whose lambda
 // part -Q s - A^T lambda is the same on both sides
 double GeneralSolver::explicit_term(const uint16_t* seq, int N, const double* tau, int q) const {
-    FLATMPC_PROF_SCOPE(G_EXPL);
-    const int k = jq_[q];
+    FLATMPC_PROF_SCOPE(G_EXPLICIT_TERM);
+    const int k = row_junction_[q];
     double z[N2 + 1], ld[MAXN], wt[MAXM], G[MAXM], g0, v = 0.0;
     z_start(seq, N, tau, k, z);
     for (int i = 0; i < n_; ++i) {
         double s = 0.0;
-        for (int j = 0; j < n_; ++j) s -= 0.5 * (p_->Q[i][j] + p_->Q[j][i]) * z[j];
+        for (int j = 0; j < n_; ++j) s -= 0.5 * (problem_->Q[i][j] + problem_->Q[j][i]) * z[j];
         ld[i] = s;
     }
     for (int j = 0; j < m_; ++j)
-        for (int rr = 0; rr + 1 < p_->orders[j]; ++rr) ld[off_[j] + rr + 1] -= z[n_ + off_[j] + rr];
+        for (int rr = 0; rr + 1 < problem_->orders[j]; ++rr) ld[chain_offset_[j] + rr + 1] -= z[n_ + chain_offset_[j] + rr];
     wt_at(ld, wt);
     junction_row(seq, q, G, &g0);
     for (int c = 0; c < m_; ++c) v += G[c] * wt[c];
@@ -2586,21 +2586,21 @@ double GeneralSolver::explicit_term(const uint16_t* seq, int N, const double* ta
 // Newton on the junction times with exact derivatives. Arc collapse inside a step is an exact
 // event. Fails fast when the residual does not contract. seq/N/tau are updated in place.
 bool GeneralSolver::junction_newton(uint16_t* seq, int* Np, double* tau, int* its) {
-    FLATMPC_PROF_SCOPE(G_NEWTON);
+    FLATMPC_PROF_SCOPE(G_JUNCTION_NEWTON);
     *its = 0;
-    rres_ = 0.0;
+    junction_residual_max_ = 0.0;
     int N = *Np;
     if (!solve_bvp(seq, N, tau)) return false;
     int nr = junction_rows(seq, N);
     if (nr < 0) return false;
     if (nr == 0) return true;
     double r[NR], rn[NR], tn[NA], d[NR];
-    double& rmax = rres_;                              // the walk's junction time uncertainty uses it (event_walk)
+    double& rmax = junction_residual_max_;                              // the walk's junction time uncertainty uses it (event_walk)
     rmax = junction_residual(seq, N, tau, r);
     // a homotopy step inside the true bounds only hands the walk its structure and the next step its start: the walk
     // certifies a plan whose rows are within BOXTOL R (the loosest row tolerance the verification accepts, and the
-    // walk's junction times carry rres_). Only the plan at the true bounds is solved to GTOL.
-    const double tol = (bkap_ > 1.0 ? BOXTOL : GTOL) * R_, gap = TEPS * p_->T;
+    // walk's junction times carry junction_residual_max_). Only the plan at the true bounds is solved to GTOL.
+    const double tol = (bound_scale_ > 1.0 ? BOXTOL : GTOL) * R_, gap = TEPS * problem_->T;
     double prev = HUGE_VAL, hv[NJ], hvv[NJ];
     int bad = 0;
     bool fact = false;                                // J_ holds the QR of the current structure's J
@@ -2629,10 +2629,10 @@ bool GeneralSolver::junction_newton(uint16_t* seq, int* Np, double* tau, int* it
                 for (int q = k + 1; q < nr; ++q) J_[q][nj] = (real)(J_[q][nj] - s * J_[q][k]);
             }
         } else {
-        FLATMPC_PROF_SCOPE(N_SENSQR);
+        FLATMPC_PROF_SCOPE(N_SENS_QR);
         if (nr < nj || !sensitivities(seq, N, tau)) { *Np = N; return false; }
         for (int q = 0; q < nr; ++q) {
-            const int k = jq_[q];
+            const int k = row_junction_[q];
             J_[q][k - 1] = (real)(J_[q][k - 1] + explicit_term(seq, N, tau, q));
             J_[q][nj] = (real)(-r[q]);
         }
@@ -2686,7 +2686,7 @@ bool GeneralSolver::junction_newton(uint16_t* seq, int* Np, double* tau, int* it
         double amax = 1.0;
         int jc = -1;
         for (int j = 0; j <= nj; ++j) {
-            const double L = ((j == nj) ? p_->T : tau[j]) - ((j == 0) ? 0.0 : tau[j - 1]);
+            const double L = ((j == nj) ? problem_->T : tau[j]) - ((j == 0) ? 0.0 : tau[j - 1]);
             const double dL = ((j == nj) ? 0.0 : d[j]) - ((j == 0) ? 0.0 : d[j - 1]);
             if (dL < 0 && L + dL <= gap && L / -dL < amax) { amax = L / -dL; jc = j; }
         }
@@ -2694,11 +2694,11 @@ bool GeneralSolver::junction_newton(uint16_t* seq, int* Np, double* tau, int* it
         // only re-sorts the same unknowns (cross()), so the step is judged by the merit line search like any other
         // instead of stopping at the crossing without a merit test (measured: such events, swapped back and forth, took
         // most of the corrector's fresh Jacobians). Events are left for deaths (no swap partner) and the warm path.
-        if (jc >= 0 && !warm_ && swapped_set(seq, N, jc) != 0xFFFFu) {
-            FLATMPC_PROF_SCOPE(N_LSEARCH);
+        if (jc >= 0 && !warm_corrector_ && swapped_set(seq, N, jc) != 0xFFFFu) {
+            FLATMPC_PROF_SCOPE(N_LINE_SEARCH);
             double ad = HUGE_VAL;                       // first event that is not a swap: the step stops short of it
             for (int j = 0; j <= nj; ++j) {
-                const double L = ((j == nj) ? p_->T : tau[j]) - ((j == 0) ? 0.0 : tau[j - 1]);
+                const double L = ((j == nj) ? problem_->T : tau[j]) - ((j == 0) ? 0.0 : tau[j - 1]);
                 const double dL = ((j == nj) ? 0.0 : d[j]) - ((j == 0) ? 0.0 : d[j - 1]);
                 if (dL < 0 && L + dL <= gap && L / -dL < ad && swapped_set(seq, N, j) == 0xFFFFu) ad = L / -dL;
             }
@@ -2720,7 +2720,7 @@ bool GeneralSolver::junction_newton(uint16_t* seq, int* Np, double* tau, int* it
                 for (int j = 0; j < N; ++j) { same = same && sq[j] == seq[j]; seq[j] = sq[j]; }
                 for (int j = 0; j < nj; ++j) tau[j] = t2[j];
                 for (int q = 0; q < nr; ++q) r[q] = rn[q];
-                if (!same) { ++events_; fact = false; }
+                if (!same) { ++num_events_; fact = false; }
                 if (diverged(false)) { *Np = N; return false; }
                 continue;
             }
@@ -2737,8 +2737,8 @@ bool GeneralSolver::junction_newton(uint16_t* seq, int* Np, double* tau, int* it
             double pv = 0.0;
             bool ok = true;
             for (int j = 0; j + 1 < N; ++j) { ok = ok && tau[j] > pv; pv = tau[j]; }
-            ok = ok && p_->T > pv && solve_bvp(seq, N, tau) && (nr = junction_rows(seq, N)) >= 0;
-            if (!ok) {                                // restore the iterate (callers walk R_out->x)
+            ok = ok && problem_->T > pv && solve_bvp(seq, N, tau) && (nr = junction_rows(seq, N)) >= 0;
+            if (!ok) {                                // restore the iterate (callers walk result_->x)
                 N = N0;
                 for (int j = 0; j < N; ++j) seq[j] = sq[j];
                 for (int j = 0; j < nj; ++j) tau[j] = tn[j];
@@ -2747,7 +2747,7 @@ bool GeneralSolver::junction_newton(uint16_t* seq, int* Np, double* tau, int* it
                 *Np = N;
                 return false;
             }
-            ++events_;
+            ++num_events_;
             fact = false;
             if (nr == 0) { *Np = N; return true; }
             rmax = junction_residual(seq, N, tau, r);
@@ -2755,7 +2755,7 @@ bool GeneralSolver::junction_newton(uint16_t* seq, int* Np, double* tau, int* it
             bad = 0;
             continue;
         }
-        FLATMPC_PROF_SCOPE(N_LSEARCH);
+        FLATMPC_PROF_SCOPE(N_LINE_SEARCH);
         double alpha = 1.0;
         bool acc = false;
         while (steps(alpha)) {
@@ -2768,7 +2768,7 @@ bool GeneralSolver::junction_newton(uint16_t* seq, int* Np, double* tau, int* it
             }
             alpha *= 0.5;
         }
-        FLATMPC_PROF_END(N_LSEARCH);
+        FLATMPC_PROF_END(N_LINE_SEARCH);
         if (!acc && chord && solve_bvp(seq, N, tau)) { fact = false; continue; }   // retry with a fresh J
         if (!acc) {
             solve_bvp(seq, N, tau);                         // restore the state of tau
@@ -2785,24 +2785,24 @@ bool GeneralSolver::junction_newton(uint16_t* seq, int* Np, double* tau, int* it
     *Np = N;
     // Cold solve: the iteration limit with the residual within BOXTOL R is a stall at the BVP's noise as above (measured:
     // the board's nominal TINY cold solve hit the limit at 1.5 GTOL R and rejected that homotopy step)
-    return rmax <= tol || (!warm_ && rmax <= BOXTOL * R_);
+    return rmax <= tol || (!warm_corrector_ && rmax <= BOXTOL * R_);
 }
 
-// Exact event walk along the current BVP solution -> wseq_/wtau_ (round-off chatter removed)
+// Exact event walk along the current BVP solution -> walk_seq_/walk_tau_ (round-off chatter removed)
 bool GeneralSolver::propose(const uint16_t* seq, int N, const double* tau, int* ndeg) {
     FLATMPC_PROF_SCOPE(G_PROPOSE);
-    // jd: the walk reads the left arc, Newton's rres_ the right (here, not in event_walk: its frame would stack on event_walk's)
-    const double jd = p_->has_bounds ? junction_defect(seq, N, tau) : 0.0;
+    // jd: the walk reads the left arc, Newton's junction_residual_max_ the right (here, not in event_walk: its frame would stack on event_walk's)
+    const double jd = problem_->has_bounds ? junction_defect(seq, N, tau) : 0.0;
     if (jd != jd || !event_walk(seq, N, tau, jd, ndeg)) return false;
-    for (int i = 1; i + 1 < wn_;) {
-        const double len = wtau_[i] - wtau_[i - 1];
+    for (int i = 1; i + 1 < num_walk_arcs_;) {
+        const double len = walk_tau_[i] - walk_tau_[i - 1];
         // shortcut: 1e-10 T not derived. The ends' time uncertainty wdt (event level at kappa > 1 is BOXTOL R: up to 1e-4 T)
         // removed arcs being born (lost 13/720); TEPS T is a no-op (the walk groups events at TEPS T). Upgrade: the time
         // the rows' own rounding (not their event level) gives.
-        if (len < 1e-10 * p_->T && wseq_[i - 1] == wseq_[i + 1]) {
-            for (int k = i; k + 2 < wn_; ++k) wseq_[k] = wseq_[k + 2];
-            for (int k = i - 1; k + 2 < wn_ - 1; ++k) { wtau_[k] = wtau_[k + 2]; wdt_[k] = wdt_[k + 2]; }
-            wn_ -= 2;
+        if (len < 1e-10 * problem_->T && walk_seq_[i - 1] == walk_seq_[i + 1]) {
+            for (int k = i; k + 2 < num_walk_arcs_; ++k) walk_seq_[k] = walk_seq_[k + 2];
+            for (int k = i - 1; k + 2 < num_walk_arcs_ - 1; ++k) { walk_tau_[k] = walk_tau_[k + 2]; walk_tau_error_[k] = walk_tau_error_[k + 2]; }
+            num_walk_arcs_ -= 2;
         } else {
             ++i;
         }
@@ -2810,108 +2810,108 @@ bool GeneralSolver::propose(const uint16_t* seq, int N, const double* tau, int* 
     return true;
 }
 
-// Corrector at a fixed bound scale from the predicted structure aseq_/atau_: Newton on tau, then
-// the exact walk; repeat with the walked structure (at most `rounds` times). On failure aseq_/atau_
+// Corrector at a fixed bound scale from the predicted structure pred_seq_/pred_tau_: Newton on tau, then
+// the exact walk; repeat with the walked structure (at most `rounds` times). On failure pred_seq_/pred_tau_
 // hold the last iterate's structure.
 bool GeneralSolver::correct(int* its, int* outer, int* ndeg, int rounds) {
     FLATMPC_PROF_SCOPE(G_CORRECT);
     uint16_t seq[NA];
     double tau[NA];
-    int N = an_, retry = (rounds > 3) ? rounds : 1;   // walks after a failed Newton (warm: every round)
-    for (int i = 0; i < N; ++i) seq[i] = aseq_[i];
-    for (int i = 0; i + 1 < N; ++i) tau[i] = atau_[i];
+    int N = num_pred_arcs_, retry = (rounds > 3) ? rounds : 1;   // walks after a failed Newton (warm: every round)
+    for (int i = 0; i < N; ++i) seq[i] = pred_seq_[i];
+    for (int i = 0; i + 1 < N; ++i) tau[i] = pred_tau_[i];
     bool ok = true;
     for (int o = 0; o < rounds && ok; ++o) {
         int k = 0;
         ok = junction_newton(seq, &N, tau, &k);
         *its += k;
-        if (!ok && (infeas_ || budget_ <= 0 || retry-- == 0 || (o > 0 && rounds <= 3))) break;
+        if (!ok && (infeasible_ || budget_ <= 0 || retry-- == 0 || (o > 0 && rounds <= 3))) break;
         ok = propose(seq, N, tau, ndeg);
         if (!ok) break;
-        bool same = (wn_ == N);
+        bool same = (num_walk_arcs_ == N);
         for (int i = 0; same && i < N; ++i) {
-            if (wseq_[i] != seq[i]) same = false;
-            if (i > 0 && fabs(wtau_[i - 1] - tau[i - 1]) > wdt_[i - 1]) same = false;
+            if (walk_seq_[i] != seq[i]) same = false;
+            if (i > 0 && fabs(walk_tau_[i - 1] - tau[i - 1]) > walk_tau_error_[i - 1]) same = false;
         }
         if (same) {
-            cert_ = true;
-            an_ = N;
-            for (int i = 0; i < N; ++i) aseq_[i] = seq[i];
-            for (int i = 0; i + 1 < N; ++i) atau_[i] = tau[i];
+            certified_ = true;
+            num_pred_arcs_ = N;
+            for (int i = 0; i < N; ++i) pred_seq_[i] = seq[i];
+            for (int i = 0; i + 1 < N; ++i) pred_tau_[i] = tau[i];
             return true;
         }
         if (budget_ <= 0) { ok = false; break; }        // cap: return the Newton iterate
-        N = wn_;
-        for (int i = 0; i < N; ++i) seq[i] = wseq_[i];
-        for (int i = 0; i + 1 < N; ++i) tau[i] = wtau_[i];
+        N = num_walk_arcs_;
+        for (int i = 0; i < N; ++i) seq[i] = walk_seq_[i];
+        for (int i = 0; i + 1 < N; ++i) tau[i] = walk_tau_[i];
         ++*outer;
     }
-    an_ = N;
-    for (int i = 0; i < N; ++i) aseq_[i] = seq[i];
-    for (int i = 0; i + 1 < N; ++i) atau_[i] = tau[i];
+    num_pred_arcs_ = N;
+    for (int i = 0; i < N; ++i) pred_seq_[i] = seq[i];
+    for (int i = 0; i + 1 < N; ++i) pred_tau_[i] = tau[i];
     return false;
 }
 
 void GeneralSolver::begin(GeneralResult& R, int max_its) {
-    R_out = &R;
+    result_ = &R;
     R.iterations = R.outer_iterations = R.degenerate_events = 0;
     R.cost = R.residual = R.pmp_violation = HUGE_VAL;
     R.converged = false;
     R.failure = nullptr;
-    for (int k = 0; k < 2 * m_; ++k) rhs_[k] = rhs0_[k];
-    bkap_ = 1.0;
-    events_ = 0;
-    capfail_ = false;
+    for (int k = 0; k < 2 * m_; ++k) rhs_[k] = rhs_given_[k];
+    bound_scale_ = 1.0;
+    num_events_ = 0;
+    capacity_exceeded_ = false;
     budget_ = max_its;
-    cert_ = infeas_ = false;
-    wthr_ = wrat_ = rres_ = 0.0;
-    jbnd_ = NAN;                                       // diverged() computes it on first use
-    bkey_ = 0xFFFFu;
+    certified_ = infeasible_ = false;
+    walk_max_level_ = walk_max_ratio_ = junction_residual_max_ = 0.0;
+    costate_bound_ = NAN;                                       // diverged() computes it on first use
+    missing_basis_key_ = 0xFFFFu;
 }
 
 // "basis/dichotomy failed for key k" when a basis was missing (BasisLookup returned null), "basis table does not match the
 // problem" on a hash mismatch, else null
 const char* GeneralSolver::basis_failure() {
-    if (bkey_ == 0xFFFFu) return nullptr;
-    if (bkey_ == 0x8000u) return FLATMPC_STR("basis table does not match the problem");
+    if (missing_basis_key_ == 0xFFFFu) return nullptr;
+    if (missing_basis_key_ == 0x8000u) return FLATMPC_STR("basis table does not match the problem");
     static const char pre[] = "basis/dichotomy failed for key ";
-    int i = 0, k = bkey_;
-    for (; pre[i]; ++i) why_[i] = pre[i];
+    int i = 0, k = missing_basis_key_;
+    for (; pre[i]; ++i) failure_text_[i] = pre[i];
     char d[6];
     int nd = 0;
     do { d[nd++] = (char)('0' + k % 10); k /= 10; } while (k);
-    while (nd) why_[i++] = d[--nd];
-    why_[i] = 0;
-    return why_;
+    while (nd) failure_text_[i++] = d[--nd];
+    failure_text_[i] = 0;
+    return failure_text_;
 }
 
 bool GeneralSolver::solve(GeneralResult& R) { return cold(R, MAX_GEN_ITS); }
 
 bool GeneralSolver::cold(GeneralResult& R, int max_its) {
     FLATMPC_PROF_SCOPE(G_COLD);
-    warm_ = false;
+    warm_corrector_ = false;
     begin(R, max_its);
     R.narcs = 0;
-    if (!x0ok_) { R.failure = FLATMPC_STR("non-finite x0"); return false; }
+    if (!x0_ok_) { R.failure = FLATMPC_STR("non-finite x0"); return false; }
     int its = 0, outer = 0, ndeg = 0, nsteps = 0;
-    an_ = 1;
-    aseq_[0] = 0;
+    num_pred_arcs_ = 1;
+    pred_seq_[0] = 0;
     bool conv = false;
     const char* why = nullptr;
-    if (!solve_bvp(aseq_, 1, atau_)) {
-        R.failure = basis_failure() ? basis_failure() : p_->has_Qf ? FLATMPC_STR("linear BVP singular (ill-conditioned data?)")
+    if (!solve_bvp(pred_seq_, 1, pred_tau_)) {
+        R.failure = basis_failure() ? basis_failure() : problem_->has_Qf ? FLATMPC_STR("linear BVP singular (ill-conditioned data?)")
                                                    : FLATMPC_STR("linear BVP singular (infeasible endpoint?)");
         return false;
     }
-    if (!p_->has_bounds) {
-        cert_ = conv = true;
+    if (!problem_->has_bounds) {
+        certified_ = conv = true;
     } else {
-        const double ratio = max_bound_ratio(aseq_, 1, atau_);
+        const double ratio = max_bound_ratio(pred_seq_, 1, pred_tau_);
         if (!(ratio < HUGE_VAL)) { R.failure = FLATMPC_STR("non-finite trajectory"); return false; }
-        if (ratio <= 1.0 && propose(aseq_, 1, atau_, &ndeg))
-            cert_ = conv = (wn_ == 1 && wseq_[0] == 0);
+        if (ratio <= 1.0 && propose(pred_seq_, 1, pred_tau_, &ndeg))
+            certified_ = conv = (num_walk_arcs_ == 1 && walk_seq_[0] == 0);
         if (!conv && diverged(true))                 // (the plain solution is the PMP point of its own bound scale)
-            why = infeas_ ? FLATMPC_STR("infeasible endpoint (no feasible input)") : FLATMPC_STR("costate diverged (ill-conditioned: |x0| too large?)");
+            why = infeasible_ ? FLATMPC_STR("infeasible endpoint (no feasible input)") : FLATMPC_STR("costate diverged (ill-conditioned: |x0| too large?)");
         if (!conv && !why) {
             // homotopy in the bound scale kappa: exact collapse events inside
             // the tau-Newton, secant predictor, step halving on failure
@@ -2921,58 +2921,58 @@ bool GeneralSolver::cold(GeneralResult& R, int max_its) {
             // shortcut: policy: the first step is the whole way (ratio <= KAP_PLAIN) or a third of it: steps vs failed correctors
             double dl = xlog(kap) * ((ratio <= KAP_PLAIN) ? 1.0 : 1.0 / 3.0);
             scale_bounds(kap);
-            if (!solve_bvp(aseq_, 1, atau_)) { R.failure = FLATMPC_STR("linear BVP failed"); return false; }
-            hn_ = 0;
+            if (!solve_bvp(pred_seq_, 1, pred_tau_)) { R.failure = FLATMPC_STR("linear BVP failed"); return false; }
+            num_hom_arcs_ = 0;
             bool capped = false;
             uint16_t sseq[NA];
             double stau[NA];
             for (;;) {
                 if (kap == 1.0) { conv = true; break; }
-                if (infeas_ || diverged(true)) { why = infeas_ ? FLATMPC_STR("infeasible endpoint (no feasible input)") : FLATMPC_STR("costate diverged (ill-conditioned: |x0| too large?)"); break; }
+                if (infeasible_ || diverged(true)) { why = infeasible_ ? FLATMPC_STR("infeasible endpoint (no feasible input)") : FLATMPC_STR("costate diverged (ill-conditioned: |x0| too large?)"); break; }
                 if (budget_ <= 0) { why = FLATMPC_STR("iteration cap reached"); break; }
                 // a step below BOXTOL moves every bound by less than the box acceptance (relative): no progress it can certify
                 if (dl < BOXTOL) { why = capped ? FLATMPC_STR("arc capacity NA exceeded")
-                                         : p_->has_Qf ? FLATMPC_STR("homotopy stalled at bound scale > 1 (ill-conditioned: |x0| too large?)")
+                                         : problem_->has_Qf ? FLATMPC_STR("homotopy stalled at bound scale > 1 (ill-conditioned: |x0| too large?)")
                                                       : FLATMPC_STR("homotopy stalled at bound scale > 1 (bounds infeasible?)"); break; }
-                const int sn = an_;
-                for (int i = 0; i < sn; ++i) sseq[i] = aseq_[i];
-                for (int i = 0; i + 1 < sn; ++i) stau[i] = atau_[i];
+                const int sn = num_pred_arcs_;
+                for (int i = 0; i < sn; ++i) sseq[i] = pred_seq_[i];
+                for (int i = 0; i + 1 < sn; ++i) stau[i] = pred_tau_[i];
                 const double kt = fmax(1.0, kap * xexp(-dl));
                 scale_bounds(kt);
                 ++nsteps;
-                bool same = (hn_ == sn);
-                for (int i = 0; same && i < sn; ++i) same = (hseq_[i] == sseq[i]);
+                bool same = (num_hom_arcs_ == sn);
+                for (int i = 0; same && i < sn; ++i) same = (hom_seq_[i] == sseq[i]);
                 if (same) {                                  // secant predictor
                     double pv = 0.0;
                     bool ord = true;
                     for (int i = 0; i + 1 < sn; ++i) {
-                        const double t = stau[i] + (stau[i] - htau_[i]) / (kap - hkap_) * (kt - kap);
-                        atau_[i] = t;
+                        const double t = stau[i] + (stau[i] - hom_tau_[i]) / (kap - hom_scale_) * (kt - kap);
+                        pred_tau_[i] = t;
                         if (!(t > pv)) ord = false;
                         pv = t;
                     }
-                    if (!ord || !(p_->T > pv))
-                        for (int i = 0; i + 1 < sn; ++i) atau_[i] = stau[i];
+                    if (!ord || !(problem_->T > pv))
+                        for (int i = 0; i + 1 < sn; ++i) pred_tau_[i] = stau[i];
                 }
                 // shortcut: policy: 3 Newton+walk rounds per step (one walk after a failed Newton); more rounds per step vs shorter steps
                 if (correct(&its, &outer, &ndeg, 3)) {
-                    hn_ = sn;
-                    for (int i = 0; i < sn; ++i) hseq_[i] = sseq[i];
-                    for (int i = 0; i + 1 < sn; ++i) htau_[i] = stau[i];
-                    hkap_ = kap;
+                    num_hom_arcs_ = sn;
+                    for (int i = 0; i < sn; ++i) hom_seq_[i] = sseq[i];
+                    for (int i = 0; i + 1 < sn; ++i) hom_tau_[i] = stau[i];
+                    hom_scale_ = kap;
                     kap = kt;
                     dl *= 1.5;                          // shortcut: policy: growth after a success, fewer steps vs more rejections
                 } else {
                     // a walk past NA arcs from a corrector's iterate rejects this step, like any failed corrector: the
                     // plan at a shorter step may fit (measured: TINY loop x0 #2 on the board sizes). Reported if the steps stall on it.
-                    capped = capfail_;                  // the last rejection names the stall
-                    capfail_ = false;
+                    capped = capacity_exceeded_;                  // the last rejection names the stall
+                    capacity_exceeded_ = false;
                     dl *= 0.5;                          // shortcut: policy: cut after a rejection, faster recovery vs more retries
                     scale_bounds(kap);
-                    an_ = sn;
-                    for (int i = 0; i < sn; ++i) aseq_[i] = sseq[i];
-                    for (int i = 0; i + 1 < sn; ++i) atau_[i] = stau[i];
-                    if (!solve_bvp(aseq_, an_, atau_)) { why = FLATMPC_STR("linear BVP failed (bounds infeasible?)"); break; }
+                    num_pred_arcs_ = sn;
+                    for (int i = 0; i < sn; ++i) pred_seq_[i] = sseq[i];
+                    for (int i = 0; i + 1 < sn; ++i) pred_tau_[i] = stau[i];
+                    if (!solve_bvp(pred_seq_, num_pred_arcs_, pred_tau_)) { why = FLATMPC_STR("linear BVP failed (bounds infeasible?)"); break; }
                 }
             }
         }
@@ -2991,32 +2991,32 @@ bool GeneralSolver::cold(GeneralResult& R, int max_its) {
 bool GeneralSolver::solve_warm(GeneralResult& R, int max_its, double dt) {
     FLATMPC_PROF_SCOPE(G_WARM);
     if (!isfinite(dt)) { R.converged = false; R.failure = FLATMPC_STR("dt not finite"); return false; }
-    if (R.narcs < 1 || R.narcs > NA || !x0ok_ || (!R.converged && !(R.pmp_violation <= WRESET * R_)))
+    if (R.narcs < 1 || R.narcs > NA || !x0_ok_ || (!R.converged && !(R.pmp_violation <= WRESET * R_)))
         return cold(R, max_its);
     FLATMPC_PROF_SCOPE(G_SHIFT);
-    const double T = p_->T;
-    an_ = 0;
+    const double T = problem_->T;
+    num_pred_arcs_ = 0;
     for (int k = 0; k < R.narcs; ++k) {
         const bool last = (k == R.narcs - 1);
         const double t1 = last ? T : R.t1[k] - dt;
         if (!last && t1 <= TEPS * T) continue;         // this arc has ended (to rounding; Newton collapses the rest)
-        aseq_[an_] = R.S[k];
-        if (!last) atau_[an_] = t1;
-        ++an_;
+        pred_seq_[num_pred_arcs_] = R.S[k];
+        if (!last) pred_tau_[num_pred_arcs_] = t1;
+        ++num_pred_arcs_;
     }
     FLATMPC_PROF_END(G_SHIFT);
     begin(R, max_its);
-    warm_ = true;
+    warm_corrector_ = true;
     int its = 0, outer = 0, ndeg = 0;
     // shortcut: policy: 12 rounds at the true bounds before the cold fallback; a longer warm try vs an earlier restart
     if (correct(&its, &outer, &ndeg, 12)) return finish(R, true, nullptr, its, 0, ndeg);
-    if (infeas_) return finish(R, false, FLATMPC_STR("infeasible endpoint (no feasible input)"), its, 0, ndeg);
-    if (budget_ > 0 && !capfail_) {                    // cold fallback with the iterations left
+    if (infeasible_) return finish(R, false, FLATMPC_STR("infeasible endpoint (no feasible input)"), its, 0, ndeg);
+    if (budget_ > 0 && !capacity_exceeded_) {                    // cold fallback with the iterations left
         const bool ok = cold(R, budget_);
         R.iterations += its;
         return ok;
     }
-    return finish(R, false, capfail_ ? FLATMPC_STR("arc capacity NA exceeded") : FLATMPC_STR("iteration cap reached"), its, 0, ndeg);
+    return finish(R, false, capacity_exceeded_ ? FLATMPC_STR("arc capacity NA exceeded") : FLATMPC_STR("iteration cap reached"), its, 0, ndeg);
 }
 
 // Terminal condition of the plan the arcs represent: z(T) of the last arc. (The BVP recovers the arcs backward from
@@ -3024,28 +3024,28 @@ bool GeneralSolver::solve_warm(GeneralResult& R, int max_its, double dt) {
 // relative stop: fixed endpoint F_i = s_i(T) - xf_i, terms a_i = sig_i; Qf = Cf^T Cf: F = Cf e - mu with
 // Cf^T mu = lambda(T) (tier 1's transversality form, Cf units), terms a_i = |mu_i| + sum_j |Cf_ij| sig_j; a zero
 // pivot of the semidefinite Cf leaves lambda_i - (Cf^T mu)_i (lambda units), terms zl_i + sum_k |Cf_ki| a_k.
-// sig_i = max(sig_, |free_i|, zs_i) (free = e^{AT} x0; zs, zl: the modal terms of s_i(T), lambda_i(T), as tier 1's
+// sig_i = max(stop_scale_, |free_i|, zs_i) (free = e^{AT} x0; zs, zl: the modal terms of s_i(T), lambda_i(T), as tier 1's
 // terms of s(T)). Returns max_i |F_i| / a_i; *jf = 1/2 |Cf (s(T) - xf)|^2 at
 // zT_ (factored: e'Qf e cancels below 0 for an ill-conditioned Qf). *q = max_i |F_i| / max(tol a_i, gamma_{N 2n} m_i):
 // F_i's own rounding as junction_accuracy's (a): z(T) comes through N recoveries of 2n terms, m_i is a_i with each z_j's terms
 // taken at their largest over the arc ends (an honest stiff plan's terms exceed z(T)'s by up to 1e5 there).
 // shortcut: the BVP's conditioning is not charged (as junction_accuracy), upgrade with it.
 double GeneralSolver::terminal_defect(const uint16_t* seq, int N, const double* tau, double* jf, double tol, double* q) const {
-    FLATMPC_PROF_SCOPE(G_GTERM);
+    FLATMPC_PROF_SCOPE(G_TERMINAL_DEFECT);
     const int n = n_;
     double z[N2 + 1], za[N2], zm[N2], sg[MAXN], r = 0.0;
     Arc a;
     *q = HUGE_VAL;
     for (int i = 0; i < 2 * n; ++i) zm[i] = 0.0;
     if (N < 1 || !arc(N - 1, seq, N, tau, a)) return HUGE_VAL;
-    a.x = R_out->x[N - 1];
+    a.x = result_->x[N - 1];
     z_at(a, a.L, z, za);
     // q only falls as zm grows, so zm = 0 first (the residual against tol alone); the arc-end scan only when q > 1 there
     for (int pass = 0;; ++pass) {
         if (pass) {
             for (int k = 0; k < N; ++k) {                 // zm: each z_j's largest terms over the arc ends
                 if (!arc(k, seq, N, tau, a)) return HUGE_VAL;
-                a.x = R_out->x[k];
+                a.x = result_->x[k];
                 for (int e = 0; e < 2; ++e) {
                     z_at(a, e ? a.L : 0.0, z, za);
                     for (int i = 0; i < 2 * n; ++i) zm[i] = fmax(zm[i], za[i]);
@@ -3058,15 +3058,15 @@ double GeneralSolver::terminal_defect(const uint16_t* seq, int N, const double* 
         const double gam = N * 2 * n * DBL_EPSILON;
         double qq = 0.0;
         for (int j = 0; j < m_; ++j)
-            for (int i = off_[j]; i <= end_[j]; ++i) {   // e^{AT} x0 on chain j
+            for (int i = chain_offset_[j]; i <= chain_end_[j]; ++i) {   // e^{AT} x0 on chain j
                 double f = 0.0;
-                for (int l = i; l <= end_[j]; ++l) f += ipow(p_->T, l - i) / factorial(l - i) * x0_[l];
-                sg[i] = fmax(sig_[i], fmax(fabs(f), za[i]));
+                for (int l = i; l <= chain_end_[j]; ++l) f += ipow(problem_->T, l - i) / factorial(l - i) * x0_[l];
+                sg[i] = fmax(stop_scale_[i], fmax(fabs(f), za[i]));
             }
         *jf = 0.0;
-        if (!p_->has_Qf) {
+        if (!problem_->has_Qf) {
             for (int i = 0; i < n; ++i) {
-                const double d = fabs(z[i] - p_->xf[i]);
+                const double d = fabs(z[i] - problem_->xf[i]);
                 if (d > 0.0) r = fmax(r, d / sg[i]);       // (d > 0: sg_i >= |s_i| or |xf_i| > 0)
                 if (d > 0.0) qq = fmax(qq, d / fmax(tol * sg[i], gam * zm[i]));
             }
@@ -3085,8 +3085,8 @@ double GeneralSolver::terminal_defect(const uint16_t* seq, int N, const double* 
             }
             double ce = 0.0, ct = 0.0, cm = 0.0, cmm = 0.0;
             for (int j = i; j < n; ++j) {
-                ce += Cf[i * MAXN + j] * (z[j] - p_->xf[j]);
-                ct += Cf[i * MAXN + j] * (zT_[j] - p_->xf[j]);
+                ce += Cf[i * MAXN + j] * (z[j] - problem_->xf[j]);
+                ct += Cf[i * MAXN + j] * (zT_[j] - problem_->xf[j]);
                 cm += fabs(Cf[i * MAXN + j]) * sg[j];
                 cmm += fabs(Cf[i * MAXN + j]) * fmax(sg[j], zm[j]);
             }
@@ -3116,32 +3116,32 @@ double GeneralSolver::terminal_defect(const uint16_t* seq, int N, const double* 
 // more than its rounding proves that no such input exists: exact, no threshold. nu = -+lambda(T) of the BVP solution in
 // place (an infeasible problem's costate runs off along a separating nu; any nu is valid, so both signs are tried).
 bool GeneralSolver::infeasible() const {
-    FLATMPC_PROF_SCOPE(G_INFEAS);
+    FLATMPC_PROF_SCOPE(G_INFEASIBLE);
     static_assert(MAXK == 4, "g = g[0..3]: g' has degree <= 2");
-    if (p_->has_Qf || !p_->has_bounds || !mreg_) return false;
+    if (problem_->has_Qf || !problem_->has_bounds || !m_regular_) return false;
     auto pv = [](const double* c, double x) { double v = 0.0; for (int k = MAXK - 1; k >= 0; --k) v = v * x + c[k]; return v; };
     const int n = n_, m = m_, ldb = MAXK + MAXM;
-    const double T = p_->T;
+    const double T = problem_->T;
     double d[MAXN];
     for (int j = 0; j < m; ++j)
-        for (int i = off_[j]; i <= end_[j]; ++i) {
+        for (int i = chain_offset_[j]; i <= chain_end_[j]; ++i) {
             double f = 0.0;
-            for (int l = i; l <= end_[j]; ++l) f += ipow(T, l - i) / factorial(l - i) * x0_[l];
-            d[i] = p_->xf[i] - f;
+            for (int l = i; l <= chain_end_[j]; ++l) f += ipow(T, l - i) / factorial(l - i) * x0_[l];
+            d[i] = problem_->xf[i] - f;
         }
     for (int sg = -1; sg <= 1; sg += 2) {
         double A[MAXM * MAXM], B[MAXM * (MAXK + MAXM)], val = 0.0, ab = 0.0, I = 0.0, abI = 0.0, mn = 0.0, mi = 0.0;
         for (int i = 0; i < n; ++i) { const double t = sg * zT_[n + i] * d[i]; val += t; ab += fabs(t); }
         for (int j = 0; j < m; ++j) {                  // A = M^T, B = [w_j coefficients in s = T - t | I]
-            for (int i = 0; i < m; ++i) A[j * MAXM + i] = p_->M[i][j];
+            for (int i = 0; i < m; ++i) A[j * MAXM + i] = problem_->M[i][j];
             for (int k = 0; k < ldb; ++k) B[j * ldb + k] = 0.0;
-            for (int k = 0; k <= end_[j] - off_[j]; ++k) B[j * ldb + k] = sg * zT_[n + end_[j] - k] / factorial(k);
+            for (int k = 0; k <= chain_end_[j] - chain_offset_[j]; ++k) B[j * ldb + k] = sg * zT_[n + chain_end_[j] - k] / factorial(k);
             B[j * ldb + MAXK + j] = 1.0;
         }
         if (!lu_solve(A, m, MAXM, B, ldb, ldb)) return false;
         for (int i = 0; i < m; ++i) {                  // kappa_inf(M^T): the solve's relative error is below kappa m EPS
             double a = 0.0, b = 0.0;
-            for (int j = 0; j < m; ++j) { a += fabs(p_->M[j][i]); b += fabs(B[i * ldb + MAXK + j]); }
+            for (int j = 0; j < m; ++j) { a += fabs(problem_->M[j][i]); b += fabs(B[i * ldb + MAXK + j]); }
             mn = fmax(mn, a);
             mi = fmax(mi, b);
         }
@@ -3175,7 +3175,7 @@ bool GeneralSolver::infeasible() const {
                     const double b = h ? pts[q] : z;
                     if (!(b > a)) continue;
                     const double gm = pv(g, 0.5 * (a + b));
-                    const double bnd = gm > 0.0 ? p_->hi[r] : p_->lo[r];
+                    const double bnd = gm > 0.0 ? problem_->hi[r] : problem_->lo[r];
                     double P = 0.0, Pa = 0.0;
                     for (int k = 0; k < MAXK; ++k) {
                         const double c = g[k] / (k + 1), e = ipow(b, k + 1) - ipow(a, k + 1);
@@ -3194,56 +3194,56 @@ bool GeneralSolver::infeasible() const {
 }
 
 // Divergence test of the BVP solution in place (cold homotopy, junction_newton, warm path). Fixed endpoint: the certificate
-// (sets infeas_: a proof, valid at any iterate). Qf, at a PMP point (pmp: the homotopy's accepted points) of any bound
+// (sets infeasible_: a proof, valid at any iterate). Qf, at a PMP point (pmp: the homotopy's accepted points) of any bound
 // scale >= 1: lambda(T) = Qf e and |Qf e|^2 <= tr(Qf) e'Qf e <= 2 tr(Qf) J* <= 2 tr(Qf) J0 (J0 = cost of u = 0, feasible
 // when 0 is in the box, so in every scaled box): a costate beyond that is not a PMP point, the BVP has diverged. Not a
 // test for Newton iterates (measured: they pass the bound by up to 190x on their way to an optimum).
-// shortcut: no test without a certificate (fixed endpoint, M singular) or with 0 outside the box (Qf, jbnd_ < 0): the
+// shortcut: no test without a certificate (fixed endpoint, M singular) or with 0 outside the box (Qf, costate_bound_ < 0): the
 // homotopy's step floor or the iteration cap ends a diverging run there; a feasible point's cost would be the upgrade.
 bool GeneralSolver::diverged(bool pmp) {
     FLATMPC_PROF_SCOPE(G_DIVERGED);
-    if (!p_->has_Qf) return infeas_ = infeasible();
+    if (!problem_->has_Qf) return infeasible_ = infeasible();
     if (!pmp) return false;
-    if (jbnd_ != jbnd_) free_bound();
-    if (!(jbnd_ >= 0.0)) return false;
+    if (costate_bound_ != costate_bound_) free_bound();
+    if (!(costate_bound_ >= 0.0)) return false;
     double l2 = 0.0;
     for (int i = 0; i < n_; ++i) l2 += zT_[n_ + i] * zT_[n_ + i];
-    return !(l2 <= jbnd_);                             // NaN: diverged
+    return !(l2 <= costate_bound_);                             // NaN: diverged
 }
 
-// jbnd_ = 2 tr(Qf) J0 (+ rounding), J0 = 1/2 int x'Qx + 1/2 e'Qf e of the free response x_i = sum_k x0_(i+k) t^k / k!
+// costate_bound_ = 2 tr(Qf) J0 (+ rounding), J0 = 1/2 int x'Qx + 1/2 e'Qf e of the free response x_i = sum_k x0_(i+k) t^k / k!
 // (-1: no bound). Per solve, on the first homotopy test only (warm steps that stay warm never need it)
 void GeneralSolver::free_bound() {
-    jbnd_ = -1.0;
+    costate_bound_ = -1.0;
     for (int k = 0; k < 2 * m_; ++k)
-        if (finite_[k] && rhs0_[k] < 0.0) return;      // u = 0 infeasible
-    if (!p_->has_Qf) return;
-    const double T = p_->T;
+        if (bound_finite_[k] && rhs_given_[k] < 0.0) return;      // u = 0 infeasible
+    if (!problem_->has_Qf) return;
+    const double T = problem_->T;
     double c[MAXN][MAXK], e[MAXN], J = 0.0, Ja = 0.0, tr = 0.0;
     for (int j = 0; j < m_; ++j)
-        for (int i = off_[j]; i <= end_[j]; ++i) {
+        for (int i = chain_offset_[j]; i <= chain_end_[j]; ++i) {
             double f = 0.0;
             for (int k = 0; k < MAXK; ++k) {
-                c[i][k] = (i + k <= end_[j]) ? x0_[i + k] / factorial(k) : 0.0;
+                c[i][k] = (i + k <= chain_end_[j]) ? x0_[i + k] / factorial(k) : 0.0;
                 f += c[i][k] * ipow(T, k);
             }
-            e[i] = f - p_->xf[i];
+            e[i] = f - problem_->xf[i];
         }
     double tp[2 * MAXK];                               // int_0^T t^k dt
     for (int k = 0; k < 2 * MAXK; ++k) tp[k] = ipow(T, k + 1) / (k + 1);
     for (int i = 0; i < n_; ++i) {
-        tr += p_->Qf[i][i];
+        tr += problem_->Qf[i][i];
         for (int j = 0; j < n_; ++j) {
             double I = 0.0;
             for (int k = 0; k < MAXK; ++k)
                 for (int l = 0; l < MAXK; ++l) I += c[i][k] * c[j][l] * tp[k + l];
-            const double t = 0.5 * (p_->Q[i][j] * I + p_->Qf[i][j] * e[i] * e[j]);
+            const double t = 0.5 * (problem_->Q[i][j] * I + problem_->Qf[i][j] * e[i] * e[j]);
             J += t;
             Ja += fabs(t);
         }
     }
-    jbnd_ = 2.0 * tr * (J + (n_ * n_ * MAXK * MAXK + 2) * DBL_EPSILON * Ja);
-    if (!(jbnd_ >= 0.0)) jbnd_ = -1.0;                // (NaN, e.g. Qf = 0 with an overflowing J0: no bound)
+    costate_bound_ = 2.0 * tr * (J + (n_ * n_ * MAXK * MAXK + 2) * DBL_EPSILON * Ja);
+    if (!(costate_bound_ >= 0.0)) costate_bound_ = -1.0;                // (NaN, e.g. Qf = 0 with an overflowing J0: no bound)
 }
 
 bool GeneralSolver::finish(GeneralResult& R, bool conv, const char* why, int its, int nsteps, int ndeg) {
@@ -3252,34 +3252,34 @@ bool GeneralSolver::finish(GeneralResult& R, bool conv, const char* why, int its
     R.outer_iterations = nsteps;
     R.degenerate_events = ndeg;
     bool loose = false;                                // stopped at a bound scale > 1: back to the true
-    for (int k = 0; k < 2 * m_; ++k) loose = loose || rhs_[k] != rhs0_[k];   // bounds (eval_u, mean_u)
+    for (int k = 0; k < 2 * m_; ++k) loose = loose || rhs_[k] != rhs_given_[k];   // bounds (eval_u, mean_u)
     scale_bounds(1.0);
-    // a converged corrector or walk left the BVP solution of aseq_/atau_ in place and certified it
-    const bool cert = conv && cert_ && !loose;
-    if (!cert && !solve_bvp(aseq_, an_, atau_)) {
+    // a converged corrector or walk left the BVP solution of pred_seq_/pred_tau_ in place and certified it
+    const bool cert = conv && certified_ && !loose;
+    if (!cert && !solve_bvp(pred_seq_, num_pred_arcs_, pred_tau_)) {
         R.narcs = 0;                                   // R.x is not a plan
         R.failure = why ? why : FLATMPC_STR("linear BVP failed");
         return false;
     }
-    R.narcs = an_;
-    for (int k = 0; k < an_; ++k) {
-        R.S[k] = aseq_[k];
-        R.t1[k] = (k == an_ - 1) ? p_->T : atau_[k];
+    R.narcs = num_pred_arcs_;
+    for (int k = 0; k < num_pred_arcs_; ++k) {
+        R.S[k] = pred_seq_[k];
+        R.t1[k] = (k == num_pred_arcs_ - 1) ? problem_->T : pred_tau_[k];
     }
     double jf = 0.0, q;
     R.residual = terminal_defect(R.S, R.narcs, R.t1, &jf, fmax(GTOL, (n_ + 2) * DBL_EPSILON), &q);
     // the walk's certificate suffices when each row's level was its verification tolerance without noise (levels up to
     // BOXTOL R are not a verification: G1 ww' s = 2 was accepted with J off by 1.8e-6)
-    double rat = wrat_;
-    R.pmp_violation = wthr_;
-    if (!(cert && wrat_ <= 1.0 && wthr_ <= BOXTOL * R_))
+    double rat = walk_max_ratio_;
+    R.pmp_violation = walk_max_level_;
+    if (!(cert && walk_max_ratio_ <= 1.0 && walk_max_level_ <= BOXTOL * R_))
         rat = verify(R.S, R.narcs, R.t1, junction_accuracy(R.S, R.narcs, R.t1), &R.pmp_violation);
     if (conv && !(rat <= 1.0)) { conv = false; why = FLATMPC_STR("optimality check failed"); }   // NaN fails
     if (conv && !(q <= 1.0)) { conv = false; why = FLATMPC_STR("terminal condition check failed"); }
     // the state the applied input drives is the plan's to the box spec (BOXTOL: a decade below the 1e-6 acceptance of
     // the exact re-simulation; GTOL is not reachable here: an honest stiff plan's gap is EPS |H| times its terms)
     bool cold = false;                                 // a basis whose costate rows the builder's bound did not cover
-    for (int k = 0; k < R.narcs && conv; ++k) { const SetBasis* b = bfn_(bctx_, basis_key(R.S[k])); cold = cold || !b || b->cerr > BOXTOL; }
+    for (int k = 0; k < R.narcs && conv; ++k) { const SetBasis* b = basis_lookup_(basis_context_, basis_key(R.S[k])); cold = cold || !b || b->costate_error > BOXTOL; }
     if (conv && cold && !(costate_gap(R) <= BOXTOL)) { conv = false; why = FLATMPC_STR("plan costate does not follow its state"); }
     if (conv && !(state_gap(R) <= BOXTOL)) { conv = false; why = FLATMPC_STR("plan state does not follow its input"); }
     R.cost = loose ? HUGE_VAL : cost(R.S, R.narcs, R.t1, end_terms(R.S, R.narcs, R.t1)) + jf;
@@ -3294,7 +3294,7 @@ void GeneralSolver::eval_x(const GeneralResult& R, double t, double x[MAXN]) con
     for (int i = 0; i < n_; ++i) x[i] = 0.0;
     if (R.narcs < 1) return;
     if (t < 0.0) t = 0.0;
-    if (t > p_->T) t = p_->T;
+    if (t > problem_->T) t = problem_->T;
     int k = 0;
     while (k < R.narcs - 1 && t >= R.t1[k]) ++k;
     Arc a;
@@ -3306,22 +3306,22 @@ void GeneralSolver::eval_x(const GeneralResult& R, double t, double x[MAXN]) con
 
 // u = Lc^-T vt (R = Lc Lc^T), saturated to lo <= M u <= hi
 void GeneralSolver::clamp_u(double* u) const {
-    FLATMPC_PROF_SCOPE(G_CLAMPU);
+    FLATMPC_PROF_SCOPE(G_CLAMP_U);
     for (int i = m_ - 1; i >= 0; --i) {
         double s = u[i];
         for (int k = i + 1; k < m_; ++k) s -= Lc_[k][i] * u[k];
         u[i] = s / Lc_[i][i];
     }
-    if (!p_->has_bounds) return;
+    if (!problem_->has_bounds) return;
     double w[MAXM], A[MAXM * MAXM];
     bool out = false;
     for (int r = 0; r < m_; ++r) {
         double s = 0.0;
-        for (int j = 0; j < m_; ++j) { s += p_->M[r][j] * u[j]; A[r * MAXM + j] = p_->M[r][j]; }
-        w[r] = fmin(fmax(s, p_->lo[r]), p_->hi[r]);
+        for (int j = 0; j < m_; ++j) { s += problem_->M[r][j] * u[j]; A[r * MAXM + j] = problem_->M[r][j]; }
+        w[r] = fmin(fmax(s, problem_->lo[r]), problem_->hi[r]);
         out = out || w[r] != s;
     }
-    if (out && mreg_ && lu_solve(A, m_, MAXM, w, 1, 1))   // (M singular to rounding: u as projected)
+    if (out && m_regular_ && lu_solve(A, m_, MAXM, w, 1, 1))   // (M singular to rounding: u as projected)
         for (int j = 0; j < m_; ++j) u[j] = w[j];
 }
 
@@ -3329,7 +3329,7 @@ bool GeneralSolver::eval_u(const GeneralResult& R, double t, double u[MAXM]) con
     double z[N2 + 1], wt[MAXM], v[MAXM];
     if (R.narcs < 1) return false;
     if (t < 0.0) t = 0.0;
-    if (t > p_->T) t = p_->T;
+    if (t > problem_->T) t = problem_->T;
     int k = 0;
     while (k < R.narcs - 1 && t >= R.t1[k]) ++k;
     Arc a;
@@ -3349,7 +3349,7 @@ bool GeneralSolver::eval_u(const GeneralResult& R, double t, double u[MAXM]) con
 
 // mean input over [t0, t1] (closed form); u is left unchanged on failure
 bool GeneralSolver::mean_u(const GeneralResult& R, double t0, double t1, double u[MAXM]) const {
-    FLATMPC_PROF_SCOPE(G_MEANU);
+    FLATMPC_PROF_SCOPE(G_MEAN_U);
     double v[MAXM] = {0.0, 0.0, 0.0, 0.0};
     if (R.narcs < 1 || !(t1 > t0)) return false;
     Arc a;

@@ -343,7 +343,7 @@ double omega_ij(const double* W, int n, int i, int j) {
 // Columns left without a partner form the group, with Gi = Om_gg^-1. The result is kept if Om off the pattern is
 // at its evaluation round-off (step 3 can stall at O(1) for near-repeated eigenvalues) and the modal residual
 // |Hb Wb - Wb T| is at most the input's res0 plus its own evaluation round-off; else W and T stay as built and
-// the group is every column (Gi = Om^-1). pj[i] = +-(partner + 1) with eta_i = +-(W^T J z)_partner, 0: group.
+// the group is every column (Gi = Om^-1). partner[i] = +-(partner + 1) with eta_i = +-(W^T J z)_partner, 0: group.
 bool pairing_structure(double* W, double* V, int n, int ns, int nc, int nz, int ni, const int* blk, const double* re,
              const double* im, const double* Hb, const double* dsc, double res0, int8_t* pj, double* Gi) {
     static double W0[N2 * N2], V0[N2 * N2], Om[N2 * N2], P[N2 * N2], C[N2 * N2], M[N2 * N2], G[N2 * N2];
@@ -553,12 +553,12 @@ bool pairing_structure(double* W, double* V, int n, int ns, int nc, int nz, int 
 const SetBasis* BasisBuilder::get(uint16_t S) {
     S = basis_key(S);
     for (int i = 0; i < n_; ++i)
-        if (sb_[i].S == S) return &sb_[i];
-    for (int i = 0; i < nbad_; ++i)                    // failed builds are not retried
-        if (bad_[i] == S) return nullptr;
+        if (bases_[i].S == S) return &bases_[i];
+    for (int i = 0; i < num_bad_; ++i)                    // failed builds are not retried
+        if (bad_keys_[i] == S) return nullptr;
     // slow: only when the plain stable | unstable split fails (eigenvalues the sign function cannot part from the axis)
-    if (g_ && n_ < MAXSETS && (build(S, n_, false) || build(S, n_, true))) return &sb_[n_++];
-    if (nbad_ < MAXSETS) bad_[nbad_++] = S;
+    if (solver_ && n_ < MAXSETS && (build(S, n_, false) || build(S, n_, true))) return &bases_[n_++];
+    if (num_bad_ < MAXSETS) bad_keys_[num_bad_++] = S;
     return nullptr;
 }
 
@@ -570,8 +570,8 @@ const SetBasis* BasisBuilder::get(uint16_t S) {
 bool BasisBuilder::build(uint16_t S, int slot, bool slow) {
     static double H[N2 * N2], A[N2 * N2], Q[N2 * N2], Qk[N2 * N2], Pu[N2 * N2], Ps[N2 * N2],
         M4[N2 * N2], M5[N2 * N2], Wb[N2 * N2], Wk[N2 * N2], V[N2 * N2], H2[N2 * N2], Pw[N2 * N2];
-    const int n = g_->n2();
-    if (!g_->hmat(S, H)) return false;
+    const int n = solver_->n2();
+    if (!solver_->hmat(S, H)) return false;
     double dsc[N2];                                    // balancing: Hb = D^-1 H D
     for (int i = 0; i < n; ++i) dsc[i] = 1.0;
     for (int sweep = 0; sweep < 30; ++sweep) {
@@ -656,7 +656,7 @@ bool BasisBuilder::build(uint16_t S, int slot, bool slow) {
         for (int i = 0; slow && i < k; ++i) x[i] = fabs(Hs[i * k + i].real());
         if (slow) std::sort(x, x + k);
         x[k] = HUGE_VAL;
-        for (int j = 1; slow && j <= k && j <= NSD && x[j - 1] * g_->horizon() <= ZMAX; ++j)
+        for (int j = 1; slow && j <= k && j <= NSD && x[j - 1] * solver_->horizon() <= ZMAX; ++j)
             if (x[j] - x[j - 1] > gap) { gap = x[j] - x[j - 1]; nw = j; c = (j == k) ? 0.0 : 0.5 * (x[j - 1] + x[j]); }
         if (slow && nw == 0) return false;
         for (int i = 0; i < k * k; ++i) Pu[i] = Ps[i] = H2[i];
@@ -750,7 +750,7 @@ bool BasisBuilder::build(uint16_t S, int slot, bool slow) {
         }
         // a large lift (slow mode close to the zero block: ill-conditioned eigenvectors) keeps the
         // mode coupled to N in the centre, if its exponential stays moderate over the horizon
-        lift[c] = (yn > YMAX * un && fabs(a) * g_->horizon() <= ZMAX) ? yn / un : 0.0;
+        lift[c] = (yn > YMAX * un && fabs(a) * solver_->horizon() <= ZMAX) ? yn / un : 0.0;
         if (c >= ns && c < ns + nw) lift[c] = HUGE_VAL;   // the slow block: in the centre, first
         if (w == 2) lift[c + 1] = -1.0;
         c += w;
@@ -821,7 +821,7 @@ bool BasisBuilder::build(uint16_t S, int slot, bool slow) {
     }
     for (int i = 0; i < n; ++i)
         for (int j = 0; j < n; ++j) W[i * n + j] = dsc[i] * Wb[i * n + j];
-    if (!pairing_structure(W, V, n, nsd, nc, p, ni, blk, re, im, H, dsc, res, pj_[slot], Gi_[slot])) return false;
+    if (!pairing_structure(W, V, n, nsd, nc, p, ni, blk, re, im, H, dsc, res, partner_[slot], Gi_[slot])) return false;
     // costate rows: H W - W T, integrated over the time it acts (decoupled columns min(T, 1/|Re lambda|); centre
     // columns, coupled to the chains, T), relative to the row's own size: recorded (SetBasis::cerr), not a rejection.
     // Each plan's costate is checked against its own state instead (GeneralSolver::costate_gap): a row 1e-6 of its column carries
@@ -833,7 +833,7 @@ bool BasisBuilder::build(uint16_t S, int slot, bool slow) {
             double r = 0.0;
             for (int l = 0; l < n; ++l) r += H[i * n + l] * W[l * n + j] / dsc[l] - W[i * n + l] * V[l * n + j] / dsc[i];
             const bool centre = j >= nsd && j < nsd + nc;
-            e = fmax(e, fabs(r) * (centre ? g_->horizon() : fmin(g_->horizon(), 1.0 / fabs(re[j]))));
+            e = fmax(e, fabs(r) * (centre ? solver_->horizon() : fmin(solver_->horizon(), 1.0 / fabs(re[j]))));
             w = fmax(w, fabs(W[i * n + j] / dsc[i]));
         }
         cerr = fmax(cerr, e / w);
@@ -853,24 +853,24 @@ bool BasisBuilder::build(uint16_t S, int slot, bool slow) {
         }
         tcn = fmax(tcn, s);
     }
-    SetBasis& b = sb_[slot];
+    SetBasis& b = bases_[slot];
     b.S = S;
     b.ns = (uint8_t)nsd;
     b.nc = (uint8_t)nc;
     b.nz = (uint8_t)p;
     b.ni = (uint8_t)ni;
-    b.tcn = tcn;
-    b.cerr = cerr;
+    b.tc_norm = tcn;
+    b.costate_error = cerr;
     b.W = W;
-    b.pj = pj_[slot];
+    b.partner = partner_[slot];
     b.Gi = Gi_[slot];
     b.re = re;
     b.im = im;
     b.Tc = Tc;
     b.cs = cs;
-    b.ref = 0;
-    b.ref = needs_refinement(b, n) ? 1 : 0;
-    b.hash = g_->phash();
+    b.refine_inverse = 0;
+    b.refine_inverse = needs_refinement(b, n) ? 1 : 0;
+    b.hash = solver_->phash();
     return true;
 }
 

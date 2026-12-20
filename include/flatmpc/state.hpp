@@ -22,12 +22,12 @@ constexpr int NY = MAXN + MAXSA;     // dual unknowns: nu (or mu with Qf), then 
 
 struct StateArc {
     int8_t chain, side;              // side +1: upper bound, -1: lower bound
-    bool fix1, fix2;                 // t1 = 0 (x0 already at the bound) / t2 = T (rides to the end)
-                                     // fix2 with t1 = T: terminal touch, D_top(T) = b only
+    bool from_start, to_end;         // t1 = 0 (x0 already at the bound) / t2 = T (rides to the end)
+                                     // to_end with t1 = T: terminal touch, D_top(T) = b only
     double b, t1, t2;
-    bool tp = false;                 // interior touch: t1 = t2 = tc, a corner at the bound with the atom Delta;
+    bool touch_point = false;        // interior touch: t1 = t2 = tc, a corner at the bound with the atom Delta;
                                      // unknowns (tc, Delta), equations x(tc) = b and v_j(tc-) + v_j(tc+) = 0
-    int8_t tie = -1;                 // merged junction: t1 is the exit t2 of chain tie's arc (one time, the jump residual)
+    int8_t tied_chain = -1;          // merged junction: t1 is the exit t2 of chain tied_chain's arc (one time, the jump residual)
 };
 
 struct StateResult {
@@ -35,8 +35,8 @@ struct StateResult {
     uint16_t S[MAXARC_E];
     double tau[MAXJ_E];
     double y[NY];                    // dual iterate (nu or mu, then Delta)
-    int nsa;
-    StateArc sa[MAXSA];
+    int num_state_arcs;
+    StateArc state_arcs[MAXSA];
     double cost;
     int iterations;                  // inner Newton iterations (all solves)
     int outer;                       // junction-time Newton iterations
@@ -54,7 +54,7 @@ public:
     // (relative degree 1) is enforced; bounds on lower states are verified exactly on the result,
     // which fails with "unsupported constraint order" if one is violated. p must stay alive.
     bool setup(const Problem& p, const double* slo, const double* shi);
-    const char* setup_failure() const { return sfail_; }
+    const char* setup_failure() const { return setup_error_; }
     // cold solve by continuation in the state bounds. x0 beyond a state bound: the bound is relaxed for this solve to
     // the least one an admissible input can meet (r.x0_relaxed; solve_warm the same), not reported infeasible
     bool solve(StateResult& r);
@@ -67,8 +67,8 @@ public:
     // their entries). Update x0 with set_x0 first. MPC policy: see MpcPlan (core.hpp).
     bool solve_warm(StateResult& r, int max_its, double dt);
     bool solve_warm(StateResult&, double, double) = delete;   // a swapped (r, dt, max_its) call: a compile error
-    bool set_x0(const double* x0) { return base_.set_x0(x0); }
-    double horizon() const { return base_.horizon(); }
+    bool set_x0(const double* x0) { return tier1_.set_x0(x0); }
+    double horizon() const { return tier1_.horizon(); }
     bool mean_u(const StateResult& r, double t0, double t1, double u[MAXM]) const;
     void eval_u(const StateResult& r, double t, double u[MAXM]) const;
     void eval_x(const StateResult& r, double t, double x[MAXN]) const;
@@ -85,63 +85,63 @@ private:
         double F[NY];
         double scale, D, Dn;         // Dn: D's rounding bound
     };
-    Solver base_;                    // tier 1 and the setup data
-    mutable bool xbad_ = false, xdep_ = false;   // check_plan(): an exit atom side * sigma(t2-) < 0 on a unique / dependent piece
-    mutable int xq_ = -1;                        // check_plan(): the arc of that exit (run releases it at its crossing)
-    mutable uint32_t dall_ = 0, xdp_ = 0;      // xdp_: dependent pieces where an exit atom failed; dall_: check_plan()'s dependent pieces
-    mutable uint16_t tchs_[MAXARC_E] = {};
-    const char* sfail_ = nullptr;
-    double lo_[MAXM], hi_[MAXM];     // bound on the top state of chain j at s = 0 (start; target until the first solve)
-    double xlo_[MAXN], xhi_[MAXN];   // all flat-state bounds (relative degree > 1: verified only), relaxed for x0
-    double xlo0_[MAXN], xhi0_[MAXN]; // the bounds as given
-    double vlo_[MAXM], vhi_[MAXM];   // v's range over the thrust box (relax); vok_ false: M singular
-    bool vok_;
-    mutable double hiord_;
-    mutable int hiidx_, release_;    // release_: fix2 arc whose terminal multiplier has the wrong sign
-    mutable int death_ = -1;         // check_plan(): arc whose whole multiplier -side Delta < 0 (run drops it)
-    mutable double relt_[MAXSA];     // per arc: where side * sigma last falls through 0 (its exit estimate), -1: none
-    double hs_ = 1.0;                // homotopy parameter s: bound(s) = s target + (1 - s) lo_ / hi_
-    bool fine_ = true;               // the continuation's step cannot be halved (or no continuation): run splits a dip's arc
-    int nsa_;                        // working arcs (copied to / from StateResult)
-    StateArc sa_[MAXSA];
-    int hny_ = 0;                    // > 0: H_ (ny = hny_) still needs finish_hessian's Qf congruence
-    bool hst_ = false;               // finish_hessian: keep the finished H_ in Hc_ (one arc, no boundary arc), key hSn_
-    uint16_t hS_ = 0xFFFFu, hSn_ = 0; // Hc_'s key: the arc's set (0xFFFF: none) and T
-    double hT_ = 0.0;
-    double Hc_[MAXN * MAXN];
-    int its_, cap_;                  // Newton iterations of this solve call / its total budget
-    Evaluation ev_[2];
+    Solver tier1_;                    // tier 1 and the setup data
+    mutable bool exit_sign_bad_ = false, exit_sign_bad_dependent_ = false;   // check_plan(): an exit atom side * sigma(t2-) < 0 on a unique / dependent piece
+    mutable int bad_exit_arc_ = -1;                        // check_plan(): the arc of that exit (run releases it at its crossing)
+    mutable uint32_t dependent_pieces_ = 0, bad_dependent_pieces_ = 0;      // bad_dependent_pieces_: dependent pieces where an exit atom failed; dependent_pieces_: check_plan()'s dependent pieces
+    mutable uint16_t dependent_touches_[MAXARC_E] = {};
+    const char* setup_error_ = nullptr;
+    double start_lo_[MAXM], start_hi_[MAXM];     // bound on the top state of chain j at s = 0 (start; target until the first solve)
+    double state_lo_[MAXN], state_hi_[MAXN];   // all flat-state bounds (relative degree > 1: verified only), relaxed for x0
+    double given_state_lo_[MAXN], given_state_hi_[MAXN]; // the bounds as given
+    double v_lo_[MAXM], v_hi_[MAXM];   // v's range over the thrust box (relax); v_range_ok_ false: M singular
+    bool v_range_ok_;
+    mutable double high_order_violation_;
+    mutable int high_order_state_, wrong_sign_release_;    // wrong_sign_release_: to_end arc whose terminal multiplier has the wrong sign
+    mutable int dying_arc_ = -1;         // check_plan(): arc whose whole multiplier -side Delta < 0 (run drops it)
+    mutable double exit_estimate_[MAXSA];     // per arc: where side * sigma last falls through 0 (its exit estimate), -1: none
+    double homotopy_s_ = 1.0;                // homotopy parameter s: bound(s) = s target + (1 - s) start_lo_ / start_hi_
+    bool step_cannot_halve_ = true;               // the continuation's step cannot be halved (or no continuation): run splits a dip's arc
+    int num_state_arcs_;                        // working arcs (copied to / from StateResult)
+    StateArc state_arcs_[MAXSA];
+    int hessian_pending_ny_ = 0;                    // > 0: H_ (ny = hessian_pending_ny_) still needs finish_hessian's Qf congruence
+    bool keep_hessian_ = false;               // finish_hessian: keep the finished H_ in hessian_cache_ (one arc, no boundary arc), key cache_set_next_
+    uint16_t cache_set_ = 0xFFFFu, cache_set_next_ = 0; // hessian_cache_'s key: the arc's set (0xFFFF: none) and T
+    double cache_T_ = 0.0;
+    double hessian_cache_[MAXN * MAXN];
+    int iterations_, budget_;                  // Newton iterations of this solve call / its total budget
+    Evaluation evals_[2];
     // Newton matrix (-Hess D) and Z = H^-1 dF/dth (junction Jacobian; in inner: a packed copy of H) live
     // in the tier-1 solve scratch, which is dead once the tier-1 solve is done
-    double* const H_ = base_.xs_;
-    double* const Z_ = base_.xs_ + NY * NY;
-    static_assert(sizeof(Solver::xs_) >= (NY * NY + (NY * (NY + 1) / 2 > NY * 2 * MAXSA ? NY * (NY + 1) / 2 : NY * 2 * MAXSA)) * sizeof(double), "tier-1 scratch too small");
-    char why_[256];
-    double jtol_ = 0.0;              // solve_junctions(): the stop it accepted |v_j| at (ROWTOL vs, stalled: BOXTOL vs); 0: none
-    double exit_tol(int j) const;        // exit-atom tolerance: jtol_ times d sigma_j / d v (row j of R)
-    int collapsed_;                  // junctions: arc that collapsed; -2: stalled at a solved plan
-    int tieq_ = -1, tiec_ = -1;      // junctions (collapsed_ == -3): entry arc tieq_ met chain tiec_'s exit
+    double* const H_ = tier1_.scratch_;
+    double* const Z_ = tier1_.scratch_ + NY * NY;
+    static_assert(sizeof(Solver::scratch_) >= (NY * NY + (NY * (NY + 1) / 2 > NY * 2 * MAXSA ? NY * (NY + 1) / 2 : NY * 2 * MAXSA)) * sizeof(double), "tier-1 scratch too small");
+    char failure_text_[256];
+    double junction_tol_ = 0.0;              // solve_junctions(): the stop it accepted |v_j| at (ROWTOL vs, stalled: BOXTOL vs); 0: none
+    double exit_tol(int j) const;        // exit-atom tolerance: junction_tol_ times d sigma_j / d v (row j of R)
+    int collapsed_arc_;                  // junctions: arc that collapsed; -2: stalled at a solved plan
+    int tie_entry_arc_ = -1, tie_exit_chain_ = -1;      // junctions (collapsed_arc_ == -3): entry arc tie_entry_arc_ met chain tie_exit_chain_'s exit
     void sync_ties(StateArc* a, int n) const;
     bool held_by_box(const double Pv[MAXM][MAXM], int j) const;   // projector row j zero to rounding: the thrust box holds v_j
     // arc a of e holds v_j at a nonzero value at t (held_by_box, |v_j(t)| > tol)
     bool holds_nonzero(const Evaluation& e, int a, int j, const double* c, const double* y, double t, double tol) const;   // tied entries onto their exits (a tie whose exit is gone is dropped)
-    mutable bool jump_ = false;
-    mutable double eg0_ = 0.0, eg1_ = 0.0;
-    // multipliers_valid: the first free entry whose multiplier passes its entry bound -side Delta (lpq_, -1 none) and where (lpt_)
-    mutable int lpq_ = -1;
-    mutable double lpt_ = 0.0;
-    // scan: the violation has a local minimum over the bound (dip_); its start / end is an arc's exit / entry (pina_, pinb_)
-    mutable bool dip_ = false, pina_ = false, pinb_ = false;
-    int evt_[3] = {-1, -1, -1};      // solve_junctions_saturated(): arc order event (kind, arc, other arc)
-    bool cfix_ = false;              // junction_newton fixed a junction whose time is a coincident thrust corner's
-    bool sat_ = false;               // experiment (env SAT): saturation arcs + square Newton on the junction times only
+    mutable bool jump_junction_ = false;
+    mutable double neg_start_ = 0.0, neg_end_ = 0.0;
+    // multipliers_valid: the first free entry whose multiplier passes its entry bound -side Delta (bad_entry_arc_, -1 none) and where (bad_entry_time_)
+    mutable int bad_entry_arc_ = -1;
+    mutable double bad_entry_time_ = 0.0;
+    // scan: the violation has a local minimum over the bound (dip_); its start / end is an arc's exit / entry (dip_starts_at_exit_, dip_ends_at_entry_)
+    mutable bool dip_ = false, dip_starts_at_exit_ = false, dip_ends_at_entry_ = false;
+    int arc_event_[3] = {-1, -1, -1};      // solve_junctions_saturated(): arc order event (kind, arc, other arc)
+    bool corner_fixed_ = false;              // junction_newton fixed a junction whose time is a coincident thrust corner's
+    bool saturation_mode_ = false;               // experiment (env SAT): saturation arcs + square Newton on the junction times only
     bool solve_junctions_saturated(double* y, int max_its, int* outer);      // check: multipliers_valid takes every arc (a stalled junction Newton: jump junction?)
     bool junction_newton(double* y, int max_its, int* outer);     // the junction Newton (newton: it, then euler_poisson where it fails)
-    // Euler-Poisson solve (euler_poisson): a prescribed structure (pieces pS_, breakpoints ptau_), every breakpoint an unknown
-    int pn_ = 0;
-    uint16_t pS_[MAXARC_E];
-    double ptau_[MAXJ_E];
-    int pj_[MAXJ_E];                 // breakpoint i: -1 thrust event, else 2 q + side of the state arc it is
+    // Euler-Poisson solve (euler_poisson): a prescribed structure (pieces piece_sets_, breakpoints breakpoints_), every breakpoint an unknown
+    int num_pieces_ = 0;
+    uint16_t piece_sets_[MAXARC_E];
+    double breakpoints_[MAXJ_E];
+    int breakpoint_arc_[MAXJ_E];                 // breakpoint i: -1 thrust event, else 2 q + side of the state arc it is
     void sync_breakpoints();
     bool breakpoint_residuals(const double* y, double* g, double* J, double* vs);
     int split_forced_swaps(const double* y, double h0);   // euler_poisson: split the forced swaps with an invalid key multiplier (all their keys)
@@ -157,10 +157,10 @@ private:
     bool event_homotopy(StateResult& r, double s0);   // event homotopy (homotopy's fallback) from s0: births located in s, born as touches
     // max of side (top_j - b) off the arcs of j (near >= 0: the local maximum nearest that time; *tw: where)
     double free_peak(const double* y, int j, int side, double near, double* tw) const;
-    double top_state_at(const double* c, const double* y, int j, double t) const;   // top state of chain j at t (plan ev_[0])
-    bool evh_ = false;               // run: a new violation apart from the arcs is a birth (bc_, bs_; peak bg_ at btw_)
-    int bc_ = -1, bs_ = 0;
-    double bg_ = 0.0, btw_ = 0.0;
+    double top_state_at(const double* c, const double* y, int j, double t) const;   // top state of chain j at t (plan evals_[0])
+    bool births_as_events_ = false;               // run: a new violation apart from the arcs is a birth (birth_chain_, birth_side_; peak birth_peak_ at birth_time_)
+    int birth_chain_ = -1, birth_side_ = 0;
+    double birth_peak_ = 0.0, birth_time_ = 0.0;
     bool cold_solve(StateResult& r);
     bool relax_bounds(StateResult& r);
     void w_on_piece(const double* c, const double* y, const StateArc* sa, int nsa, double tm, double Wc[MAXM][4],
@@ -182,9 +182,9 @@ private:
     double dw_dy(int i, double t, double tm) const;
     // state i's own scale (state units): its finite bounds and its data x0, xf (the reference of TOL_X)
     double state_scale(int i) const {
-        double s = fmax(fabs(base_.x0_[i]), fabs(base_.p_->xf[i]));
-        if (isfinite(xlo_[i])) s = fmax(s, fabs(xlo_[i]));
-        return isfinite(xhi_[i]) ? fmax(s, fabs(xhi_[i])) : s;
+        double s = fmax(fabs(tier1_.x0_[i]), fabs(tier1_.problem_->xf[i]));
+        if (isfinite(state_lo_[i])) s = fmax(s, fabs(state_lo_[i]));
+        return isfinite(state_hi_[i]) ? fmax(s, fabs(state_hi_[i])) : s;
     }
     double exit_tol(int i, double b) const;   // the state acceptance TOL_X at bound b of state i (relative to max(|b|, state_scale))
     double top_state_tol(int j, double b) const;   // the same for chain j's constrained (top) state
@@ -196,13 +196,13 @@ private:
     bool junction_residuals_from(const double* y, double* g, int* ng, double* vs, double* J, const double* zs, double* dgs, bool* jf,
                const TouchResidual* tq);
     bool tangent(const double* y, double* dth, double* dy);
-    bool terminal_touch(const StateArc& s) const { return s.fix2 && s.t1 >= base_.p_->T; }
-    double target_bound(int j, int side) const { const int i = base_.off_[j] + base_.p_->orders[j] - 1; return side > 0 ? xhi_[i] : xlo_[i]; }
+    bool terminal_touch(const StateArc& s) const { return s.to_end && s.t1 >= tier1_.problem_->T; }
+    double target_bound(int j, int side) const { const int i = tier1_.chain_offset_[j] + tier1_.problem_->orders[j] - 1; return side > 0 ? state_hi_[i] : state_lo_[i]; }
     double bound_now(int j, int side) const {             // bound at the current s
         const double t = target_bound(j, side);
-        return (hs_ >= 1.0 || !isfinite(t)) ? t : t + (1.0 - hs_) * ((side > 0 ? hi_[j] : lo_[j]) - t);
+        return (homotopy_s_ >= 1.0 || !isfinite(t)) ? t : t + (1.0 - homotopy_s_) * ((side > 0 ? start_hi_[j] : start_lo_[j]) - t);
     }
-    double dbound_ds(const StateArc& s) const { return target_bound(s.chain, s.side) - (s.side > 0 ? hi_[s.chain] : lo_[s.chain]); }
+    double dbound_ds(const StateArc& s) const { return target_bound(s.chain, s.side) - (s.side > 0 ? start_hi_[s.chain] : start_lo_[s.chain]); }
     void start_homotopy(const double* y);
     void predict_step(StateResult& r, double h);
     void report_stall(StateResult& r, double s);
@@ -221,7 +221,7 @@ private:
     void fill_result(StateResult& r) const;
     void v_on_arc(const uint16_t* S, const double* tau, int n, int a, const double* c, const double* y,
                const StateArc* sa, int nsa, double V[MAXM][4]) const;
-    // the same on a working plan e (arcs sa_), with every kkt output; t0, t1: the arc's span
+    // the same on a working plan e (arcs state_arcs_), with every kkt output; t0, t1: the arc's span
     bool arc_kkt(const Evaluation& e, int a, const double* c, const double* y, double Wc[MAXM][4], double Pv[MAXM][MAXM], double Vv[MAXM][4],
               double phi[2 * MAXM][4], bool has[2 * MAXM], double sig[MAXM][4], double* t0, double* t1) const;
 };

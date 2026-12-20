@@ -127,10 +127,10 @@ static double qf_cost(int sw, const double* s) {
 static flatmpc::Problem P;
 static flatmpc::Solver es;
 static flatmpc::MpcPlan<flatmpc::Solver, flatmpc::Result> em;
-static flatmpc::Result& er = em.it;
+static flatmpc::Result& er = em.iterate;
 static flatmpc::StateSolver ss;
 static flatmpc::MpcPlan<flatmpc::StateSolver, flatmpc::StateResult> sm;
-static flatmpc::StateResult& sr = sm.it;
+static flatmpc::StateResult& sr = sm.iterate;
 static double SLO[12], SHI[12];
 static void make_problem(int sw, const double* s0) {
     P.m = 4;

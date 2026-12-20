@@ -173,16 +173,16 @@ int main(int argc, char** argv) {
         std::fclose(f);
         const flatmpc::StateResult& r = g_sresult;
         char seq[512];
-        g_ssolver.sequence(r.S, r.narcs, r.sa, r.nsa, r.tau, seq, sizeof seq);
+        g_ssolver.sequence(r.S, r.narcs, r.state_arcs, r.num_state_arcs, r.tau, seq, sizeof seq);
         if (ok) std::printf("{\"cost\": %.17g, \"switch_times\": [", r.cost);
         else std::printf("{\"cost\": null, \"switch_times\": [");
         for (int i = 0; i + 1 < r.narcs; ++i) std::printf("%s%.17g", i ? ", " : "", r.tau[i]);
         std::printf("], \"iterations\": %d, \"solve_time_us\": %.3f, \"converged\": %s, \"method\": \"tier2\"",
                     r.iterations, us, ok ? "true" : "false");
         std::printf(", \"junction_iterations\": %d, \"inserted\": %d, \"homotopy_steps\": %d, \"state_arcs\": [", r.outer, r.inserted, r.steps);
-        for (int q = 0; q < r.nsa; ++q)
+        for (int q = 0; q < r.num_state_arcs; ++q)
             std::printf("%s{\"chain\": %d, \"side\": %d, \"t1\": %.17g, \"t2\": %.17g}", q ? ", " : "",
-                        r.sa[q].chain, r.sa[q].side, r.sa[q].t1, r.sa[q].t2);
+                        r.state_arcs[q].chain, r.state_arcs[q].side, r.state_arcs[q].t1, r.state_arcs[q].t2);
         std::printf("], \"state_violation\": %.3g, \"sign_violation\": %.3g, \"pmp_violation\": %.3g, \"sequence\": \"%s\"",
                     r.state_violation, r.sign_violation, r.pmp_violation, seq);
         if (!ok) std::printf(", \"failure\": \"%s\"", r.failure ? r.failure : "not converged");

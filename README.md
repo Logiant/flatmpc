@@ -69,7 +69,7 @@ flowchart TD
     SH --> WC["Newton + walk at the true box<br/>(no homotopy)"]
     WC -- ok --> G
     WC -- "fails, iterations left" --> C0
-    G{"Verify gate: residual,<br/>optimality within jbound,<br/>plan state, finite cost"}
+    G{"Verify gate: residual,<br/>optimality within junction_accuracy,<br/>plan state, finite cost"}
     G -- pass --> ACC["accept"]
     G -- fail --> REJ["reject"]
 ```

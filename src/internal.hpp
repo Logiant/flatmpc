@@ -1,7 +1,7 @@
 // Internal helpers of the solver core, defined in common.cpp and shared by the tiers (energy.cpp, state.cpp,
 // general.cpp, general_basis.cpp). Not part of the API.
-#ifndef FLATMPC_PD_HPP
-#define FLATMPC_PD_HPP
+#ifndef FLATMPC_INTERNAL_HPP
+#define FLATMPC_INTERNAL_HPP
 
 #include <float.h>
 #include <math.h>
@@ -39,7 +39,7 @@ constexpr real TS = sizeof(real) == 4 ? FLATMPC_FTOL * FLT_EPSILON / 1e-12 : 1.0
 // Tier 1's row accuracy relative to (amplitude + R): its Newton stop (double; tier 3's GTOL), the walk's event and
 // verify's tolerance. double-typed so a float build's products round as before.
 constexpr double ROWTOL = 1e-12 * TS;
-// a row (or v) of amplitude amp known to ROWTOL relative to (amp + R): tier 1's vtol, the walks' event rows
+// a row (or v) of amplitude amp known to ROWTOL relative to (amp + R): tier 1's event_tol, the walks' event rows
 // (the sum in the operands' type, the product in double: a float build rounds as each caller did before)
 template <class T> inline double row_tol(T amp, T R) { return ROWTOL * (amp + R); }
 // Calls f(S) for the candidate active sets of m rows (each inactive, upper or lower; a row's bound active only where finite,
@@ -105,7 +105,7 @@ inline real first_event(const real (*phi)[4], const bool* has, int nrows, uint16
         int k;
         taylor_shift(phi[key], 4, t, b);
         if ((zev >> key) & 1u) b[0] = 0.0;
-        const real tol = row_tol(poly_scale(b, 4, T), R);   // as lex_ok: no stall on a tiny last arc
+        const real tol = row_tol(poly_scale(b, 4, T), R);   // as lex_valid: no stall on a tiny last arc
         const int rl = strip_root(b, 4, L, tol, red, &k);
         if (rl == 0) continue;
         if (red[0] > 0) {                            // inconsistent at t+: degenerate event
@@ -167,15 +167,15 @@ template <class T> __attribute__((noinline)) T poly_zero(const T* P, const T* D,
 // (degenerate event). A new set is appended at tn (capacity cap: *capfail). The same set again: prog (tier 1) fails
 // only an event that made no progress (s1 = 0; otherwise time advances over finitely many roots); else (tiers 2, 3)
 // more than 3 in a row fail (shortcut: policy).
-template <class R, class Ev, class Ok, class Fb>
-bool walk_next(int nev, Ev ev, R s1, double gtol, uint16_t imm, Ok ok, Fb fb, uint16_t* zev, uint16_t& S,
-               uint16_t* seq, R* tau, R tn, int& ns, int cap, bool* capfail, int& stall, bool prog = false) {
+template <class Real, class Event, class Valid, class Fallback>
+bool walk_next(int nev, Event ev, Real s1, double gtol, uint16_t imm, Valid ok, Fallback fb, uint16_t* zev, uint16_t& S,
+               uint16_t* seq, Real* tau, Real tn, int& ns, int cap, bool* capfail, int& stall, bool prog = false) {
     int ngroup = 0, gkey = -1;
     bool gsimple = false;
     uint16_t gmask = 0;
     for (int q = 0; q < nev; ++q) {
         int key;
-        R root;
+        Real root;
         bool simple;
         if (ev(q, &key, &root, &simple) && root <= s1 + gtol) {
             ++ngroup; gkey = key; gsimple = simple; gmask |= (uint16_t)(1u << key);
@@ -207,7 +207,7 @@ bool walk_next(int nev, Ev ev, R s1, double gtol, uint16_t imm, Ok ok, Fb fb, ui
 // false if singular. H singular to rounding: one shift by the LU's backward error n EPS |H| (to the LU, H and H plus
 // that are the same matrix). Still singular (H = 0 to rounding: D linear along what is left): steepest ascent -F, its
 // length set by ray_search.
-template <class R, class Solve> void newton_dir(int n, R hmax, const R* F, R* dir, Solve solve) {
+template <class Real, class Solve> void newton_dir(int n, Real hmax, const Real* F, Real* dir, Solve solve) {
     for (int a = 0; a < 2; ++a) {
         for (int i = 0; i < n; ++i) dir[i] = -F[i];
         if (solve(a ? n * EPS * hmax : 0.0, dir)) return;
@@ -223,13 +223,13 @@ template <class R, class Solve> void newton_dir(int n, R hmax, const R* F, R* di
 // bisected), to phi''s accuracy. If the bracket closes in working precision first, lo (phi' > 0 there: still uphill).
 // trial(a, &D, &g, &gt, &F2, &dn): 1 evaluated (D to its rounding dn, g = phi'(a) to its accuracy gt, F2 = |F|^2; the point stays the
 // caller's current trial), 0 its walk failed, -1 the step no longer moves the iterate. Returns the accepted a, 0: none.
-// amin > 0: fail once the maximum is known to lie below amin (tier 2's fail fast, see inner()).
-template <class R, class Trial> R ray_search(R slope, R D0, R Dn, R F20, Trial trial, int* nback, R amin = 0.0) {
-    R lo = 0.0, hi = 1.0, glo = slope, ghi = 0.0, a = 1.0;
+// amin > 0: fail once the maximum is known to lie below amin (tier 2's fail fast, see dual_newton()).
+template <class Real, class Trial> Real ray_search(Real slope, Real D0, Real Dn, Real F20, Trial trial, int* nback, Real amin = 0.0) {
+    Real lo = 0.0, hi = 1.0, glo = slope, ghi = 0.0, a = 1.0;
     bool hv = false;
     int last = 0;                                    // Illinois: the side moved last time
     for (;;) {
-        R D, g, gt, F2, dn;
+        Real D, g, gt, F2, dn;
         const int st = trial(a, &D, &g, &gt, &F2, &dn);
         if (st < 0) {
             if (!(lo > 0) || a == lo) return 0.0;
@@ -242,7 +242,7 @@ template <class R, class Trial> R ray_search(R slope, R D0, R Dn, R F20, Trial t
             // a slope rule (the full step not past the maximum, or a at it, to phi''s accuracy) needs D not to have fallen
             // beyond its rounding (both points'): a concave phi below phi(0) has passed its maximum, however loose the
             // trial's slope accuracy (a trial far out, |y| ~ 1e25, has gt so large that g >= -gt holds trivially)
-            const R dnm = Dn > dn ? Dn : dn;
+            const Real dnm = Dn > dn ? Dn : dn;
             const bool past = D < D0 - 2 * dnm;
             const bool up = (D > D0 + 2 * Dn || (a * slope <= 2 * Dn && F2 < F20)) && (a == 1.0 || fabs(g) <= 0.9 * slope);
             if (a == lo || up || (!past && ((a == 1.0 && g >= -gt) || fabs(g) <= gt))) return a;

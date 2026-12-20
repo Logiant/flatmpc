@@ -97,7 +97,7 @@ int main(int argc, char** argv) {
         std::snprintf(nm, sizeof nm, "TB_W%d", s); arr(f, nm, b.W, n2 * n2);
         int ng = 0;
         std::fprintf(f, "static const int8_t TB_pj%d[%d] FLATMPC_FLASH = {", s, n2);
-        for (int i = 0; i < n2; ++i) { std::fprintf(f, "%s%d", i ? "," : "", b.pj[i]); ng += !b.pj[i]; }
+        for (int i = 0; i < n2; ++i) { std::fprintf(f, "%s%d", i ? "," : "", b.partner[i]); ng += !b.partner[i]; }
         std::fprintf(f, "};\n");
         std::snprintf(nm, sizeof nm, "TB_Gi%d", s); arr(f, nm, b.Gi, ng * ng);
         std::snprintf(nm, sizeof nm, "TB_re%d", s); arr(f, nm, b.re, n2);
@@ -110,7 +110,7 @@ int main(int argc, char** argv) {
     for (int s = 0; s < nb; ++s) {
         const flatmpc::SetBasis& b = g_basis.at(s);
         std::fprintf(f, "  {%u, %u, %u, %u, %u, %u, %.17g, %.17g, TB_W%d, TB_pj%d, TB_Gi%d, TB_re%d, TB_im%d, TB_Tc%d, TB_cs%d, %luu},\n",
-                     b.S, b.ns, b.nc, b.nz, b.ni, b.ref, b.tcn, b.cerr, s, s, s, s, s, s, s, (unsigned long)b.hash);
+                     b.S, b.ns, b.nc, b.nz, b.ni, b.refine_inverse, b.tc_norm, b.costate_error, s, s, s, s, s, s, s, (unsigned long)b.hash);
     }
     std::fprintf(f, "};\n");
     std::fclose(f);

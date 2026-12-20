@@ -14,7 +14,7 @@
 #ifdef BENCH_TINY
 static flatmpc::GeneralSolver gs;
 static flatmpc::MpcPlan<flatmpc::GeneralSolver, flatmpc::GeneralResult> gm;
-static flatmpc::GeneralResult& gr = gm.it;
+static flatmpc::GeneralResult& gr = gm.iterate;
 static const flatmpc::SetBasis* lookup(void*, uint16_t S) {
     for (int i = 0; i < TINY_NBASES; ++i)
         if (TINY_BASES[i].S == S) return &TINY_BASES[i];
@@ -24,14 +24,14 @@ static const flatmpc::SetBasis* lookup(void*, uint16_t S) {
 #ifdef BENCH_ENERGY
 static flatmpc::Solver es;
 static flatmpc::MpcPlan<flatmpc::Solver, flatmpc::Result> em;
-static flatmpc::Result& er = em.it;
+static flatmpc::Result& er = em.iterate;
 #include "qf_q0.h"                                    // TQ0: TINY with Q = 0, in flash
 #endif
 #ifdef BENCH_TIER2
 #include "flatmpc/state.hpp"
 static flatmpc::StateSolver ts;
 static flatmpc::MpcPlan<flatmpc::StateSolver, flatmpc::StateResult> tm;
-static flatmpc::StateResult& tr = tm.it;
+static flatmpc::StateResult& tr = tm.iterate;
 #include "qf_q0.h"                                    // TQ0: TINY with Q = 0, in flash
 // |x_phys| <= 5 on every physical state, in flat coordinates (quad_problem.Tf2p, one nonzero per row);
 // only the roll/pitch/yaw rates and z speed are enforced, the rest is verified on the result

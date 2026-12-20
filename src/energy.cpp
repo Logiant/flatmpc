@@ -15,37 +15,37 @@ const real TEPS_R = 4 * EPS;   // a time relative to T to rounding in working pr
 
 bool Solver::setup(const Problem& p) {
     FLATMPC_PROF_SCOPE(E_SETUP);
-    sfail_ = detail::check_problem(p);
-    return !sfail_ && setup_tables(p);
+    setup_error_ = detail::check_problem(p);
+    return !setup_error_ && setup_tables(p);
 }
 
 bool Solver::setup_tables(const Problem& p) {
-    p_ = &p;
+    problem_ = &p;
     m_ = p.m;
     n_ = 0;
     for (int j = 0; j < m_; ++j) {
-        off_[j] = n_;
+        chain_offset_[j] = n_;
         n_ += p.orders[j];
     }
     // Q = 0: energy path (polynomial costate; any R, optional Qf); else general LQ cost
-    general_ = false;
-    rI_ = true;
-    qf_ = p.has_cost && p.has_Qf;
+    has_state_cost_ = false;
+    r_is_identity_ = true;
+    has_terminal_cost_ = p.has_cost && p.has_Qf;
     if (p.has_cost) {
         for (int i = 0; i < n_; ++i)
             for (int j = 0; j < n_; ++j)
-                if (p.Q[i][j] != 0.0) general_ = true;
+                if (p.Q[i][j] != 0.0) has_state_cost_ = true;
         for (int i = 0; i < m_; ++i)
             for (int j = 0; j < m_; ++j)
-                if (p.R[i][j] != ((i == j) ? 1.0 : 0.0)) rI_ = false;
+                if (p.R[i][j] != ((i == j) ? 1.0 : 0.0)) r_is_identity_ = false;
     }
-    if (general_) return true;                      // general cost: use GeneralSolver
+    if (has_state_cost_) return true;                      // general cost: use GeneralSolver
     // R = Lc Lc^T: with vt = Lc^T v the cost is |vt|^2 and the rows act on vt (M Lc^-T)
-    if (rI_) {                                      // R = I: no factor (vt = v)
+    if (r_is_identity_) {                                      // R = I: no factor (vt = v)
         for (int i = 0; i < m_; ++i)
             for (int j = 0; j < m_; ++j) { Lc_[i][j] = 0.0; Lci_[i][j] = (i == j) ? 1.0 : 0.0; }
     } else {
-        if (!r_factor(p, m_, Lc_)) { sfail_ = FLATMPC_STR("R not SPD"); return false; }
+        if (!r_factor(p, m_, Lc_)) { setup_error_ = FLATMPC_STR("R not SPD"); return false; }
         for (int j = 0; j < m_; ++j)                 // Lci = Lc^-1, column j by forward substitution
             for (int i = 0; i < m_; ++i) {
                 real s = (i == j) ? 1.0 : 0.0;
@@ -58,46 +58,46 @@ bool Solver::setup_tables(const Problem& p) {
         for (int j = 0; j < m_; ++j) {
             real s = 0.0;
             for (int k = 0; k < m_; ++k) s += p.M[r][k] * Lci_[j][k];
-            Mrow[r][j] = rI_ ? p.M[r][j] : s;
+            Mrow[r][j] = r_is_identity_ ? p.M[r][j] : s;
         }
     const auto ma = [&](int r, int j) -> real {        // Mrow's terms
-        if (rI_) return fabs(p.M[r][j]);
+        if (r_is_identity_) return fabs(p.M[r][j]);
         real sa = 0.0;
         for (int k = 0; k < m_; ++k) sa += fabs(p.M[r][k] * Lci_[j][k]);
         return sa;
     };
     // Qf = Cf^T Cf (scale-free semidefinite factor, psd_factor)
     for (int i = 0; i < MAXN * MAXN; ++i) Cf_[i] = 0.0;
-    if (qf_ && !psd_factor(p.Qf, n_, Cf_)) { sfail_ = FLATMPC_STR("Qf not PSD"); return false; }
-    if ((sfail_ = build_rows(p, Mrow, ma, rows_, rhs_, finite_, rownorm2_, &R_, (real)0.0))) return false;
+    if (has_terminal_cost_ && !psd_factor(p.Qf, n_, Cf_)) { setup_error_ = FLATMPC_STR("Qf not PSD"); return false; }
+    if ((setup_error_ = build_rows(p, Mrow, ma, rows_, rhs_, bound_finite_, row_norm2_, &R_, (real)0.0))) return false;
     // no finite bound, or all exactly 0 (e.g. only u >= 0): the box has no scale of its own (homogeneous problem), 1 in input units
     if (!(R_ > 0.0)) R_ = 1.0;
     // candidate active sets, sorted by size
-    nsets_ = 0;
-    for_sets(m_, finite_, [&](uint16_t S) { sets_[nsets_++] = S; return false; });
-    // jmax_: 1/2 v^T R v is convex, so its max over the box {lo <= M v <= hi} is at a vertex v = M^-1 u
-    jmax_ = HUGE_VAL;
-    for (int i = 0; i < n_; ++i) sig_[i] = fabs((real)p.xf[i]);
+    num_sets_ = 0;
+    for_sets(m_, bound_finite_, [&](uint16_t S) { candidate_sets_[num_sets_++] = S; return false; });
+    // max_running_cost_: 1/2 v^T R v is convex, so its max over the box {lo <= M v <= hi} is at a vertex v = M^-1 u
+    max_running_cost_ = HUGE_VAL;
+    for (int i = 0; i < n_; ++i) stop_scale_[i] = fabs((real)p.xf[i]);
     real V[MAXM * ((1 << MAXM) + MAXM)];
-    if (box_vertices(p, rhs_, finite_, V)) {
+    if (box_vertices(p, rhs_, bound_finite_, V)) {
         const int nv = 1 << m_, ld = nv + m_;
-        jmax_ = 0.0;
+        max_running_cost_ = 0.0;
         for (int k = 0; k < nv; ++k) {
             real v[MAXM], q = 0.0;
             for (int j = 0; j < m_; ++j) v[j] = V[j * ld + k];
-            for (int j = 0; j < m_; ++j) q += 0.5 * v[j] * (rI_ ? v[j] : r_times(j, v));
-            jmax_ = fmax(jmax_, q);
+            for (int j = 0; j < m_; ++j) q += 0.5 * v[j] * (r_is_identity_ ? v[j] : r_times(j, v));
+            max_running_cost_ = fmax(max_running_cost_, q);
         }
-        box_reach(p, V, sig_);
+        box_reach(p, V, stop_scale_);
     }
-    identity_ = p.has_bounds != 0 && rI_;
+    box_is_identity_ = p.has_bounds != 0 && r_is_identity_;
     for (int r = 0; r < m_; ++r)
         for (int j = 0; j < m_; ++j)
-            if (p.M[r][j] != ((r == j) ? 1.0 : 0.0)) identity_ = false;
+            if (p.M[r][j] != ((r == j) ? 1.0 : 0.0)) box_is_identity_ = false;
     // c = Lm nu with w(t) = (e^{A(T-t)} B)^T nu
     for (int i = 0; i < MAXN * MAXN; ++i) { Lm_[i] = 0.0; Linv_[i] = 0.0; }
     for (int j = 0; j < m_; ++j) {
-        const int k = p.orders[j], o = off_[j];
+        const int k = p.orders[j], o = chain_offset_[j];
         for (int r = 0; r < k; ++r) {
             const int mm = k - 1 - r;
             for (int q = 0; q <= mm; ++q) {
@@ -111,7 +111,7 @@ bool Solver::setup_tables(const Problem& p) {
         real A[MAXN * MAXN];
         for (int i = 0; i < MAXN * MAXN; ++i) A[i] = Lm_[i];
         for (int i = 0; i < n_; ++i) Linv_[i * MAXN + i] = 1.0;
-        if (!lu_solve(A, n_, MAXN, Linv_, n_, MAXN)) { sfail_ = FLATMPC_STR("internal: Lm singular"); return false; }
+        if (!lu_solve(A, n_, MAXN, Linv_, n_, MAXN)) { setup_error_ = FLATMPC_STR("internal: Lm singular"); return false; }
     }
     return set_x0(p.x0);
 }
@@ -121,10 +121,10 @@ bool Solver::set_x0(const double* x0) {
         if (!isfinite(x0[i])) return false;
         x0_[i] = x0[i];
     }
-    free_response((real)p_->T, free_);
+    free_response((real)problem_->T, free_response_);
     for (int i = 0; i < n_; ++i) {
         real s = 0.0;
-        for (int j = i; j < n_; ++j) s += Cf_[i * MAXN + j] * ((real)p_->xf[j] - free_[j]);
+        for (int j = i; j < n_; ++j) s += Cf_[i * MAXN + j] * ((real)problem_->xf[j] - free_response_[j]);
         g_[i] = s;
     }
     return true;
@@ -133,7 +133,7 @@ bool Solver::set_x0(const double* x0) {
 void Solver::w_at(const real* c, real t, real* w) const {
     for (int j = 0; j < m_; ++j) {
         real s = 0.0, tp = 1.0;
-        for (int k = 0; k < p_->orders[j]; ++k) { s += c[off_[j] + k] * tp; tp *= t; }
+        for (int k = 0; k < problem_->orders[j]; ++k) { s += c[chain_offset_[j] + k] * tp; tp *= t; }
         w[j] = s;
     }
 }
@@ -142,14 +142,14 @@ void Solver::input_response(real dt, real K[MAXN][MAXM]) const {
     for (int i = 0; i < n_; ++i)
         for (int j = 0; j < m_; ++j) K[i][j] = 0.0;
     for (int j = 0; j < m_; ++j) {
-        int k = p_->orders[j];
-        for (int r = 0; r < k; ++r) K[off_[j] + r][j] = ipow(dt, k - 1 - r) / factorial(k - 1 - r);
+        int k = problem_->orders[j];
+        for (int r = 0; r < k; ++r) K[chain_offset_[j] + r][j] = ipow(dt, k - 1 - r) / factorial(k - 1 - r);
     }
 }
 
 void Solver::free_response(real dt, real* s) const {
     for (int j = 0; j < m_; ++j) {
-        int k = p_->orders[j], o = off_[j];
+        int k = problem_->orders[j], o = chain_offset_[j];
         for (int r = 0; r < k; ++r) {
             real acc = 0.0;
             for (int l = r; l < k; ++l) acc += ipow(dt, l - r) / factorial(l - r) * x0_[o + l];
@@ -166,7 +166,7 @@ bool Solver::affine(uint16_t S, real P[MAXM][MAXM], real q[MAXM]) const {
 
 bool Solver::projection(uint16_t S, real P[MAXM][MAXM], real q[MAXM]) const {
     if (!affine(S, P, q)) return false;
-    if (rI_) return true;
+    if (r_is_identity_) return true;
     real Pt[MAXM][MAXM], qt[MAXM];               // back to v = Lc^-T vt
     for (int a = 0; a < m_; ++a) {
         qt[a] = q[a];
@@ -212,7 +212,7 @@ void Solver::assemble(const uint16_t* S, const real* tau, int n, real* G, real* 
     // nonzero, (T-t)^(k-1-r)/(k-1-r)! in column l (state i = entry r of chain l, order k).
     real P[MAXM][MAXM], q[MAXM], KP[MAXM], tp[MAXK];
     memset(G, 0, sizeof(real) * MAXN * MAXN);
-    for (int i = 0; i < n_; ++i) h[i] = free_[i];
+    for (int i = 0; i < n_; ++i) h[i] = free_response_[i];
     for (int a = 0; a < n; ++a) {
         real t0, t1;
         arc_span(tau, n, a, &t0, &t1);
@@ -225,14 +225,14 @@ void Solver::assemble(const uint16_t* S, const real* tau, int n, real* G, real* 
             tp[0] = 1.0;
             for (int k = 1; k < MAXK; ++k) tp[k] = tp[k - 1] * t;
             for (int l = 0; l < m_; ++l) {
-                const int k = p_->orders[l];
+                const int k = problem_->orders[l];
                 for (int r = 0; r < k; ++r) {
-                    const int i = off_[l] + r;
-                    const real K = ipow((real)p_->T - t, k - 1 - r) / factorial(k - 1 - r);
+                    const int i = chain_offset_[l] + r;
+                    const real K = ipow((real)problem_->T - t, k - 1 - r) / factorial(k - 1 - r);
                     for (int j = 0; j < m_; ++j) KP[j] = wg * (K * P[l][j]);
                     h[i] += wg * (K * q[l]);
                     for (int j = 0; j < m_; ++j)
-                        for (int kk = 0; kk < p_->orders[j]; ++kk) G[i * MAXN + off_[j] + kk] += KP[j] * tp[kk];
+                        for (int kk = 0; kk < problem_->orders[j]; ++kk) G[i * MAXN + chain_offset_[j] + kk] += KP[j] * tp[kk];
                 }
             }
         }
@@ -241,19 +241,19 @@ void Solver::assemble(const uint16_t* S, const real* tau, int n, real* G, real* 
 
 // uses G_ and W_
 bool Solver::solve_coeffs(const uint16_t* S, const real* tau, int n, real* c) const {
-    FLATMPC_PROF_SCOPE(E_SOLVEC);
+    FLATMPC_PROF_SCOPE(E_SOLVE_COEFFS);
     real h[MAXN];
     real* M = G_;
     assemble(S, tau, n, G_, h);
-    for (int i = 0; i < n_; ++i) h[i] = (real)p_->xf[i] - h[i];
-    if (qf_) {
+    for (int i = 0; i < n_; ++i) h[i] = (real)problem_->xf[i] - h[i];
+    if (has_terminal_cost_) {
         real b[MAXN];
         for (int i = 0; i < n_; ++i) {
             b[i] = 0.0;
-            for (int k = 0; k < n_; ++k) b[i] += (real)p_->Qf[i][k] * h[k];
+            for (int k = 0; k < n_; ++k) b[i] += (real)problem_->Qf[i][k] * h[k];
             for (int j = 0; j < n_; ++j) {
                 real t = Linv_[i * MAXN + j];
-                for (int k = 0; k < n_; ++k) t += (real)p_->Qf[i][k] * G_[k * MAXN + j];
+                for (int k = 0; k < n_; ++k) t += (real)problem_->Qf[i][k] * G_[k * MAXN + j];
                 W_[i * MAXN + j] = t;
             }
         }
@@ -276,15 +276,15 @@ real Solver::cost(const uint16_t* S, const real* tau, int n, const real* c) cons
         for (int g = 0; g < 4; ++g) {
             v_at(P, q, c, t0 + hw * (GL_X[g] + 1.0), v);
             real s = 0.0;
-            for (int j = 0; j < m_; ++j) s += rI_ ? v[j] * v[j] : v[j] * r_times(j, v);
+            for (int j = 0; j < m_; ++j) s += r_is_identity_ ? v[j] * v[j] : v[j] * r_times(j, v);
             J += 0.5 * GL_W[g] * hw * s;
         }
     }
-    if (qf_) {
+    if (has_terminal_cost_) {
         real h[MAXN], e[MAXN];
         assemble(S, tau, n, G_, h);
         for (int i = 0; i < n_; ++i) {
-            e[i] = h[i] - (real)p_->xf[i];
+            e[i] = h[i] - (real)problem_->xf[i];
             for (int j = 0; j < n_; ++j) e[i] += G_[i * MAXN + j] * c[j];
         }
         for (int i = 0; i < n_; ++i) {   // 1/2 |Cf e|^2: e^T Qf e cancels to below 0 for an ill-conditioned Qf
@@ -300,7 +300,7 @@ bool Solver::solve(Result& R) { return start(R, -1); }
 bool Solver::solve_warm(Result& R, int max_its, double dt) {
     FLATMPC_PROF_SCOPE(E_WARM);
     if (!isfinite(dt)) { R.converged = false; R.failure = FLATMPC_STR("dt not finite"); return false; }
-    if (dt != 0.0 && !general_) shift_warm(R, (real)dt);
+    if (dt != 0.0 && !has_state_cost_) shift_warm(R, (real)dt);
     return start(R, max_its);
 }
 
@@ -308,18 +308,18 @@ bool Solver::start(Result& R, int warm_its) {
     FLATMPC_PROF_SCOPE(E_SOLVE);
     R.converged = false;
     R.failure = FLATMPC_STR("general cost: use GeneralSolver");
-    if (general_) return false;                       // general cost: use GeneralSolver
+    if (has_state_cost_) return false;                       // general cost: use GeneralSolver
     R.backtracks = 0;
     R.degenerate_events = 0;
     R.box_fast_path = false;
     R.reduced = false;
-    capfail_ = false;
+    capacity_exceeded_ = false;
     return solve_newton(R, warm_its);
 }
 
 void Solver::eval_u(const Result& R, double t, double u[MAXM]) const {
     if (t < 0.0) t = 0.0;
-    if (t > (real)p_->T) t = (real)p_->T;
+    if (t > (real)problem_->T) t = (real)problem_->T;
     int a = 0;
     while (a < R.narcs - 1 && t >= R.tau[a]) ++a;
     real P[MAXM][MAXM], q[MAXM];
@@ -332,7 +332,7 @@ void Solver::eval_u(const Result& R, double t, double u[MAXM]) const {
 void Solver::eval_x(const Result& R, double td, double xd[MAXN]) const {
     real t = (real)td, x[MAXN];
     if (t < 0.0) t = 0.0;
-    if (t > (real)p_->T) t = (real)p_->T;
+    if (t > (real)problem_->T) t = (real)problem_->T;
     free_response(t, x);
     real K[MAXN][MAXM], v[MAXM], P[MAXM][MAXM], q[MAXM];
     for (int a = 0; a < R.narcs; ++a) {
@@ -357,7 +357,7 @@ void Solver::eval_x(const Result& R, double td, double xd[MAXN]) const {
 }
 
 bool Solver::mean_u(const Result& R, double t0d, double t1d, double u[MAXM]) const {
-    FLATMPC_PROF_SCOPE(E_MEANU);
+    FLATMPC_PROF_SCOPE(E_MEAN_U);
     const real t0 = (real)t0d, t1 = (real)t1d;
     if (R.narcs < 1 || !(t1 > t0)) return false;
     real acc[MAXM] = {0.0, 0.0, 0.0, 0.0}, v[MAXM], P[MAXM][MAXM], q[MAXM];
@@ -390,7 +390,7 @@ void Solver::row_polys(uint16_t S, const real* c, real phi[2 * MAXM][4],
     for (int j = 0; j < m_; ++j)
         for (int p = 0; p < 4; ++p) {
             real s = 0.0;
-            for (int k = 0; k <= j; ++k) s += Lci_[j][k] * ((p < p_->orders[k]) ? c[off_[k] + p] : 0.0);
+            for (int k = 0; k <= j; ++k) s += Lci_[j][k] * ((p < problem_->orders[k]) ? c[chain_offset_[k] + p] : 0.0);
             Wc[j][p] = s;
         }
     int idx[MAXM], na = 0;
@@ -405,7 +405,7 @@ void Solver::row_polys(uint16_t S, const real* c, real phi[2 * MAXM][4],
             }
         for (int key = 0; key < 2 * m_; ++key) {
             has[key] = false;
-            if (!finite_[key]) continue;
+            if (!bound_finite_[key]) continue;
             has[key] = true;
             if (S & (1u << key)) { idx[na++] = key; continue; }
             for (int p = 0; p < 4; ++p) {
@@ -434,7 +434,7 @@ void Solver::row_polys(uint16_t S, const real* c, real phi[2 * MAXM][4],
             return;
         }
         for (int a = 0; a < na; ++a)
-            for (int p = 0; p < 4; ++p) phi[idx[a]][p] = -X[a * 4 + p] * rownorm2_[idx[a]];
+            for (int p = 0; p < 4; ++p) phi[idx[a]][p] = -X[a * 4 + p] * row_norm2_[idx[a]];
     }
 }
 
@@ -442,7 +442,7 @@ void Solver::row_polys(uint16_t S, const real* c, real phi[2 * MAXM][4],
 bool Solver::lex_valid(uint16_t S, const real* c, real t, uint16_t ev, real phi[2 * MAXM][4], bool has[2 * MAXM]) const {
     real b[4];
     row_polys(S, c, phi, has);
-    const real T = (real)p_->T;
+    const real T = (real)problem_->T;
     for (int key = 0; key < 2 * m_; ++key) {
         if (!has[key]) continue;
         taylor_shift(phi[key], 4, t, b);
@@ -460,17 +460,17 @@ bool Solver::lex_valid(uint16_t S, const real* c, real t, uint16_t ev, real phi[
 
 bool Solver::lex_active_set(const real* c, real t, uint16_t ev, uint16_t guess, uint16_t* out, real phi[2 * MAXM][4],
                      bool has[2 * MAXM]) const {
-    if (guess != 0xFFFFu && valid_set(guess, m_, finite_) && lex_valid(guess, c, t, ev, phi, has)) { *out = guess; return true; }
-    for (int i = 0; i < nsets_; ++i)
-        if (lex_valid(sets_[i], c, t, ev, phi, has)) { *out = sets_[i]; return true; }
+    if (guess != 0xFFFFu && valid_set(guess, m_, bound_finite_) && lex_valid(guess, c, t, ev, phi, has)) { *out = guess; return true; }
+    for (int i = 0; i < num_sets_; ++i)
+        if (lex_valid(candidate_sets_[i], c, t, ev, phi, has)) { *out = candidate_sets_[i]; return true; }
     return false;
 }
 
 bool Solver::walk(const real* c, Evaluation& e) {
     FLATMPC_PROF_SCOPE(E_WALK);
     e.ndeg = 0;
-    if (identity_) return walk_box(c, e);
-    const real T = (real)p_->T;
+    if (box_is_identity_) return walk_box(c, e);
+    const real T = (real)problem_->T;
     // G_ is free during the walk (evaluate refills it after); phi is also lex_active_set's scratch (dead there)
     real (*const phi)[4] = reinterpret_cast<real (*)[4]>(G_);
     bool has[2 * MAXM];
@@ -496,12 +496,12 @@ bool Solver::walk(const real* c, Evaluation& e) {
                     *key = q; *root = rootk[q]; *simple = simplek[q];
                     return true;
                 },
-                s1, TEPS_R * T, imm, [&](uint16_t cand) { return valid_set(cand, m_, finite_); },
+                s1, TEPS_R * T, imm, [&](uint16_t cand) { return valid_set(cand, m_, bound_finite_); },
                 [&](uint16_t guess, uint16_t zv, uint16_t* out) {   // (b) degenerate event
                     ++e.ndeg;
-                    return lex_active_set(c, t, zv, valid_set(guess, m_, finite_) ? guess : 0xFFFFu, out, phi, has);
+                    return lex_active_set(c, t, zv, valid_set(guess, m_, bound_finite_) ? guess : 0xFFFFu, out, phi, has);
                 },
-                &zev, S, e.S, e.tau, t, ns, MAXARC_E, &capfail_, stall, true))
+                &zev, S, e.S, e.tau, t, ns, MAXARC_E, &capacity_exceeded_, stall, true))
             return false;
     }
     e.narcs = ns;
@@ -509,18 +509,18 @@ bool Solver::walk(const real* c, Evaluation& e) {
 }
 
 bool Solver::walk_box(const real* c, Evaluation& e) {
-    FLATMPC_PROF_SCOPE(E_WALKBOX);
+    FLATMPC_PROF_SCOPE(E_WALK_BOX);
     // Umap = identity: v_j = clip(w_j, lo_j, hi_j) per chain, events = roots of w_j - bound.
-    const real T = (real)p_->T;
+    const real T = (real)problem_->T;
     real times[MAXARC_E];
     int nt = 0;
     for (int j = 0; j < m_; ++j) {
         for (int side = 0; side < 2; ++side) {
             const int key = 2 * j + side;
-            if (!finite_[key]) continue;
+            if (!bound_finite_[key]) continue;
             const real sgn = side ? -1.0 : 1.0;
             real b[4], red[4];
-            for (int p = 0; p < 4; ++p) b[p] = (p < p_->orders[j]) ? sgn * c[off_[j] + p] : 0.0;
+            for (int p = 0; p < 4; ++p) b[p] = (p < problem_->orders[j]) ? sgn * c[chain_offset_[j] + p] : 0.0;
             b[0] -= rhs_[key];                       // rhs_ = hi (upper) or -lo (lower)
             const real tol = event_tol(poly_scale(b, 4, T));
             int k;
@@ -532,7 +532,7 @@ bool Solver::walk_box(const real* c, Evaluation& e) {
                 if (cr.root[i] >= T * (1 - TEPS_R)) continue;
                 bool dup = false;
                 for (int q = 0; q < nt; ++q) if (times[q] == cr.root[i]) dup = true;
-                if (!dup) { if (nt >= MAXARC_E) { capfail_ = true; return false; } times[nt++] = cr.root[i]; }
+                if (!dup) { if (nt >= MAXARC_E) { capacity_exceeded_ = true; return false; } times[nt++] = cr.root[i]; }
             }
         }
     }
@@ -549,11 +549,11 @@ bool Solver::walk_box(const real* c, Evaluation& e) {
         w_at(c, 0.5 * (a + b), w);                   // no root inside: any interior point
         uint16_t S = 0;
         for (int j = 0; j < m_; ++j) {
-            if (finite_[2 * j] && w[j] > (real)p_->hi[j]) S |= (uint16_t)(1u << (2 * j));
-            else if (finite_[2 * j + 1] && w[j] < (real)p_->lo[j]) S |= (uint16_t)(1u << (2 * j + 1));
+            if (bound_finite_[2 * j] && w[j] > (real)problem_->hi[j]) S |= (uint16_t)(1u << (2 * j));
+            else if (bound_finite_[2 * j + 1] && w[j] < (real)problem_->lo[j]) S |= (uint16_t)(1u << (2 * j + 1));
         }
         if (ns == 0 || S != e.S[ns - 1]) {
-            if (ns >= MAXARC_E) { capfail_ = true; return false; }
+            if (ns >= MAXARC_E) { capacity_exceeded_ = true; return false; }
             if (ns > 0) e.tau[ns - 1] = a;
             e.S[ns++] = S;
         }
@@ -565,12 +565,12 @@ bool Solver::walk_box(const real* c, Evaluation& e) {
 real Solver::dual(const uint16_t* S, const real* tau, int n, const real* c, const real* mu, real* dabs) const {
     FLATMPC_PROF_SCOPE(E_DUAL);
     real val = 0.0, ab = 0.0;
-    for (int i = 0; i < n_ && qf_; ++i) val += mu[i] * (g_[i] - 0.5 * mu[i]);
-    for (int i = 0; i < n_ && !qf_; ++i) {
+    for (int i = 0; i < n_ && has_terminal_cost_; ++i) val += mu[i] * (g_[i] - 0.5 * mu[i]);
+    for (int i = 0; i < n_ && !has_terminal_cost_; ++i) {
         real nu = 0.0, na = 0.0;
         for (int j = 0; j < n_; ++j) { nu += Linv_[i * MAXN + j] * c[j]; na += fabs(Linv_[i * MAXN + j] * c[j]); }
-        val += nu * ((real)p_->xf[i] - free_[i]);
-        ab += na * fabs((real)p_->xf[i] - free_[i]);
+        val += nu * ((real)problem_->xf[i] - free_response_[i]);
+        ab += na * fabs((real)problem_->xf[i] - free_response_[i]);
     }
     real w[MAXM], v[MAXM], P[MAXM][MAXM], q[MAXM];
     for (int a = 0; a < n; ++a) {
@@ -584,7 +584,7 @@ real Solver::dual(const uint16_t* S, const real* tau, int n, const real* c, cons
             v_at(P, q, c, t, v);
             real s = 0.0, sa = 0.0;
             for (int j = 0; j < m_; ++j) {
-                const real e = 0.5 * v[j] * (rI_ ? v[j] : r_times(j, v));
+                const real e = 0.5 * v[j] * (r_is_identity_ ? v[j] : r_times(j, v));
                 s += e - w[j] * v[j];
                 sa += fabs(e) + fabs(w[j] * v[j]);
             }
@@ -596,16 +596,16 @@ real Solver::dual(const uint16_t* S, const real* tau, int n, const real* c, cons
     return val;
 }
 
-// Weak duality: a feasible problem has D <= J* <= T jmax_. D above that by more than its rounding (a sum of
+// Weak duality: a feasible problem has D <= J* <= T max_running_cost_. D above that by more than its rounding (a sum of
 // n_ + 4 narcs (2 m_ + 1) terms of total size Dabs) proves that no feasible input exists (exact, no threshold).
 bool Solver::infeasible(real D, real Dabs, int narcs) const {
-    FLATMPC_PROF_SCOPE(E_INFEAS);
-    const real J = (real)p_->T * jmax_;
+    FLATMPC_PROF_SCOPE(E_INFEASIBLE);
+    const real J = (real)problem_->T * max_running_cost_;
     return D - J > (n_ + 4 * narcs * (2 * m_ + 1) + 2) * EPS * (Dabs + J);
 }
 
 bool Solver::evaluate(const real* c, const real* mu, Evaluation& e) {
-    FLATMPC_PROF_SCOPE(E_EVAL);
+    FLATMPC_PROF_SCOPE(E_EVALUATE);
     if (!walk(c, e)) return false;
     real h[MAXN];
     assemble(e.S, e.tau, e.narcs, G_, h);
@@ -613,11 +613,11 @@ bool Solver::evaluate(const real* c, const real* mu, Evaluation& e) {
     for (int i = 0; i < n_; ++i) {
         real gc = 0.0, s = 0.0;
         for (int j = 0; j < n_; ++j) { gc += G_[i * MAXN + j] * c[j]; s += fabs(G_[i * MAXN + j] * c[j]); }
-        e.F[i] = gc + h[i] - (real)p_->xf[i];
-        si[i] = fmax(fabs((real)p_->xf[i]), fmax(fabs(free_[i]), s + fabs(h[i] - free_[i])));
+        e.F[i] = gc + h[i] - (real)problem_->xf[i];
+        si[i] = fmax(fabs((real)problem_->xf[i]), fmax(fabs(free_response_[i]), s + fabs(h[i] - free_response_[i])));
         sc = fmax(sc, si[i]);
     }
-    if (qf_) {                                       // transversality: F = Cf (s(T) - xf) + mu
+    if (has_terminal_cost_) {                                       // transversality: F = Cf (s(T) - xf) + mu
         // stop per row, |F_i| <= rtol a_i with a_i its own terms (state i's scale): a global max would let rows in
         // small units (per-chain scaling) stop early. e.scale = Fn / max_i |F_i| / a_i makes solve_newton's test that
         real r[MAXN], Fn = 0.0, rel = 0.0;
@@ -647,7 +647,7 @@ real Solver::verify(const uint16_t* S, const real* tau, int n, const real* c, re
         row_polys(S[a], c, phi, has);
         for (int key = 0; key < 2 * m_; ++key) {
             if (!has[key]) continue;
-            a_max = fmax(a_max, poly_scale(phi[key], 4, (real)p_->T));
+            a_max = fmax(a_max, poly_scale(phi[key], 4, (real)problem_->T));
             taylor_shift(phi[key], 4, t0, b);
             // row of the event at t0: zero there for the PMP test (its value is the root's rounding, taken off the
             // arc), but a box row's value is the plan's input: the box limit sees it back (off)
@@ -677,8 +677,8 @@ real Solver::verify(const uint16_t* S, const real* tau, int n, const real* c, re
 void Solver::shift_dual(real* c, real* y, real dt) const {
     real b[MAXK], nu[MAXN];
     for (int j = 0; j < m_; ++j) {
-        taylor_shift(c + off_[j], p_->orders[j], dt, b);
-        for (int k = 0; k < p_->orders[j]; ++k) c[off_[j] + k] = b[k];
+        taylor_shift(c + chain_offset_[j], problem_->orders[j], dt, b);
+        for (int k = 0; k < problem_->orders[j]; ++k) c[chain_offset_[j] + k] = b[k];
     }
     for (int i = 0; i < n_; ++i) {
         real s = 0.0;
@@ -686,7 +686,7 @@ void Solver::shift_dual(real* c, real* y, real dt) const {
         nu[i] = s;
     }
     for (int i = 0; i < n_; ++i) {
-        if (!qf_) { y[i] = nu[i]; continue; }
+        if (!has_terminal_cost_) { y[i] = nu[i]; continue; }
         real s = nu[i];
         for (int j = 0; j < i; ++j) s -= Cf_[j * MAXN + i] * y[j];
         y[i] = Cf_[i * MAXN + i] > 0.0 ? s / Cf_[i * MAXN + i] : 0.0;
@@ -698,9 +698,9 @@ void Solver::shift_dual(real* c, real* y, real dt) const {
 void Solver::shift_warm(Result& R, real dt) {
     FLATMPC_PROF_SCOPE(E_SHIFT);
     real nu[MAXN];
-    shift_dual(R.c, qf_ ? R.mu : nu, dt);
+    shift_dual(R.c, has_terminal_cost_ ? R.mu : nu, dt);
     int k0 = 0;
-    while (k0 + 1 < R.narcs && R.tau[k0] - dt <= TEPS_R * (real)p_->T) ++k0;
+    while (k0 + 1 < R.narcs && R.tau[k0] - dt <= TEPS_R * (real)problem_->T) ++k0;
     R.narcs -= k0;
     for (int a = 0; a < R.narcs; ++a) R.S[a] = R.S[a + k0];
     for (int a = 0; a + 1 < R.narcs; ++a) R.tau[a] = R.tau[a + k0] - dt;
@@ -714,15 +714,15 @@ bool Solver::solve_newton(Result& R, int warm_its) {
     R.newton_iterations = R.outer_iterations = 0;
     R.residual = HUGE_VAL;
     R.pmp_violation = HUGE_VAL;
-    R.box_fast_path = identity_;
+    R.box_fast_path = box_is_identity_;
     R.narcs = 0;
     R.failure = FLATMPC_STR("unconstrained start failed");
     real* const c = R.c;                          // the iterate lives in R
     real* const mu = R.mu;
     const int max_its = warm_its < 0 ? MAX_NEWTON : warm_its - R.iterations;   // the warm budget less the reduced steps
-    if (!(warm_its >= 0 && qf_))
+    if (!(warm_its >= 0 && has_terminal_cost_))
         for (int i = 0; i < n_; ++i) mu[i] = 0.0;
-    if (qf_) {                                      // c = Lm Cf^T mu
+    if (has_terminal_cost_) {                                      // c = Lm Cf^T mu
         real* const nu = W_;                      // workspace (free here)
         for (int i = 0; i < n_; ++i) {
             real s = 0.0;
@@ -742,28 +742,28 @@ bool Solver::solve_newton(Result& R, int warm_its) {
     }
     const char* why = FLATMPC_STR("event walk failed");
     int cur = 0;
-    bool ok = evaluate(c, mu, ew_.ev[cur]);
+    bool ok = evaluate(c, mu, energy_work_.ev[cur]);
     bool conv = false;
     // float: stop at the round-off level of F's terms (scale); double: 1e-12 of it
     const real rtol = sizeof(real) == 4 ? EPS : ROWTOL;
     int its = 0;
     real pv = HUGE_VAL, amp = 0.0, Fst = HUGE_VAL;
     while (ok) {
-        Evaluation& E = ew_.ev[cur];
+        Evaluation& E = energy_work_.ev[cur];
         real Fn = 0.0, F2 = 0.0;
         for (int i = 0; i < n_; ++i) { Fn = fmax(Fn, fabs(E.F[i])); F2 += E.F[i] * E.F[i]; }
         // dual unbounded (infeasible problem): the iterates c diverge. Tested before the stop: E.scale
         // grows with |c|, so a diverging iterate can meet the relative stop with an O(1) endpoint miss.
-        if (!qf_ && infeasible(E.D, E.Dabs, E.narcs)) { why = INFEAS; break; }
+        if (!has_terminal_cost_ && infeasible(E.D, E.Dabs, E.narcs)) { why = INFEAS; break; }
         bool st = true;
-        if (sizeof(real) == 4 || qf_) {
+        if (sizeof(real) == 4 || has_terminal_cost_) {
             st = Fn <= rtol * E.scale;
         } else {   // double, fixed endpoint: per state, relative to its scale sigma_i or its rounding floor
             for (int i = 0; i < n_ && st; ++i) {
                 real gc = 0.0, a = 0.0;   // a = sum |terms of F_i| (G c, the constant part, xf): F_i's rounding is (n+2) EPS a
                 for (int j = 0; j < n_; ++j) { gc += G_[i * MAXN + j] * c[j]; a += fabs(G_[i * MAXN + j] * c[j]); }
-                a += fabs(E.F[i] - gc + (real)p_->xf[i]) + fabs((real)p_->xf[i]);
-                st = fabs(E.F[i]) <= fmax(rtol * fmax(sig_[i], fabs(free_[i])), (n_ + 2) * EPS * a);
+                a += fabs(E.F[i] - gc + (real)problem_->xf[i]) + fabs((real)problem_->xf[i]);
+                st = fabs(E.F[i]) <= fmax(rtol * fmax(stop_scale_[i], fabs(free_response_[i])), (n_ + 2) * EPS * a);
             }
         }
         if (st) {   // verify's box limit can need a plan beyond the stop: Newton goes on while |F| still falls
@@ -788,7 +788,7 @@ bool Solver::solve_newton(Result& R, int warm_its) {
                 const real s = 0.5 * (H[i * MAXN + j] + H[j * MAXN + i]);
                 H[i * MAXN + j] = H[j * MAXN + i] = s;
             }
-        if (qf_) {   // -Hess D(mu) = Cf H Cf^T + I (uniformly positive definite)
+        if (has_terminal_cost_) {   // -Hess D(mu) = Cf H Cf^T + I (uniformly positive definite)
             real* const X = G_;
             for (int i = 0; i < n_; ++i)
                 for (int j = 0; j < n_; ++j) {
@@ -815,7 +815,7 @@ bool Solver::solve_newton(Result& R, int warm_its) {
         real* const dmu = W_, * const d = W_ + MAXN, * const cn = W_ + 2 * MAXN, * const mun = W_ + 3 * MAXN;
         real slope = 0.0;
         for (int i = 0; i < n_; ++i) slope -= E.F[i] * dnu[i];
-        if (qf_) {                                  // solved for d_mu; d_nu = Cf^T d_mu
+        if (has_terminal_cost_) {                                  // solved for d_mu; d_nu = Cf^T d_mu
             for (int i = 0; i < n_; ++i) dmu[i] = dnu[i];
             for (int i = 0; i < n_; ++i) {
                 real s = 0.0;
@@ -830,15 +830,15 @@ bool Solver::solve_newton(Result& R, int warm_its) {
         }
         // line search (ray_search): Dn as infeasible()'s count, phi''s accuracy the Newton stop's rtol on F times |dir|
         const real Dn = (n_ + 4 * E.narcs * (2 * m_ + 1) + 2) * EPS * E.Dabs;
-        const real* const dir = qf_ ? dmu : dnu;
+        const real* const dir = has_terminal_cost_ ? dmu : dnu;
         const int nxt = 1 - cur;
         const real alpha = ray_search(slope, E.D, Dn, F2, [&](real a, real* D, real* g, real* gt, real* f2, real* dn) {
             bool moved = false;   // stop once the step no longer changes the iterate in working precision
             for (int i = 0; i < n_; ++i) { cn[i] = c[i] + a * d[i]; moved |= cn[i] != c[i]; }
-            for (int i = 0; i < n_ && qf_; ++i) { mun[i] = mu[i] + a * dmu[i]; moved |= mun[i] != mu[i]; }
+            for (int i = 0; i < n_ && has_terminal_cost_; ++i) { mun[i] = mu[i] + a * dmu[i]; moved |= mun[i] != mu[i]; }
             if (!moved || !(a > 0)) return -1;
-            if (!evaluate(cn, mun, ew_.ev[nxt])) return 0;
-            const Evaluation& N = ew_.ev[nxt];
+            if (!evaluate(cn, mun, energy_work_.ev[nxt])) return 0;
+            const Evaluation& N = energy_work_.ev[nxt];
             real gg = 0.0, gs = 0.0, nF2 = 0.0;
             for (int i = 0; i < n_; ++i) { gg -= N.F[i] * dir[i]; gs += fabs(dir[i]); }
             for (int i = 0; i < n_; ++i) nF2 += N.F[i] * N.F[i];
@@ -847,15 +847,15 @@ bool Solver::solve_newton(Result& R, int warm_its) {
         }, &R.backtracks);
         const bool accepted = alpha > 0;
         if (!accepted) { why = FLATMPC_STR("line search failed"); break; }
-        for (int i = 0; i < n_; ++i) { c[i] = cn[i]; if (qf_) mu[i] = mun[i]; }
+        for (int i = 0; i < n_; ++i) { c[i] = cn[i]; if (has_terminal_cost_) mu[i] = mun[i]; }
         cur = nxt;
     }
     R.newton_iterations = its;
     R.iterations += its;                          // plus a failed reduced attempt's iterations
-    if (!conv && !qf_ && !capfail_ && ok && infeasible(ew_.ev[cur].D, ew_.ev[cur].Dabs, ew_.ev[cur].narcs))
+    if (!conv && !has_terminal_cost_ && !capacity_exceeded_ && ok && infeasible(energy_work_.ev[cur].D, energy_work_.ev[cur].Dabs, energy_work_.ev[cur].narcs))
         why = INFEAS;                                 // walk / line search failed on a diverging dual
-    if (!ok) { R.failure = capfail_ ? CAPFAIL : why; return false; }
-    const Evaluation& E = ew_.ev[cur];
+    if (!ok) { R.failure = capacity_exceeded_ ? CAPFAIL : why; return false; }
+    const Evaluation& E = energy_work_.ev[cur];
     R.narcs = E.narcs;
     for (int i = 0; i < E.narcs; ++i) R.S[i] = E.S[i];
     for (int i = 0; i + 1 < E.narcs; ++i) R.tau[i] = E.tau[i];
@@ -867,7 +867,7 @@ bool Solver::solve_newton(Result& R, int warm_its) {
     if (conv && !(R.pmp_violation <= event_tol(amp))) { conv = false; why = FLATMPC_STR("PMP verification failed"); }   // NaN fails
     R.cost = cost(R.S, R.tau, R.narcs, R.c);
     R.converged = conv;
-    R.failure = conv ? nullptr : capfail_ ? CAPFAIL : why;
+    R.failure = conv ? nullptr : capacity_exceeded_ ? CAPFAIL : why;
     return conv;
 }
 
@@ -879,15 +879,15 @@ real Solver::event_tol(real amp) const { return row_tol(amp, R_); }
 // inactive, g(t) = e^T w(t) + g0. Control continuity at the switch <=> g = 0. gd = dg/dt,
 // gs = magnitude of g's terms (tolerance scale).
 real Solver::switch_gap(uint16_t SL, uint16_t SR, real t, const real* c, real* e, real* gd, real* gs) const {
-    FLATMPC_PROF_SCOPE(E_GAPK);
+    FLATMPC_PROF_SCOPE(E_SWITCH_GAP);
     const uint16_t X = (uint16_t)(SL ^ SR);
     int key = 0;
     while (!(X & (1u << key))) ++key;
     real P[MAXM][MAXM], q[MAXM], rho[MAXM], w[MAXM];
     projection((SR & X) ? SL : SR, P, q);
     for (int i = 0; i < m_; ++i) {                  // rows act on vt = Lc^T v
-        real s = rI_ ? rows_[key][i] : 0.0;
-        if (!rI_) for (int j = 0; j <= i; ++j) s += Lc_[i][j] * rows_[key][j];
+        real s = r_is_identity_ ? rows_[key][i] : 0.0;
+        if (!r_is_identity_) for (int j = 0; j <= i; ++j) s += Lc_[i][j] * rows_[key][j];
         rho[i] = s;
     }
     w_at(c, t, w);
@@ -896,7 +896,7 @@ real Solver::switch_gap(uint16_t SL, uint16_t SR, real t, const real* c, real* e
     for (int j = 0; j < m_; ++j) {
         real ej = 0.0, wd = 0.0, tp = 1.0;
         for (int i = 0; i < m_; ++i) ej += rho[i] * P[i][j];
-        for (int p = 1; p < p_->orders[j]; ++p) { wd += p * c[off_[j] + p] * tp; tp *= t; }
+        for (int p = 1; p < problem_->orders[j]; ++p) { wd += p * c[chain_offset_[j] + p] * tp; tp *= t; }
         e[j] = ej;
         g += ej * w[j];
         a += fabs(ej * w[j]);
@@ -913,18 +913,18 @@ bool Solver::try_reduced(Result& R, int max_its) {
     FLATMPC_PROF_SCOPE(E_REDUCED);
     if (!solve_reduced(R, max_its, &R.iterations)) return false;
     real amp;
-    const real viol = verify(R.S, ew_.ev[1].tau, R.narcs, ew_.ev[1].F, &amp);
+    const real viol = verify(R.S, energy_work_.ev[1].tau, R.narcs, energy_work_.ev[1].F, &amp);
     if (!(viol <= event_tol(amp))) return false;
-    if (!qf_) {                                   // verified: the arcs are v(c), so D is the dual value (as solve_newton)
+    if (!has_terminal_cost_) {                                   // verified: the arcs are v(c), so D is the dual value (as solve_newton)
         real Dabs;
-        const real D = dual(R.S, ew_.ev[1].tau, R.narcs, ew_.ev[1].F, nullptr, &Dabs);
+        const real D = dual(R.S, energy_work_.ev[1].tau, R.narcs, energy_work_.ev[1].F, nullptr, &Dabs);
         if (infeasible(D, Dabs, R.narcs)) return false;
     }
-    for (int i = 0; i < n_; ++i) { R.c[i] = ew_.ev[1].F[i]; if (qf_) R.mu[i] = ew_.ev[0].F[i]; }
-    for (int k = 0; k + 1 < R.narcs; ++k) R.tau[k] = ew_.ev[1].tau[k];
+    for (int i = 0; i < n_; ++i) { R.c[i] = energy_work_.ev[1].F[i]; if (has_terminal_cost_) R.mu[i] = energy_work_.ev[0].F[i]; }
+    for (int k = 0; k + 1 < R.narcs; ++k) R.tau[k] = energy_work_.ev[1].tau[k];
     R.newton_iterations = R.outer_iterations = R.degenerate_events = 0;
-    R.box_fast_path = identity_;
-    R.residual = ew_.ev[1].D;
+    R.box_fast_path = box_is_identity_;
+    R.residual = energy_work_.ev[1].D;
     R.pmp_violation = viol;
     R.cost = cost(R.S, R.tau, R.narcs, R.c);
     R.converged = R.reduced = true;
@@ -937,7 +937,7 @@ bool Solver::try_reduced(Result& R, int max_its) {
 // a = dg/dc (entries e_j t^p).
 void Solver::switch_jacobian(uint16_t SL, uint16_t SR, real t, const real* c, real g, real gd, const real* e,
                    real* d) const {
-    FLATMPC_PROF_SCOPE(E_SWJAC);
+    FLATMPC_PROF_SCOPE(E_SWITCH_JACOBIAN);
     real dv[MAXM];
     {                                                 // own scope: stack shared with qk
         real P[MAXM][MAXM], q[MAXM], vr[MAXM];
@@ -947,23 +947,23 @@ void Solver::switch_jacobian(uint16_t SL, uint16_t SR, real t, const real* c, re
         v_at(P, q, c, t, vr);
         for (int l = 0; l < m_; ++l) dv[l] -= vr[l];
     }
-    const real T = (real)p_->T;
+    const real T = (real)problem_->T;
     real qk[MAXN];
     for (int i = 0; i < n_; ++i) qk[i] = 0.0;
     for (int l = 0; l < m_; ++l) {
-        const int ko = p_->orders[l];
+        const int ko = problem_->orders[l];
         for (int r = 0; r < ko; ++r) {
             const real ks = ipow(T - t, ko - 1 - r) / factorial(ko - 1 - r) * dv[l];
-            const int col = off_[l] + r;
-            if (!qf_) qk[col] += ks;
-            else for (int i = 0; i < n_; ++i) qk[i] += (real)p_->Qf[i][col] * ks;
+            const int col = chain_offset_[l] + r;
+            if (!has_terminal_cost_) qk[col] += ks;
+            else for (int i = 0; i < n_; ++i) qk[i] += (real)problem_->Qf[i][col] * ks;
         }
     }
     for (int i = 0; i < n_; ++i) { qk[i] /= gd; d[i] += qk[i] * g; }
     for (int j = 0; j < m_; ++j) {
         real tp = 1.0;
-        for (int p = 0; p < p_->orders[j]; ++p, tp *= t)
-            for (int i = 0; i < n_; ++i) W_[i * MAXN + off_[j] + p] -= qk[i] * e[j] * tp;
+        for (int p = 0; p < problem_->orders[j]; ++p, tp *= t)
+            for (int i = 0; i < n_; ++i) W_[i * MAXN + chain_offset_[j] + p] -= qk[i] * e[j] * tp;
     }
 }
 
@@ -984,12 +984,12 @@ bool Solver::solve_reduced(Result& R, int max_its, int* its) {
         const uint16_t X = (uint16_t)(R.S[k] ^ R.S[k + 1]);
         if (!X || (X & (X - 1))) return false;         // a simultaneous switch: walk it
     }
-    const real T = (real)p_->T, gap = TEPS_R * T;   // an arc shorter than rounding has collapsed: the pattern changed
+    const real T = (real)problem_->T, gap = TEPS_R * T;   // an arc shorter than rounding has collapsed: the pattern changed
     const real rtol = sizeof(real) == 4 ? EPS : ROWTOL;
     // scratch: trial c and tau in ev[1]; h in ev[0].F; per switch g_k/gd_k in ev[0].tau and
     // e_k/gd_k in G_ (free once the Newton matrix is built)
-    real* const tau = ew_.ev[1].tau, * const c = ew_.ev[1].F, * const h = ew_.ev[0].F;
-    real* const sk = ew_.ev[0].tau, * const ek = G_;
+    real* const tau = energy_work_.ev[1].tau, * const c = energy_work_.ev[1].F, * const h = energy_work_.ev[0].F;
+    real* const sk = energy_work_.ev[0].tau, * const ek = G_;
     for (int k = 0; k < nj; ++k) tau[k] = R.tau[k];
     for (int i = 0; i < n_; ++i) c[i] = R.c[i];
     real d[MAXN], E1[MAXN], e[MAXM], gd, gs;
@@ -1002,15 +1002,15 @@ bool Solver::solve_reduced(Result& R, int max_its, int* its) {
         for (int i = 0; i < n_; ++i) {                // d = xf - s(T)
             real gc = 0.0, a = 0.0;
             for (int j = 0; j < n_; ++j) { gc += G_[i * MAXN + j] * c[j]; a += fabs(G_[i * MAXN + j] * c[j]); }
-            d[i] = (real)p_->xf[i] - gc - h[i];
-            sc = fmax(sc, fmax(fabs((real)p_->xf[i]), fabs(free_[i])));
-            sc = fmax(sc, a + fabs(h[i] - free_[i]));
+            d[i] = (real)problem_->xf[i] - gc - h[i];
+            sc = fmax(sc, fmax(fabs((real)problem_->xf[i]), fabs(free_response_[i])));
+            sc = fmax(sc, a + fabs(h[i] - free_response_[i]));
         }
         for (int i = 0; i < n_; ++i) {
-            real f = qf_ ? 0.0 : -d[i], a = qf_ ? 0.0 : sc;
-            for (int j = 0; j < n_ && qf_; ++j) {
-                f += Linv_[i * MAXN + j] * c[j] - (real)p_->Qf[i][j] * d[j];
-                a += fabs(Linv_[i * MAXN + j] * c[j]) + fabs((real)p_->Qf[i][j]) * sc;
+            real f = has_terminal_cost_ ? 0.0 : -d[i], a = has_terminal_cost_ ? 0.0 : sc;
+            for (int j = 0; j < n_ && has_terminal_cost_; ++j) {
+                f += Linv_[i * MAXN + j] * c[j] - (real)problem_->Qf[i][j] * d[j];
+                a += fabs(Linv_[i * MAXN + j] * c[j]) + fabs((real)problem_->Qf[i][j]) * sc;
             }
             E1[i] = f;
             En = fmax(En, fabs(f));
@@ -1025,12 +1025,12 @@ bool Solver::solve_reduced(Result& R, int max_its, int* its) {
             mr = fmax(mr, fabs(g) / (gs + R_));
         }
         if (conv) {
-            for (int i = 0; i < n_ && qf_; ++i) {       // dual iterate mu = Cf (xf - s(T)) (h is dead)
+            for (int i = 0; i < n_ && has_terminal_cost_; ++i) {       // dual iterate mu = Cf (xf - s(T)) (h is dead)
                 real m = 0.0;
                 for (int j = i; j < n_; ++j) m += Cf_[i * MAXN + j] * d[j];
                 h[i] = m;
             }
-            ew_.ev[1].D = fmax(En, Gn);
+            energy_work_.ev[1].D = fmax(En, Gn);
             return true;
         }
         // Newton on a pattern that still holds converges: a residual that does not fall means the pattern changed
@@ -1039,8 +1039,8 @@ bool Solver::solve_reduced(Result& R, int max_its, int* its) {
         ++*its;
         for (int i = 0; i < n_; ++i) {                // Newton matrix L0 + Qh G in W_ (then G_ is free)
             for (int j = 0; j < n_; ++j) {
-                real t = qf_ ? Linv_[i * MAXN + j] : G_[i * MAXN + j];
-                for (int k = 0; k < n_ && qf_; ++k) t += (real)p_->Qf[i][k] * G_[k * MAXN + j];
+                real t = has_terminal_cost_ ? Linv_[i * MAXN + j] : G_[i * MAXN + j];
+                for (int k = 0; k < n_ && has_terminal_cost_; ++k) t += (real)problem_->Qf[i][k] * G_[k * MAXN + j];
                 W_[i * MAXN + j] = t;
             }
             d[i] = -E1[i];
@@ -1057,7 +1057,7 @@ bool Solver::solve_reduced(Result& R, int max_its, int* its) {
             real ad = 0.0;
             for (int j = 0; j < m_; ++j) {
                 real tp = 1.0, wj = 0.0;
-                for (int p = 0; p < p_->orders[j]; ++p, tp *= tau[k]) wj += d[off_[j] + p] * tp;
+                for (int p = 0; p < problem_->orders[j]; ++p, tp *= tau[k]) wj += d[chain_offset_[j] + p] * tp;
                 ad += ek[k * MAXM + j] * wj;
             }
             tau[k] -= sk[k] + ad;
