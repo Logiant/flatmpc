@@ -27,7 +27,6 @@ struct StateArc {
     double b, t1, t2;
     bool touch_point = false;        // interior touch: t1 = t2 = tc, a corner at the bound with the atom Delta;
                                      // unknowns (tc, Delta), equations x(tc) = b and v_j(tc-) + v_j(tc+) = 0
-    int8_t tied_chain = -1;          // merged junction: t1 is the exit t2 of chain tied_chain's arc (one time, the jump residual)
 };
 
 struct StateResult {
@@ -120,11 +119,9 @@ private:
     double junction_tol_ = 0.0;              // solve_junctions(): the stop it accepted |v_j| at (ROWTOL vs, stalled: BOXTOL vs); 0: none
     double exit_tol(int j) const;        // exit-atom tolerance: junction_tol_ times d sigma_j / d v (row j of R)
     int collapsed_arc_;                  // junctions: arc that collapsed; -2: stalled at a solved plan
-    int tie_entry_arc_ = -1, tie_exit_chain_ = -1;      // junctions (collapsed_arc_ == -3): entry arc tie_entry_arc_ met chain tie_exit_chain_'s exit
-    void sync_ties(StateArc* a, int n) const;
     bool held_by_box(const double Pv[MAXM][MAXM], int j) const;   // projector row j zero to rounding: the thrust box holds v_j
     // arc a of e holds v_j at a nonzero value at t (held_by_box, |v_j(t)| > tol)
-    bool holds_nonzero(const Evaluation& e, int a, int j, const double* c, const double* y, double t, double tol) const;   // tied entries onto their exits (a tie whose exit is gone is dropped)
+    bool holds_nonzero(const Evaluation& e, int a, int j, const double* c, const double* y, double t, double tol) const;
     mutable bool jump_junction_ = false;
     mutable double neg_start_ = 0.0, neg_end_ = 0.0;
     // multipliers_valid: the first free entry whose multiplier passes its entry bound -side Delta (bad_entry_arc_, -1 none) and where (bad_entry_time_)
@@ -134,7 +131,7 @@ private:
     mutable bool dip_ = false, dip_starts_at_exit_ = false, dip_ends_at_entry_ = false;
     int arc_event_[3] = {-1, -1, -1};      // solve_junctions_saturated(): arc order event (kind, arc, other arc)
     bool corner_fixed_ = false;              // junction_newton fixed a junction whose time is a coincident thrust corner's
-    bool saturation_mode_ = false;               // experiment (env SAT): saturation arcs + square Newton on the junction times only
+    bool saturation_mode_ = false;               // solve / solve_warm: saturation arcs + square Newton on the junction times (event_homotopy: off)
     bool solve_junctions_saturated(double* y, int max_its, int* outer);      // check: multipliers_valid takes every arc (a stalled junction Newton: jump junction?)
     bool junction_newton(double* y, int max_its, int* outer);     // the junction Newton (newton: it, then euler_poisson where it fails)
     // Euler-Poisson solve (euler_poisson): a prescribed structure (pieces piece_sets_, breakpoints breakpoints_), every breakpoint an unknown

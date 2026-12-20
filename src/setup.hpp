@@ -10,9 +10,6 @@
 namespace flatmpc {
 namespace detail {
 
-// TS of the scalar type T (a double GeneralSolver in a float build keeps the double tolerances)
-template <class T> constexpr double ts_of() { return sizeof(T) == sizeof(real) ? (double)TS : 1.0; }
-
 // S = C^T C (C upper triangular, row stride MAXN): semidefinite Cholesky of the unit-diagonal Ss = D S D, D = diag(S)^-1/2
 // (pivots are scale-free; a zero pivot leaves a zero row and needs a zero column, else S is indefinite). false: not PSD
 template <class T>

@@ -721,27 +721,6 @@ double StateSolver::dw_dy(int i, double t, double tm) const {
     return ipow(B.problem_->T - t, e) / factorial(e);
 }
 
-// Merged junction (tie): an entry at the exit of another chain's arc, one time (the homotopy merges them when Newton
-// cannot order them; a split is tried each run). The exit tied to arc q's entry: chain tied_chain's arc ending nearest t1.
-static int tied_exit(const StateArc* a, int n, int q) {
-    int o = -1;
-    double bd = HUGE_VAL;
-    for (int k = 0; k < n; ++k) {
-        if (k == q || a[k].chain != a[q].tied_chain || a[k].to_end || a[k].touch_point) continue;
-        if (fabs(a[k].t2 - a[q].t1) < bd) { bd = fabs(a[k].t2 - a[q].t1); o = k; }
-    }
-    return o;
-}
-
-void StateSolver::sync_ties(StateArc* a, int n) const {
-    for (int q = 0; q < n; ++q) {
-        if (a[q].tied_chain < 0) continue;
-        const int o = tied_exit(a, n, q);
-        if (o < 0 || a[q].from_start || a[q].touch_point || terminal_touch(a[q])) a[q].tied_chain = -1;
-        else a[q].t1 = a[o].t2;
-    }
-}
-
 bool StateSolver::held_by_box(const double Pv[MAXM][MAXM], int j) const {
     const Solver& B = tier1_;
     double pj = 0.0, rj = 0.0;
@@ -851,7 +830,7 @@ __attribute__((noinline)) void StateSolver::touch_residuals(const double* y, boo
     for (int q = 0; q < num_state_arcs_; ++q) {
         TouchResidual& t = tq[q];
         t.ok = false; t.g = 0.0;
-        if (!state_arcs_[q].touch_point || state_arcs_[q].from_start || terminal_touch(state_arcs_[q]) || state_arcs_[q].tied_chain >= 0) continue;
+        if (!state_arcs_[q].touch_point || state_arcs_[q].from_start || terminal_touch(state_arcs_[q])) continue;
         const double tj = state_arcs_[q].t1;
         int ab = -1;
         double bd = HUGE_VAL;
@@ -910,10 +889,8 @@ __attribute__((noinline)) bool StateSolver::junction_residuals_from(const double
     for (int q = 0; q < num_state_arcs_; ++q) {
         const int j = state_arcs_[q].chain;
         for (int side = 0; side < 2; ++side) {
-            if (side == 0 ? state_arcs_[q].from_start || terminal_touch(state_arcs_[q]) || state_arcs_[q].tied_chain >= 0 : state_arcs_[q].to_end || state_arcs_[q].touch_point) continue;
-            const bool tp = state_arcs_[q].touch_point;
-            bool ld = false;                             // a merged junction's exit: the jump residual (one time, two switches)
-            for (int o = 0; o < num_state_arcs_ && side == 1; ++o) ld |= state_arcs_[o].tied_chain >= 0 && tied_exit(state_arcs_, num_state_arcs_, o) == q;                   // touch: one junction, touch_residual
+            if (side == 0 ? state_arcs_[q].from_start || terminal_touch(state_arcs_[q]) : state_arcs_[q].to_end || state_arcs_[q].touch_point) continue;
+            const bool tp = state_arcs_[q].touch_point;   // touch: one junction, touch_residual
             const double tj = side == 0 ? state_arcs_[q].t1 : state_arcs_[q].t2;
             int ab = -1;                                 // arc ending at tj (ab + 1 starts there)
             double bd = HUGE_VAL;
@@ -928,7 +905,7 @@ __attribute__((noinline)) bool StateSolver::junction_residuals_from(const double
                 if (jf) jf[k] = false;
                 if (tp) { g[k++] = tq[q].g; continue; }   // (0 where it failed)
                 if (!arc(side == 0 ? ab : ab + 1)) { g[k++] = 0.0; continue; }
-                if (!ld && !held(j, poly_eval(Vv[j], 4, tj))) { g[k++] = poly_eval(Vv[j], 4, tj); continue; }
+                if (!held(j, poly_eval(Vv[j], 4, tj))) { g[k++] = poly_eval(Vv[j], 4, tj); continue; }
                 double vv[2][MAXM], tm[2], gt, dn;
                 bool ok = true;
                 for (int s = 0; s < 2; ++s) {
@@ -956,7 +933,7 @@ __attribute__((noinline)) bool StateSolver::junction_residuals_from(const double
                 } else if (s == side) {
                     for (int l = 0; l < B.m_; ++l) pg[k][l] = Pv[j][l];
                     gtk[k] = gd;
-                    hj = ld || held(j, vv[s][j]);
+                    hj = held(j, vv[s][j]);
                 }
             }
             g[k] = tp ? gtp : vv[side][j];
@@ -1080,7 +1057,7 @@ bool StateSolver::tangent(const double* y, double* dth, double* dy) {
     return true;
 }
 
-// Experiment (saturation_mode_): Newton on the N free junction times, the N junction equations (junction_residuals: control continuity where a
+// The main junction solver (saturation_mode_): Newton on the N free junction times, the N junction equations (junction_residuals: control continuity where a
 // side is free, the Hamiltonian jump where v jumps), exact Jacobian, full steps. Fails when a step leaves the valid
 // region (arc of length <= 0, overlap, outside (0, T)) or the inner solve fails: the homotopy then takes a shorter s step.
 // The junction Newton (junction_newton) first; where it fails (also at an arc order event), the Euler-Poisson solve (euler_poisson) from the
@@ -1571,7 +1548,7 @@ bool StateSolver::breakpoint_residuals(const double* y, double* g, double* J, do
 // boundary where a free-piece row (affine in y: h(a) = (1 - a) phi(P0) + a phi(P1) at tj + a dtj) reaches 0, J's row
 // switched there. Where no boundary turns the path, the step is Newton's. Katzenelson's premise is coherent orientation
 // (det J of one sign on every piece): at a fold (the sign flips) the piecewise model has no path through, and the step
-// stays Newton's. Continuity junctions only (jump, touch, tie: their residuals are not v_j). d: Newton's step in, the
+// stays Newton's. Continuity junctions only (jump, touch: their residuals are not v_j). d: Newton's step in, the
 // path's step out (the predictor stays -Z d: Z continuous).
 void StateSolver::piecewise_step(const double* y, const double* g, double* J, double* Jr, int nu, const int* ix, int nr,
                           const bool* jfk, double* const* tv, double* d) const {
@@ -1593,7 +1570,7 @@ void StateSolver::piecewise_step(const double* y, const double* g, double* J, do
             int ab = -1;
             double bd = HUGE_VAL;
             for (int a = 0; a + 1 < E.narcs; ++a) if (fabs(E.tau[a] - tj) < bd) { bd = fabs(E.tau[a] - tj); ab = a; }
-            if (!jfk[k] && !state_arcs_[q].touch_point && !(side == 0 && state_arcs_[q].tied_chain >= 0) && ab >= 0 && bd <= TEPS * T) {
+            if (!jfk[k] && !state_arcs_[q].touch_point && ab >= 0 && bd <= TEPS * T) {
                 kf[k] = side ? ab + 1 : ab;
                 double t0, t1;
                 B.arc_span(E.tau, E.narcs, kf[k], &t0, &t1);
@@ -1872,7 +1849,6 @@ bool StateSolver::solve_junctions(double* y, int max_its, int* outer) {
     const double T = tier1_.problem_->T;
     const int ny = tier1_.n_ + num_state_arcs_;
     junction_tol_ = 0.0;
-    tie_entry_arc_ = -1;
     bool onw[2 * MAXSA] = {};                            // junction saturated onto a wall by the last accepted step
     int nprev = -1;
     // a cycle: the iteration is a deterministic map of (junction times, wall flags), y following from the times by the
@@ -1887,7 +1863,7 @@ bool StateSolver::solve_junctions(double* y, int max_its, int* outer) {
         double* tv[2 * MAXSA];
         int nu = 0, kq[2 * MAXSA], ks[2 * MAXSA];        // unknown k: arc kq, entry (ks 0) / exit (1)
         for (int q = 0; q < num_state_arcs_; ++q) {
-            if (!state_arcs_[q].from_start && !terminal_touch(state_arcs_[q]) && state_arcs_[q].tied_chain < 0) { kq[nu] = q; ks[nu] = 0; tv[nu++] = &state_arcs_[q].t1; }
+            if (!state_arcs_[q].from_start && !terminal_touch(state_arcs_[q])) { kq[nu] = q; ks[nu] = 0; tv[nu++] = &state_arcs_[q].t1; }
             if (!state_arcs_[q].to_end && !state_arcs_[q].touch_point) { kq[nu] = q; ks[nu] = 1; tv[nu++] = &state_arcs_[q].t2; }
         }
         double* const J = H_;                            // J and N in H_ (dead until the next inner solve)
@@ -1917,7 +1893,7 @@ bool StateSolver::solve_junctions(double* y, int max_its, int* outer) {
         for (int k = 0; k < nu && cyc; ++k) cyc = fabs(tau0[k] - cyt[k]) <= uj[k] && cyw[k] == onw[k];
         if (cyc) {                                       // as a stall: this iterate is a solved plan, its residual not zero
             if (gn <= BOXTOL * vs) { junction_tol_ = BOXTOL * vs; return true; }
-            collapsed_arc_ = tie_entry_arc_ >= 0 ? -3 : -2;
+            collapsed_arc_ = -2;
             strcpy(failure_text_, "junction Newton cycles");
             return false;
         }
@@ -1930,7 +1906,7 @@ bool StateSolver::solve_junctions(double* y, int max_its, int* outer) {
         for (int k = 0; k < nu; ++k) nuk = fmax(nuk, fabs(d[k]) / uj[k]);
         if (nuo > 0.0 && nu == nprev && !(nuk < nuo)) {
             if (gn <= BOXTOL * vs) { junction_tol_ = BOXTOL * vs; return true; }
-            collapsed_arc_ = tie_entry_arc_ >= 0 ? -3 : -2;
+            collapsed_arc_ = -2;
             strcpy(failure_text_, "junction Newton not contracting");
             return false;
         }
@@ -1965,7 +1941,6 @@ bool StateSolver::solve_junctions(double* y, int max_its, int* outer) {
                 for (int q = 0; q < num_state_arcs_; ++q) state_arcs_[q].to_end = fix2s[q];
                 for (int k = 0; k < nu; ++k) *tv[k] = tau0[k] + dt[k];
                 for (int q = 0; q < num_state_arcs_; ++q) if (state_arcs_[q].touch_point) state_arcs_[q].t2 = state_arcs_[q].t1;
-                sync_ties(state_arcs_, num_state_arcs_);
                 for (int q = 0; q < num_state_arcs_; ++q) {
                     StateArc& s = state_arcs_[q];
                     if (!s.to_end && s.t2 >= T * (1 - TEPS)) { s.t2 = T; s.to_end = true; }
@@ -2036,13 +2011,6 @@ bool StateSolver::solve_junctions(double* y, int max_its, int* outer) {
                 acc = true;
                 for (int k = 0; k < nu; ++k) onw[k] = satk[k];
                 for (int q = 0; q < num_state_arcs_; ++q) if (state_arcs_[q].touch_point && terminal_touch(state_arcs_[q])) state_arcs_[q].touch_point = false;   // a touch saturated at T: terminal
-                // an exit saturated onto another chain's entry (or the reverse): they met (a merge if Newton then stalls)
-                for (int k = 0; k < nu; ++k)
-                    for (int k2 = 0; k2 < nu && satk[k]; ++k2)
-                        if (ks[k2] != ks[k] && state_arcs_[kq[k2]].chain != state_arcs_[kq[k]].chain && fabs(*tv[k] - *tv[k2]) <= uj[k]) {
-                            const int qe = ks[k] ? kq[k2] : kq[k];
-                            tie_entry_arc_ = qe; tie_exit_chain_ = state_arcs_[ks[k] ? kq[k] : kq[k2]].chain;
-                        }
                 break;
             }
         }
@@ -2050,12 +2018,11 @@ bool StateSolver::solve_junctions(double* y, int max_its, int* outer) {
             for (int q = 0; q < num_state_arcs_; ++q) state_arcs_[q].to_end = fix2s[q];
             for (int k = 0; k < nu; ++k) *tv[k] = tau0[k];
             for (int q = 0; q < num_state_arcs_; ++q) if (state_arcs_[q].touch_point) state_arcs_[q].t2 = state_arcs_[q].t1;
-            sync_ties(state_arcs_, num_state_arcs_);
             for (int i = 0; i < ny; ++i) y[i] = y0[i];
             // no step lowers |g|: its rounding floor (inner y at its floor, amplified); accept if small
             const bool ok = dual_newton(y, max_its);
             if (ok && gn <= BOXTOL * vs) { junction_tol_ = BOXTOL * vs; return true; }   // the box acceptance, in input units as v
-            if (ok) collapsed_arc_ = tie_entry_arc_ >= 0 ? -3 : -2;  // a solved plan, its junction residual not zero (-3: junctions met)
+            if (ok) collapsed_arc_ = -2;                 // a solved plan, its junction residual not zero
             strcpy(failure_text_, "junction Newton stalled");
             return false;
         }
@@ -2069,7 +2036,6 @@ bool StateSolver::solve_junctions(double* y, int max_its, int* outer) {
             if (gn <= BOXTOL * vs) { junction_tol_ = BOXTOL * vs; return true; }
         }
     }
-    if (tie_entry_arc_ >= 0) collapsed_arc_ = -3;
     strcpy(failure_text_, "junction Newton iteration cap");
     return false;
 }
@@ -2870,7 +2836,6 @@ bool StateSolver::run_corrector(StateResult& r) {
     };
     unsigned gone = 0;                                       // chains whose boundary arc collapsed
     int cuts = 0, exits = 0;
-    bool split = false;                                      // a split of the merged junctions tried (once per run)
     bool pend = true;                                        // saturation_mode_: arcs changed since the last Newton (saturate first)
     int cfr = 0;                                             // Euler-Poisson retries at a corner junction
     seq[0] = 0;
@@ -2909,7 +2874,7 @@ bool StateSolver::run_corrector(StateResult& r) {
                 else if (arc_event_[0] == 2) {                                        // length 0: a touch (the bound active
                     if (a.to_end) a.t1 = T;                                       // at one instant); riding to T: the
                     else if (a.from_start) drop_arc(q, y, &gone);                         // terminal touch; from 0: gone
-                    else { a.t1 = a.t2 = 0.5 * (a.t1 + a.t2); a.touch_point = true; a.tied_chain = -1; }
+                    else { a.t1 = a.t2 = 0.5 * (a.t1 + a.t2); a.touch_point = true; }
                 }
                 else {                                                          // gap closed: one arc
                     const int o = arc_event_[2];
@@ -2939,19 +2904,12 @@ bool StateSolver::run_corrector(StateResult& r) {
                     sequence(evals_[0].S, evals_[0].narcs, state_arcs_, num_state_arcs_, evals_[0].tau, seq, sizeof seq);
                     StateArc& ca = state_arcs_[collapsed_arc_];
                     if (ca.to_end) ca.t1 = T;                  // rode to T: becomes the terminal touch
-                    else if (!ca.from_start) { ca.t1 = ca.t2 = 0.5 * (ca.t1 + ca.t2); ca.touch_point = true; ca.tied_chain = -1; }   // shrink: an interior touch
+                    else if (!ca.from_start) { ca.t1 = ca.t2 = 0.5 * (ca.t1 + ca.t2); ca.touch_point = true; }   // shrink: an interior touch
                     else drop_arc(collapsed_arc_, y, &gone);
-                    sync_ties(state_arcs_, num_state_arcs_);
                     if (!dual_newton(y, cap)) {
                         snprintf(failure_text_, sizeof failure_text_, "arc order rejected: %s (arc collapsed, re-solve failed)", seq);
                         why = failure_text_;
                     }
-                    continue;
-                }
-                if (collapsed_arc_ == -3) {                      // an exit met another chain's entry, no order converges: merge
-                    state_arcs_[tie_entry_arc_].tied_chain = (int8_t)tie_exit_chain_;
-                    sync_ties(state_arcs_, num_state_arcs_);
-                    if (!dual_newton(y, cap)) why = failure_text_;
                     continue;
                 }
                 rejected();
@@ -2960,26 +2918,6 @@ bool StateSolver::run_corrector(StateResult& r) {
                 // signs (KKT): the jump junction. multipliers_valid then takes every arc
                 if (collapsed_arc_ != -2) break;
                 jump_junction_ = true;
-            } else if (!split) {
-                // split: Newton tells whether the merged junctions now have an order (separate past time rounding)
-                StateArc sv[MAXSA];
-                double yv[NY];
-                bool any = false;
-                for (int q = 0; q < num_state_arcs_; ++q) { sv[q] = state_arcs_[q]; any |= state_arcs_[q].tied_chain >= 0; state_arcs_[q].tied_chain = -1; }
-                for (int i = 0; i < n + num_state_arcs_; ++i) yv[i] = y[i];
-                const double jt = junction_tol_;
-                split = any;
-                bool sep = any && solve_junctions(y, cap, &r.outer);
-                for (int q = 0; q < num_state_arcs_ && sep; ++q) {
-                    const int o = sv[q].tied_chain >= 0 ? tied_exit(sv, num_state_arcs_, q) : -1;
-                    if (o >= 0 && fabs(state_arcs_[q].t1 - state_arcs_[o].t2) <= TEPS * T) sep = false;
-                }
-                if (any && !sep) {
-                    for (int q = 0; q < num_state_arcs_; ++q) state_arcs_[q] = sv[q];
-                    for (int i = 0; i < n + num_state_arcs_; ++i) y[i] = yv[i];
-                    junction_tol_ = jt;
-                    if (!dual_newton(y, cap)) { why = failure_text_; break; }
-                }
             }
         }
         if (!saturation_mode_ && !jump_junction_ && grow_touch(y)) {                         // growth: a touch became an arc
@@ -3038,7 +2976,7 @@ bool StateSolver::run_corrector(StateResult& r) {
         // to split: shortcut: cut at the worst point on its nearer half (root steering, the old rule)
         const bool rx = sq >= 0 && neg_end_ >= state_arcs_[sq].t2 - TEPS * T, re = sq >= 0 && neg_start_ <= state_arcs_[sq].t1 + TEPS * T;
         const bool late = sq >= 0 && (rx != re ? rx : st >= 0.5 * (state_arcs_[sq].t1 + state_arcs_[sq].t2));
-        if (sev && (saturation_mode_ || births_as_events_) && ps > TOL_SIGN && sq >= 0 && (late ? !state_arcs_[sq].to_end : !state_arcs_[sq].from_start && state_arcs_[sq].tied_chain < 0) && cuts++ < 2 * MAXSA) {
+        if (sev && (saturation_mode_ || births_as_events_) && ps > TOL_SIGN && sq >= 0 && (late ? !state_arcs_[sq].to_end : !state_arcs_[sq].from_start) && cuts++ < 2 * MAXSA) {
             // eta < 0 at st: the arc holds the state on the bound where it would leave it.
             // Cut it there on that side and solve the junctions again: they have more than one root, and the cut
             // starts Newton next to the one with eta >= 0
@@ -3058,7 +2996,7 @@ bool StateSolver::run_corrector(StateResult& r) {
                 poly_coeffs(y, c);
                 for (int k = 0; k < num_state_arcs_ && ke < 0; ++k) {
                     const StateArc& a = state_arcs_[k];
-                    if (k == sq || a.chain == state_arcs_[sq].chain || terminal_touch(a) || a.touch_point || a.tied_chain >= 0) continue;
+                    if (k == sq || a.chain == state_arcs_[sq].chain || terminal_touch(a) || a.touch_point) continue;
                     const bool en = !a.from_start && fabs(a.t1 - neg_end_) <= TEPS * T, ex = !a.to_end && fabs(a.t2 - neg_start_) <= TEPS * T;
                     if (!en && !ex) continue;
                     const double bb = bound_now(a.chain, a.side), dt = top_state_tol(a.chain, bb);
@@ -3080,7 +3018,7 @@ bool StateSolver::run_corrector(StateResult& r) {
                 // eta < 0 strictly inside the arc: the bound is inactive there, the arc splits; its gap starts as the
                 // stretch where eta < 0
                 StateArc nb = state_arcs_[sq];
-                nb.t1 = neg_end_; nb.from_start = false; nb.tied_chain = -1;
+                nb.t1 = neg_end_; nb.from_start = false;
                 state_arcs_[sq].t2 = neg_start_; state_arcs_[sq].to_end = false;
                 state_arcs_[num_state_arcs_] = nb;
                 y[n + num_state_arcs_++] = 0.0;
@@ -3182,7 +3120,7 @@ bool StateSolver::run_corrector(StateResult& r) {
             // initial boundary arc: the violation interval [ta, tb]
             StateArc& s = state_arcs_[k];
             s.chain = (int8_t)wc; s.side = (int8_t)ws; s.b = bound_now(wc, ws);
-            s.from_start = ta <= 0.0; s.to_end = tb >= T; s.touch_point = false; s.tied_chain = -1;
+            s.from_start = ta <= 0.0; s.to_end = tb >= T; s.touch_point = false;
             s.t1 = s.from_start ? 0.0 : ta;
             s.t2 = s.to_end ? T : tb;
             if (k == num_state_arcs_) y[n + num_state_arcs_++] = 0.0;
@@ -3251,10 +3189,10 @@ bool StateSolver::run_corrector(StateResult& r) {
                     continue;
                 }
                 if (q == bad_entry_arc_ && bad_entry_time_ > state_arcs_[q].t1 + TEPS * T && bad_entry_time_ < state_arcs_[q].t2 - TEPS * T) {   // entry to the certificate's t*
-                    state_arcs_[q].t1 = bad_entry_time_; state_arcs_[q].tied_chain = -1; moved = true; bad_entry_arc_ = -1;
+                    state_arcs_[q].t1 = bad_entry_time_; moved = true; bad_entry_arc_ = -1;
                     continue;
                 }
-                if (state_arcs_[q].from_start || terminal_touch(state_arcs_[q]) || state_arcs_[q].tied_chain >= 0) continue;
+                if (state_arcs_[q].from_start || terminal_touch(state_arcs_[q])) continue;
                 const double ta = touchdown(cx, y, q);
                 if (ta > TEPS * T && ta < state_arcs_[q].t1 - TEPS * T) { state_arcs_[q].t1 = ta; moved = true; }
             }
@@ -3388,11 +3326,10 @@ __attribute__((noinline)) void StateSolver::predict_step(StateResult& r, double 
     for (int q = 0; q < num_state_arcs_; ++q) state_arcs_[q] = a[q] = r.state_arcs[q];
     if (!num_state_arcs_ || !tangent(r.y, dth, dy)) return;
     for (int q = 0, k = 0; q < num_state_arcs_; ++q) {
-        if (!a[q].from_start && !terminal_touch(a[q]) && a[q].tied_chain < 0) a[q].t1 += dth[k++] * h;
+        if (!a[q].from_start && !terminal_touch(a[q])) a[q].t1 += dth[k++] * h;
         if (!a[q].to_end && !a[q].touch_point) a[q].t2 += dth[k++] * h;
         if (a[q].touch_point) a[q].t2 = a[q].t1;
     }
-    sync_ties(a, num_state_arcs_);
     for (int q = 0; q < num_state_arcs_; ++q) {
         // an entry reaching T (a terminal touch) is a structure change the tangent does not know: no prediction
         if ((!a[q].from_start && a[q].t1 <= TEPS * T) || (!terminal_touch(a[q]) && !a[q].touch_point && a[q].t2 - a[q].t1 <= TEPS * T) ||
@@ -3686,7 +3623,7 @@ bool StateSolver::event_homotopy(StateResult& r, double s0) {
         StateArc a{};                                    // born at s: a touch at the peak, atom 0
         // a peak at T (the state still rising there) has no right side: the terminal touch (its multiplier the terminal
         // atom), not an interior one
-        a.chain = (int8_t)j; a.side = (int8_t)sd; a.from_start = false; a.to_end = tw >= tier1_.problem_->T; a.touch_point = !a.to_end; a.tied_chain = -1;
+        a.chain = (int8_t)j; a.side = (int8_t)sd; a.from_start = false; a.to_end = tw >= tier1_.problem_->T; a.touch_point = !a.to_end;
         a.t1 = a.t2 = a.to_end ? tier1_.problem_->T : tw; a.b = bound_now(j, sd);
         r.state_arcs[r.num_state_arcs] = a; r.y[n + r.num_state_arcs] = 0.0; ++r.num_state_arcs;
         birth_chain_ = -1;

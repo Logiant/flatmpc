@@ -1001,7 +1001,7 @@ double GeneralSolver::node(const RowFunction& f, double lo, double hi, double* d
     FLATMPC_PROF_SCOPE(G_NODE);
     const SetBasis& b = *f.arc->basis;
     const int n2 = 2 * n_, ns = b.ns, s1 = ns + b.nc, np = f.arc->num_poly;
-    const double m = 0.5 * (lo + hi), h = 0.5 * (hi - lo), L = f.arc->L;
+    const double m = 0.5 * (lo + hi), h = 0.5 * (hi - lo);
     double d0 = f.c0, d1 = 0.0, M2 = 0.0, v = f.c0, v1 = 0.0, M2s = 0.0, E = 0.0;
     modal_table(*f.arc, m, h, 2, lo, hi);
     for (int i = 0; i < n2;) {
