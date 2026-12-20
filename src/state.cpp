@@ -1094,6 +1094,14 @@ bool StateSolver::solve_junctions_saturated(double* y, int max_its, int* outer) 
         num_pieces_ = 0;
         if (!dual_newton(y, max_its)) return false;
         if (e0 < 0) strcpy(failure_text_, "junction Newton and Euler-Poisson solve failed");
+        else if (from_solved_ && !step_cannot_halve_) {
+            // the junction Newton's undamped hit, not confirmed by Euler-Poisson's damped steps, on a continuation step from
+            // a solved point: it may be an overshoot (fresh r05: x- driven to length 0, made a touch, its violation back,
+            // saturated again, the cycle to the pass cap). A shorter step tells: the step is rejected. Where the step cannot
+            // be halved the event is located to the step floor and applied; the direct solve (from s = 0) applies it
+            arc_event_[0] = -1;
+            strcpy(failure_text_, "unconfirmed arc order event");
+        }
     } else {                                             // euler_poisson's own arc order event: its plan, evaluated
         num_pieces_ = 0;
         if (!dual_newton(y, max_its)) return false;
@@ -3315,6 +3323,7 @@ bool StateSolver::run_corrector(StateResult& r) {
 
 bool StateSolver::solve_warm(StateResult& r, int max_its, double dt) {
     FLATMPC_PROF_SCOPE(S_WARM);
+    from_solved_ = false;
     saturation_mode_ = true;                                         // the math solver (saturation + square Newton)
     if (!isfinite(dt)) { r.converged = false; r.failure = "dt not finite"; return false; }
     const double T = tier1_.problem_->T;
@@ -3424,7 +3433,7 @@ struct StateSolver::HomotopyClient {
         for (int q = 0; q < accepted_num_arcs; ++q) r.state_arcs[q] = accepted_arcs[q];
         for (int i = 0; i < solver.tier1_.n_ + accepted_num_arcs; ++i) r.y[i] = accepted_y[i];
     }
-    void predict(double s, double s1) { if (!solver.saturation_mode_) solver.predict_step(r, s1 - s); }
+    void predict(double s, double s1) { solver.from_solved_ = s > 0.0; if (!solver.saturation_mode_) solver.predict_step(r, s1 - s); }
     bool correct(double s1, bool fine) {
         solver.homotopy_s_ = s1;
         solver.step_cannot_halve_ = fine;
@@ -3525,6 +3534,7 @@ bool StateSolver::relax_bounds(StateResult& r) {
 
 bool StateSolver::solve(StateResult& r) {
     FLATMPC_PROF_SCOPE(S_SOLVE);
+    from_solved_ = false;
     saturation_mode_ = true;                                         // the math solver (saturation + square Newton)
     homotopy_s_ = 1.0;
     iterations_ = 0;

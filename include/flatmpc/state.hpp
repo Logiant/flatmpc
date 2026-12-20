@@ -130,6 +130,7 @@ private:
     // scan: the violation has a local minimum over the bound (dip_); its start / end is an arc's exit / entry (dip_starts_at_exit_, dip_ends_at_entry_)
     mutable bool dip_ = false, dip_starts_at_exit_ = false, dip_ends_at_entry_ = false;
     int arc_event_[3] = {-1, -1, -1};      // solve_junctions_saturated(): arc order event (kind, arc, other arc)
+    bool from_solved_ = false;       // the continuation step starts from a solved point (s > 0): an unconfirmed arc event rejects it
     bool corner_fixed_ = false;              // junction_newton fixed a junction whose time is a coincident thrust corner's
     bool saturation_mode_ = false;               // solve / solve_warm: saturation arcs + square Newton on the junction times (event_homotopy: off)
     bool solve_junctions_saturated(double* y, int max_its, int* outer);      // check: multipliers_valid takes every arc (a stalled junction Newton: jump junction?)
