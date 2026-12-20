@@ -3177,8 +3177,9 @@ bool StateSolver::run_corrector(StateResult& r) {
             break;
         }
         // entry: an arc whose state already sits on its bound before t1 (held by the thrust box alone) starts where it
-        // touched down; the junctions cannot place it (v_j = 0 there anyway), the multiplier signs (the certificate) do
-        if (!saturation_mode_ && !cert && homotopy_s_ >= 1.0 && exits < 2 * MAXSA) {   // shortcut: 2 MAXSA moves per run is policy
+        // touched down; the junctions cannot place it (v_j = 0 there anyway), the multiplier signs (the certificate) do.
+        // Independent of how the arcs were found (saturated or born as events): the junction condition is degenerate there
+        if (!cert && homotopy_s_ >= 1.0 && exits < 2 * MAXSA) {   // shortcut: 2 MAXSA moves per run is policy
             bool moved = false;
             for (int q = 0; q < num_state_arcs_; ++q) {
                 if (state_arcs_[q].touch_point) {                         // a touch with the state on its bound about it opens to that span
