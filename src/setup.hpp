@@ -151,7 +151,7 @@ void box_reach(const Problem& p, const T* V, T* sig) {
         for (int k = 0; k < nv; ++k) um = fmax(um, fabs(V[j * ld + k]));
         for (int q = 0; q < p.orders[j]; ++q) {
             const int e = p.orders[j] - q;
-            sig[o + q] = fmax(sig[o + q], um * ipow(p.T, e) / fact(e));
+            sig[o + q] = fmax(sig[o + q], um * ipow(p.T, e) / factorial(e));
         }
     }
 }

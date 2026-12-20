@@ -16,10 +16,10 @@ const real TEPS_R = 4 * EPS;   // a time relative to T to rounding in working pr
 bool Solver::setup(const Problem& p) {
     FLATMPC_PROF_SCOPE(E_SETUP);
     sfail_ = pd::check_problem(p);
-    return !sfail_ && setup_(p);
+    return !sfail_ && setup_tables(p);
 }
 
-bool Solver::setup_(const Problem& p) {
+bool Solver::setup_tables(const Problem& p) {
     p_ = &p;
     m_ = p.m;
     n_ = 0;
@@ -85,7 +85,7 @@ bool Solver::setup_(const Problem& p) {
         for (int k = 0; k < nv; ++k) {
             real v[MAXM], q = 0.0;
             for (int j = 0; j < m_; ++j) v[j] = V[j * ld + k];
-            for (int j = 0; j < m_; ++j) q += 0.5 * v[j] * (rI_ ? v[j] : vR(j, v));
+            for (int j = 0; j < m_; ++j) q += 0.5 * v[j] * (rI_ ? v[j] : r_times(j, v));
             jmax_ = fmax(jmax_, q);
         }
         box_reach(p, V, sig_);
@@ -101,9 +101,9 @@ bool Solver::setup_(const Problem& p) {
         for (int r = 0; r < k; ++r) {
             const int mm = k - 1 - r;
             for (int q = 0; q <= mm; ++q) {
-                const real binom = fact(mm) / (fact(q) * fact(mm - q));
+                const real binom = factorial(mm) / (factorial(q) * factorial(mm - q));
                 Lm_[(o + q) * MAXN + (o + r)] =
-                    binom * ipow(p.T, mm - q) * ((q % 2) ? -1.0 : 1.0) / fact(mm);
+                    binom * ipow(p.T, mm - q) * ((q % 2) ? -1.0 : 1.0) / factorial(mm);
             }
         }
     }
@@ -121,7 +121,7 @@ bool Solver::set_x0(const double* x0) {
         if (!isfinite(x0[i])) return false;
         x0_[i] = x0[i];
     }
-    phi_x0((real)p_->T, free_);
+    free_response((real)p_->T, free_);
     for (int i = 0; i < n_; ++i) {
         real s = 0.0;
         for (int j = i; j < n_; ++j) s += Cf_[i * MAXN + j] * ((real)p_->xf[j] - free_[j]);
@@ -130,7 +130,7 @@ bool Solver::set_x0(const double* x0) {
     return true;
 }
 
-void Solver::w_of(const real* c, real t, real* w) const {
+void Solver::w_at(const real* c, real t, real* w) const {
     for (int j = 0; j < m_; ++j) {
         real s = 0.0, tp = 1.0;
         for (int k = 0; k < p_->orders[j]; ++k) { s += c[off_[j] + k] * tp; tp *= t; }
@@ -138,21 +138,21 @@ void Solver::w_of(const real* c, real t, real* w) const {
     }
 }
 
-void Solver::phib(real dt, real K[MAXN][MAXM]) const {
+void Solver::input_response(real dt, real K[MAXN][MAXM]) const {
     for (int i = 0; i < n_; ++i)
         for (int j = 0; j < m_; ++j) K[i][j] = 0.0;
     for (int j = 0; j < m_; ++j) {
         int k = p_->orders[j];
-        for (int r = 0; r < k; ++r) K[off_[j] + r][j] = ipow(dt, k - 1 - r) / fact(k - 1 - r);
+        for (int r = 0; r < k; ++r) K[off_[j] + r][j] = ipow(dt, k - 1 - r) / factorial(k - 1 - r);
     }
 }
 
-void Solver::phi_x0(real dt, real* s) const {
+void Solver::free_response(real dt, real* s) const {
     for (int j = 0; j < m_; ++j) {
         int k = p_->orders[j], o = off_[j];
         for (int r = 0; r < k; ++r) {
             real acc = 0.0;
-            for (int l = r; l < k; ++l) acc += ipow(dt, l - r) / fact(l - r) * x0_[o + l];
+            for (int l = r; l < k; ++l) acc += ipow(dt, l - r) / factorial(l - r) * x0_[o + l];
             s[o + r] = acc;
         }
     }
@@ -164,7 +164,7 @@ bool Solver::affine(uint16_t S, real P[MAXM][MAXM], real q[MAXM]) const {
     return project(rows_, rhs_, m_, S, false, P, q, X, idx, &na);
 }
 
-bool Solver::pq(uint16_t S, real P[MAXM][MAXM], real q[MAXM]) const {
+bool Solver::projection(uint16_t S, real P[MAXM][MAXM], real q[MAXM]) const {
     if (!affine(S, P, q)) return false;
     if (rI_) return true;
     real Pt[MAXM][MAXM], qt[MAXM];               // back to v = Lc^-T vt
@@ -189,16 +189,16 @@ bool Solver::pq(uint16_t S, real P[MAXM][MAXM], real q[MAXM]) const {
     return true;
 }
 
-bool Solver::sets_ok(const uint16_t* S, int n) const {
+bool Solver::valid_sequence(const uint16_t* S, int n) const {
     real P[MAXM][MAXM], q[MAXM];
     for (int i = 0; i < n; ++i)
         if (!affine(S[i], P, q)) return false;
     return true;
 }
 
-void Solver::v_on(const real P[MAXM][MAXM], const real* q, const real* c, real t, real* v) const {
+void Solver::v_at(const real P[MAXM][MAXM], const real* q, const real* c, real t, real* v) const {
     real w[MAXM];
-    w_of(c, t, w);
+    w_at(c, t, w);
     for (int i = 0; i < m_; ++i) {
         real s = q[i];
         for (int j = 0; j < m_; ++j) s += P[i][j] * w[j];
@@ -215,9 +215,9 @@ void Solver::assemble(const uint16_t* S, const real* tau, int n, real* G, real* 
     for (int i = 0; i < n_; ++i) h[i] = free_[i];
     for (int a = 0; a < n; ++a) {
         real t0, t1;
-        span(tau, n, a, &t0, &t1);
+        arc_span(tau, n, a, &t0, &t1);
         if (!(t1 > t0)) continue;
-        pq(S[a], P, q);
+        projection(S[a], P, q);
         const real hw = 0.5 * (t1 - t0);
         for (int g = 0; g < 4; ++g) {
             const real t = t0 + hw * (GL_X[g] + 1.0);
@@ -228,7 +228,7 @@ void Solver::assemble(const uint16_t* S, const real* tau, int n, real* G, real* 
                 const int k = p_->orders[l];
                 for (int r = 0; r < k; ++r) {
                     const int i = off_[l] + r;
-                    const real K = ipow((real)p_->T - t, k - 1 - r) / fact(k - 1 - r);
+                    const real K = ipow((real)p_->T - t, k - 1 - r) / factorial(k - 1 - r);
                     for (int j = 0; j < m_; ++j) KP[j] = wg * (K * P[l][j]);
                     h[i] += wg * (K * q[l]);
                     for (int j = 0; j < m_; ++j)
@@ -240,7 +240,7 @@ void Solver::assemble(const uint16_t* S, const real* tau, int n, real* G, real* 
 }
 
 // uses G_ and W_
-bool Solver::solve_c(const uint16_t* S, const real* tau, int n, real* c) const {
+bool Solver::solve_coeffs(const uint16_t* S, const real* tau, int n, real* c) const {
     FLATMPC_PROF_SCOPE(E_SOLVEC);
     real h[MAXN];
     real* M = G_;
@@ -270,13 +270,13 @@ real Solver::cost(const uint16_t* S, const real* tau, int n, const real* c) cons
     real J = 0.0, v[MAXM], P[MAXM][MAXM], q[MAXM];
     for (int a = 0; a < n; ++a) {
         real t0, t1;
-        span(tau, n, a, &t0, &t1);
-        pq(S[a], P, q);
+        arc_span(tau, n, a, &t0, &t1);
+        projection(S[a], P, q);
         const real hw = 0.5 * (t1 - t0);
         for (int g = 0; g < 4; ++g) {
-            v_on(P, q, c, t0 + hw * (GL_X[g] + 1.0), v);
+            v_at(P, q, c, t0 + hw * (GL_X[g] + 1.0), v);
             real s = 0.0;
-            for (int j = 0; j < m_; ++j) s += rI_ ? v[j] * v[j] : v[j] * vR(j, v);
+            for (int j = 0; j < m_; ++j) s += rI_ ? v[j] * v[j] : v[j] * r_times(j, v);
             J += 0.5 * GL_W[g] * hw * s;
         }
     }
@@ -323,9 +323,9 @@ void Solver::eval_u(const Result& R, double t, double u[MAXM]) const {
     int a = 0;
     while (a < R.narcs - 1 && t >= R.tau[a]) ++a;
     real P[MAXM][MAXM], q[MAXM];
-    pq(R.S[a], P, q);
+    projection(R.S[a], P, q);
     real v[MAXM];
-    v_on(P, q, R.c, (real)t, v);
+    v_at(P, q, R.c, (real)t, v);
     for (int j = 0; j < m_; ++j) u[j] = v[j];
 }
 
@@ -333,19 +333,19 @@ void Solver::eval_x(const Result& R, double td, double xd[MAXN]) const {
     real t = (real)td, x[MAXN];
     if (t < 0.0) t = 0.0;
     if (t > (real)p_->T) t = (real)p_->T;
-    phi_x0(t, x);
+    free_response(t, x);
     real K[MAXN][MAXM], v[MAXM], P[MAXM][MAXM], q[MAXM];
     for (int a = 0; a < R.narcs; ++a) {
         real t0, t1;
-        span(R.tau, R.narcs, a, &t0, &t1);
+        arc_span(R.tau, R.narcs, a, &t0, &t1);
         if (t0 >= t) break;
         if (t1 > t) t1 = t;
-        pq(R.S[a], P, q);
+        projection(R.S[a], P, q);
         const real hw = 0.5 * (t1 - t0);
         for (int g = 0; g < 4; ++g) {
             const real tt = t0 + hw * (GL_X[g] + 1.0);
-            v_on(P, q, R.c, tt, v);
-            phib(t - tt, K);
+            v_at(P, q, R.c, tt, v);
+            input_response(t - tt, K);
             for (int i = 0; i < n_; ++i) {
                 real s = 0.0;
                 for (int j = 0; j < m_; ++j) s += K[i][j] * v[j];
@@ -363,13 +363,13 @@ bool Solver::mean_u(const Result& R, double t0d, double t1d, double u[MAXM]) con
     real acc[MAXM] = {0.0, 0.0, 0.0, 0.0}, v[MAXM], P[MAXM][MAXM], q[MAXM];
     for (int a = 0; a < R.narcs; ++a) {             // v is a cubic per arc: 4-point Gauss is exact
         real a0, a1;
-        span(R.tau, R.narcs, a, &a0, &a1);
+        arc_span(R.tau, R.narcs, a, &a0, &a1);
         const real lo = fmax(t0, a0), hi = fmin(t1, a1);
         if (!(hi > lo)) continue;
-        pq(R.S[a], P, q);
+        projection(R.S[a], P, q);
         const real hw = 0.5 * (hi - lo);
         for (int g = 0; g < 4; ++g) {
-            v_on(P, q, R.c, lo + hw * (GL_X[g] + 1.0), v);
+            v_at(P, q, R.c, lo + hw * (GL_X[g] + 1.0), v);
             for (int j = 0; j < m_; ++j) acc[j] += GL_W[g] * hw * v[j];
         }
     }
@@ -439,15 +439,15 @@ void Solver::row_polys(uint16_t S, const real* c, real phi[2 * MAXM][4],
 }
 
 // ev: rows of a walk event, zero at t by construction (as in the tier-2 walk): their sign is that of the derivatives
-bool Solver::lex_ok(uint16_t S, const real* c, real t, uint16_t ev, real phi[2 * MAXM][4], bool has[2 * MAXM]) const {
+bool Solver::lex_valid(uint16_t S, const real* c, real t, uint16_t ev, real phi[2 * MAXM][4], bool has[2 * MAXM]) const {
     real b[4];
     row_polys(S, c, phi, has);
     const real T = (real)p_->T;
     for (int key = 0; key < 2 * m_; ++key) {
         if (!has[key]) continue;
-        shift(phi[key], 4, t, b);
+        taylor_shift(phi[key], 4, t, b);
         if ((ev >> key) & 1u) b[0] = 0.0;
-        const real tol = vtol(pscale(b, 4, T));
+        const real tol = event_tol(poly_scale(b, 4, T));
         for (int i = 0; i < 4; ++i) {
             if (fabs(b[i]) * ipow(T, i) > tol) {
                 if (b[i] > 0) return false;
@@ -458,11 +458,11 @@ bool Solver::lex_ok(uint16_t S, const real* c, real t, uint16_t ev, real phi[2 *
     return true;
 }
 
-bool Solver::lex_set(const real* c, real t, uint16_t ev, uint16_t guess, uint16_t* out, real phi[2 * MAXM][4],
+bool Solver::lex_active_set(const real* c, real t, uint16_t ev, uint16_t guess, uint16_t* out, real phi[2 * MAXM][4],
                      bool has[2 * MAXM]) const {
-    if (guess != 0xFFFFu && valid_set(guess, m_, finite_) && lex_ok(guess, c, t, ev, phi, has)) { *out = guess; return true; }
+    if (guess != 0xFFFFu && valid_set(guess, m_, finite_) && lex_valid(guess, c, t, ev, phi, has)) { *out = guess; return true; }
     for (int i = 0; i < nsets_; ++i)
-        if (lex_ok(sets_[i], c, t, ev, phi, has)) { *out = sets_[i]; return true; }
+        if (lex_valid(sets_[i], c, t, ev, phi, has)) { *out = sets_[i]; return true; }
     return false;
 }
 
@@ -471,11 +471,11 @@ bool Solver::walk(const real* c, Eval& e) {
     e.ndeg = 0;
     if (identity_) return walk_box(c, e);
     const real T = (real)p_->T;
-    // G_ is free during the walk (evaluate refills it after); phi is also lex_set's scratch (dead there)
+    // G_ is free during the walk (evaluate refills it after); phi is also lex_active_set's scratch (dead there)
     real (*const phi)[4] = reinterpret_cast<real (*)[4]>(G_);
     bool has[2 * MAXM];
     uint16_t S;
-    if (!lex_set(c, 0.0, 0, 0, &S, phi, has)) return false;   // (a) initial set: one-sided KKT at 0+
+    if (!lex_active_set(c, 0.0, 0, 0, &S, phi, has)) return false;   // (a) initial set: one-sided KKT at 0+
     int ns = 0, stall = 0;
     e.S[ns++] = S;
     real t = 0.0;
@@ -499,13 +499,13 @@ bool Solver::walk(const real* c, Eval& e) {
                 s1, TEPS_R * T, imm, [&](uint16_t cand) { return valid_set(cand, m_, finite_); },
                 [&](uint16_t guess, uint16_t zv, uint16_t* out) {   // (b) degenerate event
                     ++e.ndeg;
-                    return lex_set(c, t, zv, valid_set(guess, m_, finite_) ? guess : 0xFFFFu, out, phi, has);
+                    return lex_active_set(c, t, zv, valid_set(guess, m_, finite_) ? guess : 0xFFFFu, out, phi, has);
                 },
                 &zev, S, e.S, e.tau, t, ns, MAXARC_E, &capfail_, stall, true))
             return false;
     }
     e.narcs = ns;
-    return sets_ok(e.S, ns);
+    return valid_sequence(e.S, ns);
 }
 
 bool Solver::walk_box(const real* c, Eval& e) {
@@ -522,9 +522,9 @@ bool Solver::walk_box(const real* c, Eval& e) {
             real b[4], red[4];
             for (int p = 0; p < 4; ++p) b[p] = (p < p_->orders[j]) ? sgn * c[off_[j] + p] : 0.0;
             b[0] -= rhs_[key];                       // rhs_ = hi (upper) or -lo (lower)
-            const real tol = vtol(pscale(b, 4, T));
+            const real tol = event_tol(poly_scale(b, 4, T));
             int k;
-            const int rl = strip(b, 4, T, tol, red, &k);
+            const int rl = strip_root(b, 4, T, tol, red, &k);
             if (rl == 0) continue;
             Cross cr;
             crossings(red, rl, k, T, tol, cr);
@@ -546,7 +546,7 @@ bool Solver::walk_box(const real* c, Eval& e) {
     real w[MAXM];
     for (int i = 0; i <= nt; ++i) {
         const real a = (i == 0) ? 0.0 : times[i - 1], b = (i == nt) ? T : times[i];
-        w_of(c, 0.5 * (a + b), w);                   // no root inside: any interior point
+        w_at(c, 0.5 * (a + b), w);                   // no root inside: any interior point
         uint16_t S = 0;
         for (int j = 0; j < m_; ++j) {
             if (finite_[2 * j] && w[j] > (real)p_->hi[j]) S |= (uint16_t)(1u << (2 * j));
@@ -559,7 +559,7 @@ bool Solver::walk_box(const real* c, Eval& e) {
         }
     }
     e.narcs = ns;
-    return sets_ok(e.S, ns);
+    return valid_sequence(e.S, ns);
 }
 
 real Solver::dual(const uint16_t* S, const real* tau, int n, const real* c, const real* mu, real* dabs) const {
@@ -575,16 +575,16 @@ real Solver::dual(const uint16_t* S, const real* tau, int n, const real* c, cons
     real w[MAXM], v[MAXM], P[MAXM][MAXM], q[MAXM];
     for (int a = 0; a < n; ++a) {
         real t0, t1;
-        span(tau, n, a, &t0, &t1);
-        pq(S[a], P, q);
+        arc_span(tau, n, a, &t0, &t1);
+        projection(S[a], P, q);
         const real hw = 0.5 * (t1 - t0);
         for (int g = 0; g < 4; ++g) {
             const real t = t0 + hw * (GL_X[g] + 1.0);
-            w_of(c, t, w);
-            v_on(P, q, c, t, v);
+            w_at(c, t, w);
+            v_at(P, q, c, t, v);
             real s = 0.0, sa = 0.0;
             for (int j = 0; j < m_; ++j) {
-                const real e = 0.5 * v[j] * (rI_ ? v[j] : vR(j, v));
+                const real e = 0.5 * v[j] * (rI_ ? v[j] : r_times(j, v));
                 s += e - w[j] * v[j];
                 sa += fabs(e) + fabs(w[j] * v[j]);
             }
@@ -642,29 +642,29 @@ real Solver::verify(const uint16_t* S, const real* tau, int n, const real* c, re
     bool has[2 * MAXM];
     for (int a = 0; a < n; ++a) {
         real t0, t1;
-        span(tau, n, a, &t0, &t1);
+        arc_span(tau, n, a, &t0, &t1);
         const real L = t1 - t0;
         row_polys(S[a], c, phi, has);
         for (int key = 0; key < 2 * m_; ++key) {
             if (!has[key]) continue;
-            a_max = fmax(a_max, pscale(phi[key], 4, (real)p_->T));
-            shift(phi[key], 4, t0, b);
+            a_max = fmax(a_max, poly_scale(phi[key], 4, (real)p_->T));
+            taylor_shift(phi[key], 4, t0, b);
             // row of the event at t0: zero there for the PMP test (its value is the root's rounding, taken off the
             // arc), but a box row's value is the plan's input: the box limit sees it back (off)
             const real off = a && ((S[a] ^ S[a - 1]) >> key & 1u) ? fmax(b[0], (real)0.0) : 0.0;
             b[0] -= off;
-            real w = fmax(b[0], pval(b, 4, L));
+            real w = fmax(b[0], poly_eval(b, 4, L));
             for (int i = 1; i < 4; ++i) d[i - 1] = i * b[i];
-            const int nc = roots_le2(d, 3, cr);
+            const int nc = quadratic_roots(d, 3, cr);
             for (int i = 0; i < nc; ++i)
-                if (cr[i] > 0.0 && cr[i] < L) w = fmax(w, pval(b, 4, cr[i]));
+                if (cr[i] > 0.0 && cr[i] < L) w = fmax(w, poly_eval(b, 4, cr[i]));
             worst = fmax(worst, w);
             if (!(S[a] & (1u << key))) box = fmax(box, w + off);
         }
     }
     if (amp) *amp = a_max;
     // a box row's value is in input units: its violation may not grow with amp (cancelling huge polynomial terms,
-    // e.g. tiny R: 1e-5 accepted); above 1e-7 R_ (float 1e-4 R_) the plan is rejected whatever vtol(amp) is.
+    // e.g. tiny R: 1e-5 accepted); above 1e-7 R_ (float 1e-4 R_) the plan is rejected whatever event_tol(amp) is.
     // Double: the plan's input is known only to EPS amp (one rounding of its largest term), charged to the box too;
     // this bounds amp by the box acceptance. Float: not charged, its 1e-4 R_ is below
     // FLT_EPS amp for amp > 840 R_ (would reject 27% of the fscan float accepts)
@@ -677,7 +677,7 @@ real Solver::verify(const uint16_t* S, const real* tau, int n, const real* c, re
 void Solver::shift_dual(real* c, real* y, real dt) const {
     real b[MAXK], nu[MAXN];
     for (int j = 0; j < m_; ++j) {
-        shift(c + off_[j], p_->orders[j], dt, b);
+        taylor_shift(c + off_[j], p_->orders[j], dt, b);
         for (int k = 0; k < p_->orders[j]; ++k) c[off_[j] + k] = b[k];
     }
     for (int i = 0; i < n_; ++i) {
@@ -738,7 +738,7 @@ bool Solver::solve_newton(Result& R, int warm_its) {
         // warm: c = R.c
     } else {
         const uint16_t S0 = 0;                      // unconstrained start
-        if (!solve_c(&S0, nullptr, 1, c)) return false;
+        if (!solve_coeffs(&S0, nullptr, 1, c)) return false;
     }
     const char* why = FLATMPC_STR("event walk failed");
     int cur = 0;
@@ -768,7 +768,7 @@ bool Solver::solve_newton(Result& R, int warm_its) {
         }
         if (st) {   // verify's box limit can need a plan beyond the stop: Newton goes on while |F| still falls
             pv = verify(E.S, E.tau, E.narcs, c, &amp);
-            if (pv <= vtol(amp) || !(Fn < Fst) || its >= max_its) { conv = true; break; }
+            if (pv <= event_tol(amp) || !(Fn < Fst) || its >= max_its) { conv = true; break; }
             Fst = Fn;
         }
         if (its >= max_its) { why = FLATMPC_STR("iteration cap"); break; }
@@ -864,7 +864,7 @@ bool Solver::solve_newton(Result& R, int warm_its) {
     R.residual = Fn;
     R.degenerate_events = E.ndeg;
     R.pmp_violation = conv ? pv : verify(R.S, R.tau, R.narcs, R.c, &amp);   // conv: verified at the stop
-    if (conv && !(R.pmp_violation <= vtol(amp))) { conv = false; why = FLATMPC_STR("PMP verification failed"); }   // NaN fails
+    if (conv && !(R.pmp_violation <= event_tol(amp))) { conv = false; why = FLATMPC_STR("PMP verification failed"); }   // NaN fails
     R.cost = cost(R.S, R.tau, R.narcs, R.c);
     R.converged = conv;
     R.failure = conv ? nullptr : capfail_ ? CAPFAIL : why;
@@ -873,24 +873,24 @@ bool Solver::solve_newton(Result& R, int warm_its) {
 
 // the walk's own event tolerance (the Newton stop's relative accuracy times the row amplitude): the walk ignores
 // sign changes below it, so it is the accuracy the plan's rows have. Box rows are also held to 1e-7 R_ in verify.
-real Solver::vtol(real amp) const { return rowtol(amp, R_); }
+real Solver::event_tol(real amp) const { return row_tol(amp, R_); }
 
 // Switch between arcs SL and SR (one row toggles): the row's gap on the side where it is
 // inactive, g(t) = e^T w(t) + g0. Control continuity at the switch <=> g = 0. gd = dg/dt,
 // gs = magnitude of g's terms (tolerance scale).
-real Solver::gapk(uint16_t SL, uint16_t SR, real t, const real* c, real* e, real* gd, real* gs) const {
+real Solver::switch_gap(uint16_t SL, uint16_t SR, real t, const real* c, real* e, real* gd, real* gs) const {
     FLATMPC_PROF_SCOPE(E_GAPK);
     const uint16_t X = (uint16_t)(SL ^ SR);
     int key = 0;
     while (!(X & (1u << key))) ++key;
     real P[MAXM][MAXM], q[MAXM], rho[MAXM], w[MAXM];
-    pq((SR & X) ? SL : SR, P, q);
+    projection((SR & X) ? SL : SR, P, q);
     for (int i = 0; i < m_; ++i) {                  // rows act on vt = Lc^T v
         real s = rI_ ? rows_[key][i] : 0.0;
         if (!rI_) for (int j = 0; j <= i; ++j) s += Lc_[i][j] * rows_[key][j];
         rho[i] = s;
     }
-    w_of(c, t, w);
+    w_at(c, t, w);
     real g = -rhs_[key], a = fabs(rhs_[key]), d = 0.0;
     for (int i = 0; i < m_; ++i) { g += rho[i] * q[i]; a += fabs(rho[i] * q[i]); }
     for (int j = 0; j < m_; ++j) {
@@ -914,7 +914,7 @@ bool Solver::try_reduced(Result& R, int max_its) {
     if (!solve_reduced(R, max_its, &R.iterations)) return false;
     real amp;
     const real viol = verify(R.S, ew_.ev[1].tau, R.narcs, ew_.ev[1].F, &amp);
-    if (!(viol <= vtol(amp))) return false;
+    if (!(viol <= event_tol(amp))) return false;
     if (!qf_) {                                   // verified: the arcs are v(c), so D is the dual value (as solve_newton)
         real Dabs;
         const real D = dual(R.S, ew_.ev[1].tau, R.narcs, ew_.ev[1].F, nullptr, &Dabs);
@@ -935,16 +935,16 @@ bool Solver::try_reduced(Result& R, int max_its) {
 // Switch at t between arcs SL and SR: its tau-elimination term in the reduced Newton system,
 // W_ -= qk a^T and d += qk g, with qk = Qh ds(T)/dtau / gd, ds(T)/dtau = K(T - t)(v_SL - v_SR) and
 // a = dg/dc (entries e_j t^p).
-void Solver::swjac(uint16_t SL, uint16_t SR, real t, const real* c, real g, real gd, const real* e,
+void Solver::switch_jacobian(uint16_t SL, uint16_t SR, real t, const real* c, real g, real gd, const real* e,
                    real* d) const {
     FLATMPC_PROF_SCOPE(E_SWJAC);
     real dv[MAXM];
     {                                                 // own scope: stack shared with qk
         real P[MAXM][MAXM], q[MAXM], vr[MAXM];
-        pq(SL, P, q);
-        v_on(P, q, c, t, dv);
-        pq(SR, P, q);
-        v_on(P, q, c, t, vr);
+        projection(SL, P, q);
+        v_at(P, q, c, t, dv);
+        projection(SR, P, q);
+        v_at(P, q, c, t, vr);
         for (int l = 0; l < m_; ++l) dv[l] -= vr[l];
     }
     const real T = (real)p_->T;
@@ -953,7 +953,7 @@ void Solver::swjac(uint16_t SL, uint16_t SR, real t, const real* c, real g, real
     for (int l = 0; l < m_; ++l) {
         const int ko = p_->orders[l];
         for (int r = 0; r < ko; ++r) {
-            const real ks = ipow(T - t, ko - 1 - r) / fact(ko - 1 - r) * dv[l];
+            const real ks = ipow(T - t, ko - 1 - r) / factorial(ko - 1 - r) * dv[l];
             const int col = off_[l] + r;
             if (!qf_) qk[col] += ks;
             else for (int i = 0; i < n_; ++i) qk[i] += (real)p_->Qf[i][col] * ks;
@@ -1019,9 +1019,9 @@ bool Solver::solve_reduced(Result& R, int max_its, int* its) {
         bool conv = En <= rtol * sc1;
         real mr = sc1 > 0.0 ? En / sc1 : 0.0;          // the residual relative to its stop
         for (int k = 0; k < nj; ++k) {
-            const real g = gapk(R.S[k], R.S[k + 1], tau[k], c, e, &gd, &gs);
+            const real g = switch_gap(R.S[k], R.S[k + 1], tau[k], c, e, &gd, &gs);
             Gn = fmax(Gn, fabs(g));
-            conv = conv && fabs(g) <= vtol(gs);
+            conv = conv && fabs(g) <= event_tol(gs);
             mr = fmax(mr, fabs(g) / (gs + R_));
         }
         if (conv) {
@@ -1046,9 +1046,9 @@ bool Solver::solve_reduced(Result& R, int max_its, int* its) {
             d[i] = -E1[i];
         }
         for (int k = 0; k < nj; ++k) {
-            const real g = gapk(R.S[k], R.S[k + 1], tau[k], c, e, &gd, &gs);
-            if (!(fabs(gd) * T > vtol(gs))) return false;   // tangential switch
-            swjac(R.S[k], R.S[k + 1], tau[k], c, g, gd, e, d);
+            const real g = switch_gap(R.S[k], R.S[k + 1], tau[k], c, e, &gd, &gs);
+            if (!(fabs(gd) * T > event_tol(gs))) return false;   // tangential switch
+            switch_jacobian(R.S[k], R.S[k + 1], tau[k], c, g, gd, e, d);
             for (int j = 0; j < m_; ++j) ek[k * MAXM + j] = e[j] / gd;
             sk[k] = g / gd;
         }

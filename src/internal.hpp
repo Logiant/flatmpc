@@ -41,7 +41,7 @@ constexpr real TS = sizeof(real) == 4 ? FLATMPC_FTOL * FLT_EPSILON / 1e-12 : 1.0
 constexpr double ROWTOL = 1e-12 * TS;
 // a row (or v) of amplitude amp known to ROWTOL relative to (amp + R): tier 1's vtol, the walks' event rows
 // (the sum in the operands' type, the product in double: a float build rounds as each caller did before)
-template <class T> inline double rowtol(T amp, T R) { return ROWTOL * (amp + R); }
+template <class T> inline double row_tol(T amp, T R) { return ROWTOL * (amp + R); }
 // Calls f(S) for the candidate active sets of m rows (each inactive, upper or lower; a row's bound active only where finite,
 // finite[2 r]: upper, finite[2 r + 1]: lower), by increasing size, until f returns true (tiers 1 and 3)
 template <class F> bool for_sets(int m, const bool* finite, F f) {
@@ -70,16 +70,16 @@ constexpr real BOXTOL = sizeof(real) == 4 ? 1e-4 : 1e-7;
 extern const real GL_X[4], GL_W[4];   // 4-point Gauss-Legendre nodes / weights on [-1, 1]
 
 const char* check_problem(const Problem& p);   // input checks at the trust boundary (tiers 1 and 3); nullptr if fine
-real fact(int k);
+real factorial(int k);
 real ipow(real x, int k);
 // In-place LU solve of A x = b (A n x n, row stride ld); nrhs columns of B (row stride ldb). false if singular.
 template <class T> bool lu_solve(T* A, int n, int ld, T* B, int nrhs, int ldb);
-real pval(const real* b, int len, real s);
-inline double pder(const double* b, double t) { return (3 * b[3] * t + 2 * b[2]) * t + b[1]; }   // d/dt of the cubic b (pval order)
-void shift(const real* a, int len, real t0, real* b);
-real pscale(const real* b, int len, real L);
-int strip(const real* b, int len, real L, real tol, real* red, int* kout);
-int roots_le2(const real* d0, int len, real* out);
+real poly_eval(const real* b, int len, real s);
+inline double poly_deriv(const double* b, double t) { return (3 * b[3] * t + 2 * b[2]) * t + b[1]; }   // d/dt of the cubic b (poly_eval order)
+void taylor_shift(const real* a, int len, real t0, real* b);
+real poly_scale(const real* b, int len, real L);
+int strip_root(const real* b, int len, real L, real tol, real* red, int* kout);
+int quadratic_roots(const real* d0, int len, real* out);
 struct Cross {
     int n;
     real root[4];
@@ -103,10 +103,10 @@ inline real first_event(const real (*phi)[4], const bool* has, int nrows, uint16
         if (!has[key]) continue;
         real b[4], red[4];
         int k;
-        shift(phi[key], 4, t, b);
+        taylor_shift(phi[key], 4, t, b);
         if ((zev >> key) & 1u) b[0] = 0.0;
-        const real tol = rowtol(pscale(b, 4, T), R);   // as lex_ok: no stall on a tiny last arc
-        const int rl = strip(b, 4, L, tol, red, &k);
+        const real tol = row_tol(poly_scale(b, 4, T), R);   // as lex_ok: no stall on a tiny last arc
+        const int rl = strip_root(b, 4, L, tol, red, &k);
         if (rl == 0) continue;
         if (red[0] > 0) {                            // inconsistent at t+: degenerate event
             evk[key] = true; rootk[key] = 0.0; simplek[key] = false;
@@ -264,7 +264,7 @@ template <class R, class Trial> R ray_search(R slope, R D0, R Dn, R F20, Trial t
 }  // namespace pd
 
 // general.cpp: W^-1 by the Om form is unstable on this basis (BasisBuilder sets SetBasis::ref from it)
-bool needs_ref(const SetBasis& sb, int n);
+bool needs_refinement(const SetBasis& sb, int n);
 }  // namespace flatmpc
 
 #endif

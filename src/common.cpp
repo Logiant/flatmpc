@@ -42,7 +42,7 @@ const real GL_X[4] = {-0.86113631159405257522, -0.33998104358485626480,
 const real GL_W[4] = {0.34785484513745385737, 0.65214515486254614263,
                         0.65214515486254614263, 0.34785484513745385737};
 
-real fact(int k) {
+real factorial(int k) {
     real f = 1.0;
     for (int i = 2; i <= k; ++i) f *= i;
     return f;
@@ -163,22 +163,22 @@ const char* check_problem(const Problem& p) {
 
 namespace pd {
 
-real pval(const real* b, int len, real s) {
+real poly_eval(const real* b, int len, real s) {
     real r = 0.0;
     for (int i = len - 1; i >= 0; --i) r = r * s + b[i];
     return r;
 }
 
 // coefficients of p(t0 + s) from those of p(t) (len <= 4)
-void shift(const real* a, int len, real t0, real* b) {
+void taylor_shift(const real* a, int len, real t0, real* b) {
     for (int i = 0; i < len; ++i) {
         real s = 0.0;
-        for (int p = i; p < len; ++p) s += a[p] * (fact(p) / (fact(i) * fact(p - i))) * ipow(t0, p - i);
+        for (int p = i; p < len; ++p) s += a[p] * (factorial(p) / (factorial(i) * factorial(p - i))) * ipow(t0, p - i);
         b[i] = s;
     }
 }
 
-real pscale(const real* b, int len, real L) {
+real poly_scale(const real* b, int len, real L) {
     real s = 0.0;
     for (int i = 0; i < len; ++i) s += fabs(b[i]) * ipow(L, i);
     return s;
@@ -186,7 +186,7 @@ real pscale(const real* b, int len, real L) {
 
 // Divide out the root at s=0 (drop leading coefficients with |b_i| L^i <= tol).
 // Returns reduced length (0 if ~identically zero); k = multiplicity removed.
-int strip(const real* b, int len, real L, real tol, real* red, int* kout) {
+int strip_root(const real* b, int len, real L, real tol, real* red, int* kout) {
     int k = 0;
     while (k < len && fabs(b[k]) * ipow(L, k) <= tol) ++k;
     *kout = k;
@@ -198,7 +198,7 @@ int strip(const real* b, int len, real L, real tol, real* red, int* kout) {
 }
 
 // real roots of a degree <= 2 polynomial (ascending), sorted; returns count
-int roots_le2(const real* d0, int len, real* out) {
+int quadratic_roots(const real* d0, int len, real* out) {
     real d[3] = {0, 0, 0};
     for (int i = 0; i < len && i < 3; ++i) d[i] = d0[i];
     while (len > 0 && d[len - 1] == 0.0) --len;
@@ -227,7 +227,7 @@ void crossings(const real* red, int len, int k, real L, real tol, Cross& o) {
     real d[3];
     for (int i = 1; i < len; ++i) d[i - 1] = i * red[i];
     real cr[2];
-    const int nc = roots_le2(d, len - 1, cr);
+    const int nc = quadratic_roots(d, len - 1, cr);
     real pts[4], vals[4];
     int np = 0;
     pts[np++] = 0.0;
@@ -235,7 +235,7 @@ void crossings(const real* red, int len, int k, real L, real tol, Cross& o) {
         if (cr[i] > 0.0 && cr[i] < L && (np == 1 || cr[i] != pts[np - 1])) pts[np++] = cr[i];
     pts[np++] = L;
     vals[0] = red[0];
-    for (int i = 1; i < np; ++i) vals[i] = pval(red, len, pts[i]);
+    for (int i = 1; i < np; ++i) vals[i] = poly_eval(red, len, pts[i]);
     int zeros[4], nz = 0;
     real sig = vals[0] > 0 ? 1.0 : -1.0;
     for (int i = 1; i < np; ++i) {

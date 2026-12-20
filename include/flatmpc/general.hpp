@@ -159,7 +159,7 @@ private:
     double sig_[MAXN];               // terminal check scale per state: max(|xf_i|, box reach); |free_i|, |s_i(T)| added there
     double LiT_[MAXM][MAXM];         // Lc^-T: B~ = B Lc^-T has row end_[j] = LiT_[j]
     double Lc_[MAXM][MAXM];
-    double Cf_[MAXN * MAXN];         // Qf = Cf^T Cf (psd_factor; gterm)
+    double Cf_[MAXN * MAXN];         // Qf = Cf^T Cf (psd_factor; terminal_defect)
     bool capfail_;                   // an arc/row capacity (NA, NR) was exceeded
     int budget_;                     // Newton iterations left (iteration cap)
     bool cert_;                      // the BVP solution in place was certified by the walk
@@ -167,24 +167,24 @@ private:
     double jbnd_;                    // diverged(): bound on |lambda(T)|^2 at a PMP point (Qf, 0 in the box), < 0: none, NaN: not computed yet
     double wthr_;                    // largest switching-row level the walk certified
     double wrat_;                    // largest ratio of such a level to the row's verification tolerance (no noise)
-    bool mreg_;                      // M regular to rounding (clampu inverts it)
+    bool mreg_;                      // M regular to rounding (clamp_u inverts it)
     bool hom_ = false;              // refine()'s sweep: plan defects injected, particular parts off
-    bool hx_ = false;               // bvp1()'s map columns: x0 = a unit vector, no forcing, xf = 0
-    bool warm_ = false;             // solve_warm's corrector: one-arc BVPs through bvp1()
-    double bkap_ = 1.0;             // bound scale of rhs_ (gscale)
-    // one-arc BVP map (bvp1): R_out->x[0] = wc_[0] + wM_[0] x0, zT_ = wc_[1] + wM_[1] x0 for set wS_ at bounds wrhs_
+    bool hx_ = false;               // solve_bvp_one_arc()'s map columns: x0 = a unit vector, no forcing, xf = 0
+    bool warm_ = false;             // solve_warm's corrector: one-arc BVPs through solve_bvp_one_arc()
+    double bkap_ = 1.0;             // bound scale of rhs_ (scale_bounds)
+    // one-arc BVP map (solve_bvp_one_arc): R_out->x[0] = wc_[0] + wM_[0] x0, zT_ = wc_[1] + wM_[1] x0 for set wS_ at bounds wrhs_
     bool wok_ = false;
     uint16_t wS_;
     double wT_, wrhs_[2 * MAXM], wc_[2][N2], wM_[2][N2][MAXN];
     mutable uint16_t bkey_;          // basis key whose BasisFn lookup failed (0xFFFF: none)
-    char why_[40];                   // failure text of bfail()
+    char why_[40];                   // failure text of basis_failure()
     GResult* R_out;
     // homotopy / structure
     int an_, hn_, wn_;
     uint16_t aseq_[NA], hseq_[NA], wseq_[NA];
     double atau_[NJ], htau_[NJ], wtau_[NA];
-    double wdt_[NA];                 // walked junction time's uncertainty (tleave of its event rows; correct() compares)
-    double rres_;                    // newton_tau's junction residual max at its tau (0 before the first)
+    double wdt_[NA];                 // walked junction time's uncertainty (leave_time of its event rows; correct() compares)
+    double rres_;                    // junction_newton's junction residual max at its tau (0 before the first)
     double hkap_;
     double zT_[N2];
     int events_;
@@ -197,99 +197,99 @@ private:
     double ck_[NCK > 1 ? NCK - 1 : 1][NCK > 1 ? MAXN : 1][NCK > 1 ? N2 + 1 + NB : 1];
     real Z_[N2][NB];                 // backward sensitivities
     double Dj_[NB][MAXM];            // jumps of the sensitivity block (chain-end entries)
-    mutable Arc ac_;                 // scratch arc (sweep step, walk, zstart)
+    mutable Arc ac_;                 // scratch arc (sweep step, walk, z_start)
     // modal factors at one point of one arc, shared by all switching rows evaluated there (walk):
     // e = e^{Re lam (sig - anc)}, cs = (cos, sin)(Im lam (sig - anc)) of a pair, bnd = the bound
     // factor of lead() (kind 1) or node() (kind 2) at half-width h (and, kind 2: the node [lo, hi]). One slot per kind,
     // kept across solves (a pure function of its key: a warm step's walk of an unchanged arc finds its points there);
-    // mc_ = the slot of the last mtab() call
+    // mc_ = the slot of the last modal_table() call
     struct MTab { const SetBasis* b; uint16_t S; double L, sig, h, lo, hi; double e[N2], cs[N2], bnd[N2]; };
     mutable MTab mt_[3];
     mutable const MTab* mc_;
-    // xgap()'s one-arc bound for the set eb_ (key eS_, length eL_): per stored coefficient its factor, and the yp term
+    // state_gap()'s one-arc bound for the set eb_ (key eS_, length eL_): per stored coefficient its factor, and the yp term
     const SetBasis* eb_ = nullptr;
     uint16_t eS_;
     double eL_, kap_[N2], ey_;
-    void mtab(const ArcFn& F, double sig, double h, int kind, double lo = 0.0, double hi = 0.0) const;
+    void modal_table(const ArcFn& F, double sig, double h, int kind, double lo = 0.0, double hi = 0.0) const;
     real J_[NR][NJ + 1];             // junction Jacobian | residual
 
-    void wt_of(const double* lam, double* wt) const;
-    void hmul(const double P[MAXM][MAXM], const double* q, const double* z, double* out) const;
+    void wt_at(const double* lam, double* wt) const;
+    void h_times(const double P[MAXM][MAXM], const double* q, const double* z, double* out) const;
     bool affine(uint16_t S, double P[MAXM][MAXM], double q[MAXM]) const;
-    int gphi(uint16_t S, int keys[2 * MAXM], double G[2 * MAXM][MAXM], double g0[2 * MAXM]) const;
-    bool rowphi(const uint16_t* seq, int q, double G[MAXM], double* g0) const;
+    int switching_rows(uint16_t S, int keys[2 * MAXM], double G[2 * MAXM][MAXM], double g0[2 * MAXM]) const;
+    bool junction_row(const uint16_t* seq, int q, double G[MAXM], double* g0) const;
     bool arc(int k, const uint16_t* seq, int N, const double* tau, Arc& a) const;
-    __attribute__((noinline)) void zat(const Arc& a, double sig, double* z, double* za = nullptr) const;
-    void zstart(const uint16_t* seq, int N, const double* tau, int k, double* z) const;
-    void cexp(const Arc& a, double L, double* y, bool row, bool aff) const;
-    bool chan(const Arc& a, ArcFn& F, const double (*Bx)[N2] = nullptr, int mx = 0) const;   // Bx: other rows (mx <= MAXM)
-    double lgap(const GResult& R);
-    void rowfn(const ArcFn& F, const double* G, double g0, RowFn& f) const;
-    void feval(const RowFn& f, double sig, int nd, double* d) const;
-    void scoef(const RowFn& f, int q, int nder, double (*A)[2]) const;
-    double sbound(const RowFn& f, int nder, double t, bool full) const;
-    void sadd(const RowFn& f, double sig, int nd, double* d) const;
-    __attribute__((noinline)) void ptaylor(const RowFn& f, double sig, int nd, double* d) const;
+    __attribute__((noinline)) void z_at(const Arc& a, double sig, double* z, double* za = nullptr) const;
+    void z_start(const uint16_t* seq, int N, const double* tau, int k, double* z) const;
+    void exp_apply(const Arc& a, double L, double* y, bool row, bool aff) const;
+    bool channels(const Arc& a, ArcFn& F, const double (*Bx)[N2] = nullptr, int mx = 0) const;   // Bx: other rows (mx <= MAXM)
+    double costate_gap(const GResult& R);
+    void row_fn(const ArcFn& F, const double* G, double g0, RowFn& f) const;
+    void row_derivs(const RowFn& f, double sig, int nd, double* d) const;
+    void slow_coeffs(const RowFn& f, int q, int nder, double (*A)[2]) const;
+    double slow_bound(const RowFn& f, int nder, double t, bool full) const;
+    void add_slow(const RowFn& f, double sig, int nd, double* d) const;
+    __attribute__((noinline)) void add_poly(const RowFn& f, double sig, int nd, double* d) const;
     double node(const RowFn& f, double lo, double hi, double* d, double* M2) const;
-    double froot(const RowFn& f, double lo, double hi) const;
-    double pbb(const RowFn& f, double a, double b, double thr, bool first, double* root, bool* simple) const;
-    double bb(const RowFn& f, double a, double b, double thr, double atol, bool first, double* root,
+    double row_root(const RowFn& f, double lo, double hi) const;
+    double poly_branch_bound(const RowFn& f, double a, double b, double thr, bool first, double* root, bool* simple) const;
+    double branch_bound(const RowFn& f, double a, double b, double thr, double atol, bool first, double* root,
               bool* simple) const;
-    double hloc(const SetBasis& b) const;
-    void wint(const ArcFn& F, double sa, double sb, double* I) const;
-    void wmom(const ArcFn& F, double I[MAXM][MAXK]) const;
-    double xgap(const GResult& R);
-    void rtaylor(const ArcFn& F, const double* G, double g0, double sig, double* cs) const;
-    void gscale(double kap);
-    void clampu(double* u) const;
-    bool glex_ok(uint16_t S, const ArcFn& F, double sig, double h, double* tol, uint16_t ev) const;
-    bool glex_set(const ArcFn& F, double sig, double h, uint16_t guess, uint16_t* out, double* tol,
+    double taylor_scale(const SetBasis& b) const;
+    void w_integral(const ArcFn& F, double sa, double sb, double* I) const;
+    void w_moments(const ArcFn& F, double I[MAXM][MAXK]) const;
+    double state_gap(const GResult& R);
+    void row_taylor(const ArcFn& F, const double* G, double g0, double sig, double* cs) const;
+    void scale_bounds(double kap);
+    void clamp_u(double* u) const;
+    bool lex_valid(uint16_t S, const ArcFn& F, double sig, double h, double* tol, uint16_t ev) const;
+    bool lex_active_set(const ArcFn& F, double sig, double h, uint16_t guess, uint16_t* out, double* tol,
                   uint16_t ev) const;
     __attribute__((noinline)) double lead(const ArcFn& F, const double* G, double g0, double sig, double h,
                                           double* tol, int* ilead, bool ev) const;
     __attribute__((noinline)) int events(const ArcFn& F, uint16_t S, double sig, double h, double* rootk,
                                          bool* simplek, int* keyk, double* thrk, double* s1, const double* lexed,
                                          uint16_t ev, uint16_t* imm);
-    double tleave(const ArcFn& F, const double* G, double g0, double sig, double h, double E) const;
+    double leave_time(const ArcFn& F, const double* G, double g0, double sig, double h, double E) const;
     double majorant(const ArcFn& F, const RowFn& f, double sig, double h) const;
-    bool gwalk(const uint16_t* seq, int N, const double* tau, double jd, int* ndeg);
-    double jbound(const uint16_t* seq, int N, const double* tau) const;
-    double gverify(const uint16_t* seq, int N, const double* tau, double D, double* worst);
-    __attribute__((noinline)) double gends(const uint16_t* seq, int N, const double* tau) const;
-    double gcost(const uint16_t* seq, int N, const double* tau, double ends);
-    double jdefect(const uint16_t* seq, int N, const double* tau) const;
-    __attribute__((noinline)) double gterm(const uint16_t* seq, int N, const double* tau, double* jf, double tol, double* q) const;
-    double gmax_ratio(const uint16_t* seq, int N, const double* tau);
-    void init_rel();
-    bool fstep(const Arc& a, int nb);
-    void vstep(const Arc& a);
-    bool ortho(int c1);
+    bool event_walk(const uint16_t* seq, int N, const double* tau, double jd, int* ndeg);
+    double junction_accuracy(const uint16_t* seq, int N, const double* tau) const;
+    double verify(const uint16_t* seq, int N, const double* tau, double D, double* worst);
+    __attribute__((noinline)) double end_terms(const uint16_t* seq, int N, const double* tau) const;
+    double cost(const uint16_t* seq, int N, const double* tau, double ends);
+    double junction_defect(const uint16_t* seq, int N, const double* tau) const;
+    __attribute__((noinline)) double terminal_defect(const uint16_t* seq, int N, const double* tau, double* jf, double tol, double* q) const;
+    double max_bound_ratio(const uint16_t* seq, int N, const double* tau);
+    void init_relation();
+    bool sweep_arc(const Arc& a, int nb);
+    void sweep_vertex_arc(const Arc& a);
+    bool reorthonormalize(int c1);
     void jump(const uint16_t* seq, int N, const double* tau, int j, double* D) const;
     void inject(int k, int b0, int nb);
     bool advance(const uint16_t* seq, int N, const double* tau, int k, int b0, int nb);
     bool forward(const uint16_t* seq, int N, const double* tau, int b0, int nb, int* stride);
-    bool load(const uint16_t* seq, int N, const double* tau, int k, int stride, int b0, int nb);
+    bool load_relation(const uint16_t* seq, int N, const double* tau, int k, int stride, int b0, int nb);
     __attribute__((noinline)) bool terminal(int nb, double* zT, const double* zp = nullptr);
-    bool defect(const uint16_t* seq, int N, const double* tau, int k, double* d) const;
-    bool hjump(const uint16_t* seq, int N, const double* tau, int k);
-    void unforce(Arc& a) const;
-    void zrows(const Arc& a, const double* eta);
+    bool plan_defect(const uint16_t* seq, int N, const double* tau, int k, double* d) const;
+    bool defect_jump(const uint16_t* seq, int N, const double* tau, int k);
+    void make_homogeneous(Arc& a) const;
+    void end_rows(const Arc& a, const double* eta);
     bool refine(const uint16_t* seq, int N, const double* tau);
     __attribute__((noinline)) bool recover(const Arc& a, int nb, bool aff, double* xout, double* zb);
-    bool bvp(const uint16_t* seq, int N, const double* tau);
-    bool bvp1(const uint16_t* seq, const double* tau);
-    int jrows(const uint16_t* seq, int N);
-    double resid(const uint16_t* seq, int N, const double* tau, double* r) const;
-    bool sens(const uint16_t* seq, int N, const double* tau);
+    bool solve_bvp(const uint16_t* seq, int N, const double* tau);
+    bool solve_bvp_one_arc(const uint16_t* seq, const double* tau);
+    int junction_rows(const uint16_t* seq, int N);
+    double junction_residual(const uint16_t* seq, int N, const double* tau, double* r) const;
+    bool sensitivities(const uint16_t* seq, int N, const double* tau);
     __attribute__((noinline)) double explicit_term(const uint16_t* seq, int N, const double* tau, int q) const;
-    uint16_t swapset(const uint16_t* seq, int N, int j) const;
+    uint16_t swapped_set(const uint16_t* seq, int N, int j) const;
     void collapse(uint16_t* seq, int* N, double* tau, int j) const;
     bool cross(const uint16_t* seq, int N, const double* tn, uint16_t* sq, double* t) const;
-    bool newton_tau(uint16_t* seq, int* N, double* tau, int* its);
+    bool junction_newton(uint16_t* seq, int* N, double* tau, int* its);
     bool propose(const uint16_t* seq, int N, const double* tau, int* ndeg);
     bool correct(int* its, int* outer, int* ndeg, int rounds);
     void begin(GResult& R, int max_its);
-    const char* bfail();
+    const char* basis_failure();
     bool cold(GResult& R, int max_its);
     bool finish(GResult& R, bool conv, const char* why, int its, int nsteps, int ndeg);
     bool infeasible() const;

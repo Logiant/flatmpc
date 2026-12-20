@@ -71,7 +71,7 @@ private:
     const Problem* p_;
     real x0_[MAXN];
     const char* sfail_ = nullptr;
-    bool setup_(const Problem& p);
+    bool setup_tables(const Problem& p);
     int n_, m_, off_[MAXM];
     real rows_[2 * MAXM][MAXM], rhs_[2 * MAXM], rownorm2_[2 * MAXM];
     bool finite_[2 * MAXM];
@@ -87,7 +87,7 @@ private:
     real Lc_[MAXM][MAXM], Lci_[MAXM][MAXM];       // R = Lc Lc^T; projection in vt = Lc^T v
     real Lm_[MAXN * MAXN], Linv_[MAXN * MAXN];   // energy: c = Lm nu
     real Cf_[MAXN * MAXN], g_[MAXN];             // Qf = Cf^T Cf; g = Cf (xf - e^{AT} x0)
-    void cfmul(real* v, int st = 1) const {      // v <- Cf v in place, stride st (row i reads rows >= i: ascending)
+    void cf_times(real* v, int st = 1) const {      // v <- Cf v in place, stride st (row i reads rows >= i: ascending)
         for (int i = 0; i < n_; ++i) { real s = 0.0; for (int j = i; j < n_; ++j) s += Cf_[i * MAXN + j] * v[j * st]; v[i * st] = s; }
     }
     // scratch sizes in doubles: tier-1 solve; tier 2 (state.hpp: H (NY x NY) and Z (NY x 2 MAXSA))
@@ -108,39 +108,39 @@ private:
     bool capfail_;                   // MAXARC_E was exceeded during this solve
 
     // shared / energy (an arc sequence is S[0..n-1] with switch times tau[0..n-2])
-    void w_of(const real* c, real t, real* w) const;
-    void phib(real dt, real K[MAXN][MAXM]) const;
-    void phi_x0(real dt, real* s) const;
+    void w_at(const real* c, real t, real* w) const;
+    void input_response(real dt, real K[MAXN][MAXM]) const;
+    void free_response(real dt, real* s) const;
     bool affine(uint16_t S, real P[MAXM][MAXM], real q[MAXM]) const;
-    bool pq(uint16_t S, real P[MAXM][MAXM], real q[MAXM]) const;   // v = P w + q on set S
-    void span(const real* tau, int n, int a, real* t0, real* t1) const {
+    bool projection(uint16_t S, real P[MAXM][MAXM], real q[MAXM]) const;   // v = P w + q on set S
+    void arc_span(const real* tau, int n, int a, real* t0, real* t1) const {
         *t0 = a ? tau[a - 1] : 0.0;
         *t1 = (a + 1 < n) ? tau[a] : (real)p_->T;
     }
-    bool sets_ok(const uint16_t* S, int n) const;
+    bool valid_sequence(const uint16_t* S, int n) const;
     void assemble(const uint16_t* S, const real* tau, int n, real* G, real* h) const;
-    bool solve_c(const uint16_t* S, const real* tau, int n, real* c) const;
+    bool solve_coeffs(const uint16_t* S, const real* tau, int n, real* c) const;
     real cost(const uint16_t* S, const real* tau, int n, const real* c) const;
-    real vR(int j, const real* v) const {        // (R v)_j
+    real r_times(int j, const real* v) const {        // (R v)_j
         real s = 0.0;
         for (int k = 0; k < m_; ++k) s += (real)p_->R[j][k] * v[k];
         return s;
     }
-    void v_on(const real P[MAXM][MAXM], const real* q, const real* c, real t, real* v) const;
+    void v_at(const real P[MAXM][MAXM], const real* q, const real* c, real t, real* v) const;
     bool start(Result& r, int warm_its);
     void shift_warm(Result& r, real dt);
     void shift_dual(real* c, real* y, real dt) const;   // c(t) -> c(t + dt); y: its nu (or mu with Qf)
     bool solve_newton(Result& r, int warm_its);
     __attribute__((noinline)) bool try_reduced(Result& r, int max_its);
     __attribute__((noinline)) bool solve_reduced(Result& r, int max_its, int* its);
-    __attribute__((noinline)) real gapk(uint16_t SL, uint16_t SR, real t, const real* c, real* e, real* gd,
+    __attribute__((noinline)) real switch_gap(uint16_t SL, uint16_t SR, real t, const real* c, real* e, real* gd,
                                         real* gs) const;
-    __attribute__((noinline)) void swjac(uint16_t SL, uint16_t SR, real t, const real* c, real g, real gd,
+    __attribute__((noinline)) void switch_jacobian(uint16_t SL, uint16_t SR, real t, const real* c, real g, real gd,
                                          const real* e, real* d) const;
-    real vtol(real amp) const;
+    real event_tol(real amp) const;
     void row_polys(uint16_t S, const real* c, real phi[2 * MAXM][4], bool has[2 * MAXM]) const;
-    bool lex_ok(uint16_t S, const real* c, real t, uint16_t ev, real phi[2 * MAXM][4], bool has[2 * MAXM]) const;
-    bool lex_set(const real* c, real t, uint16_t ev, uint16_t guess, uint16_t* out, real phi[2 * MAXM][4],
+    bool lex_valid(uint16_t S, const real* c, real t, uint16_t ev, real phi[2 * MAXM][4], bool has[2 * MAXM]) const;
+    bool lex_active_set(const real* c, real t, uint16_t ev, uint16_t guess, uint16_t* out, real phi[2 * MAXM][4],
                  bool has[2 * MAXM]) const;
     bool walk(const real* c, Eval& e);
     bool walk_box(const real* c, Eval& e);

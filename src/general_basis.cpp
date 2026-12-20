@@ -2,7 +2,7 @@
 // or offline to generate a flash table, see gen_basis_table.cpp).
 // H_S = W diag(Ls, Tc, Lu) W^-1: sign-function dichotomy (stable | centre | unstable), then
 // the stable and unstable blocks are diagonalised (real 2x2 blocks for complex pairs), then W is
-// J-structured (jstruct) so that W^-1 = Om^-1 W^T J needs no stored inverse (dense fallback otherwise).
+// J-structured (pairing_structure) so that W^-1 = Om^-1 W^T J needs no stored inverse (dense fallback otherwise).
 #include "internal.hpp"
 
 // Host/offline helper: needs the C++ standard library (std::complex). Compiled out where it is missing (AVR), so the
@@ -19,7 +19,7 @@ namespace {
 const double YMAX = 8.0;    // lift |y| / |u| above which a slow mode stays coupled in the centre
 const double ZMAX = 12.0;   // ... if |Re lambda| T <= ZMAX (anchored at the arc start: growth <= e^ZMAX)
 
-void mmul(const double* A, const double* B, double* C, int n) {
+void mat_mul(const double* A, const double* B, double* C, int n) {
     for (int i = 0; i < n; ++i)
         for (int j = 0; j < n; ++j) {
             double s = 0.0;
@@ -321,7 +321,7 @@ void omega(const double* W, int n, double* Om) {
 }
 
 // Om(i, j) of columns i, j
-double oij(const double* W, int n, int i, int j) {
+double omega_ij(const double* W, int n, int i, int j) {
     const int h = n / 2;
     double t = 0.0;
     for (int l = 0; l < h; ++l) t += W[l * n + i] * W[(l + h) * n + j] - W[(l + h) * n + i] * W[l * n + j];
@@ -344,7 +344,7 @@ double oij(const double* W, int n, int i, int j) {
 // at its evaluation round-off (step 3 can stall at O(1) for near-repeated eigenvalues) and the modal residual
 // |Hb Wb - Wb T| is at most the input's res0 plus its own evaluation round-off; else W and T stay as built and
 // the group is every column (Gi = Om^-1). pj[i] = +-(partner + 1) with eta_i = +-(W^T J z)_partner, 0: group.
-bool jstruct(double* W, double* V, int n, int ns, int nc, int nz, int ni, const int* blk, const double* re,
+bool pairing_structure(double* W, double* V, int n, int ns, int nc, int nz, int ni, const int* blk, const double* re,
              const double* im, const double* Hb, const double* dsc, double res0, int8_t* pj, double* Gi) {
     static double W0[N2 * N2], V0[N2 * N2], Om[N2 * N2], P[N2 * N2], C[N2 * N2], M[N2 * N2], G[N2 * N2];
     const int s1 = ns + nc;
@@ -412,13 +412,13 @@ bool jstruct(double* W, double* V, int n, int ns, int nc, int nz, int ni, const 
                     for (int i = blk[a]; i < blk[a + 1]; ++i)
                         for (int j = blk[b]; j < blk[b + 1]; ++j) {
                             if (!rem[i] || !rem[j] || i == j) continue;
-                            const double o = fabs(oij(W, n, ns + i, ns + j));
+                            const double o = fabs(omega_ij(W, n, ns + i, ns + j));
                             if (o > best) { best = o; x = i; y = j; }
                         }
                     if (x < 0) { ok = false; break; }
-                    const double d = oij(W, n, ns + x, ns + y);
+                    const double d = omega_ij(W, n, ns + x, ns + y);
                     for (int z = 0; z < nz; ++z)
-                        if (rem[z] && z != x && z != y) { ox[z] = oij(W, n, ns + z, ns + x); oy[z] = oij(W, n, ns + z, ns + y); }
+                        if (rem[z] && z != x && z != y) { ox[z] = omega_ij(W, n, ns + z, ns + x); oy[z] = omega_ij(W, n, ns + z, ns + y); }
                     for (int z = 0; z < nz; ++z) {             // Om(z, x) = Om(z, y) = 0 (y only into blocks >= b)
                         if (!rem[z] || z == x || z == y) continue;
                         const double cx = oy[z] / d, cy = (bof[z] >= b) ? -ox[z] / d : 0.0;
@@ -477,7 +477,7 @@ bool jstruct(double* W, double* V, int n, int ns, int nc, int nz, int ni, const 
         if (e == 0.0 || e > 0.5 * prev) break;         // round-off floor
         prev = e;
         if (!pd::lu_solve(P, n, n, C, n, n)) { keep = false; break; }
-        mmul(W, C, M, n);
+        mat_mul(W, C, M, n);
         for (int i = 0; i < n * n; ++i) W[i] += M[i];
     }
     // 4. normalise the pairs: Om(x, y) = 1
@@ -485,8 +485,8 @@ bool jstruct(double* W, double* V, int n, int ns, int nc, int nz, int ni, const 
         const int y = part[x];
         if (y < x) continue;
         if (x < ns && im[x] != 0.0) {                  // complex block (x, x+1) | (y, y+1): U <- U Om(X, U)^-1
-            const double m00 = oij(W, n, x, y), m01 = oij(W, n, x, y + 1), m10 = oij(W, n, x + 1, y),
-                         m11 = oij(W, n, x + 1, y + 1), det = m00 * m11 - m01 * m10;
+            const double m00 = omega_ij(W, n, x, y), m01 = omega_ij(W, n, x, y + 1), m10 = omega_ij(W, n, x + 1, y),
+                         m11 = omega_ij(W, n, x + 1, y + 1), det = m00 * m11 - m01 * m10;
             for (int l = 0; l < n; ++l) {
                 const double u0 = W[l * n + y], u1 = W[l * n + y + 1];
                 W[l * n + y] = (u0 * m11 - u1 * m10) / det;
@@ -495,7 +495,7 @@ bool jstruct(double* W, double* V, int n, int ns, int nc, int nz, int ni, const 
             ++x;
             continue;
         }
-        const double d = oij(W, n, x, y);              // column y / d: T <- D^-1 T D
+        const double d = omega_ij(W, n, x, y);              // column y / d: T <- D^-1 T D
         for (int l = 0; l < n; ++l) { W[l * n + y] /= d; V[l * n + y] /= d; V[y * n + l] *= d; }
     }
     // the group and its inverse
@@ -643,7 +643,7 @@ bool BasisBuilder::build(uint16_t S, int slot, bool slow) {
     if (err > n * DBL_EPSILON * hn) return false;
     // H22 = A[p.., p..]: stable | slow | unstable. With slow (the plain split failed: eigenvalues the sign function
     // cannot part from the imaginary axis), the |Re lambda| below the widest gap go to the centre (exact by their modal
-    // series, GSolver's gfun), as far as the centre takes them: NSD dimensions, |Re lambda| T <= ZMAX. The sign function
+    // series, GSolver's phi_funcs), as far as the centre takes them: NSD dimensions, |Re lambda| T <= ZMAX. The sign function
     // of H22 -+ c I, c mid-gap (the best separated split), parts only what lies outside.
     const int k = n - p;
     for (int i = 0; i < k; ++i)
@@ -678,8 +678,8 @@ bool BasisBuilder::build(uint16_t S, int slot, bool slow) {
         for (int i = 0; i < k * k; ++i) h2 = fmax(h2, fabs(H2[i]));
         for (int w = 0; w < 3; ++w) {                  // invariance residual (I - P) H P
             const double* P = (w == 2) ? Pw : w ? Ps : Pu;
-            mmul(H2, P, M4, k);
-            mmul(P, M4, M5, k);
+            mat_mul(H2, P, M4, k);
+            mat_mul(P, M4, M5, k);
             double res = 0.0, pn = 1.0;
             for (int i = 0; i < k * k; ++i) res = fmax(res, fabs(M4[i] - M5[i]));
             for (int i = 0; i < k; ++i) {
@@ -693,7 +693,7 @@ bool BasisBuilder::build(uint16_t S, int slot, bool slow) {
         range_basis(Ps, k, ns, Wb, 0, Wk);
         range_basis(Pw, k, nw, Wb, ns, Wk);
         range_basis(Pu, k, nu, Wb, ns + nw, Wk);
-        mmul(H2, Wb, M5, k);                           // T2 = Wb^-1 H22 Wb
+        mat_mul(H2, Wb, M5, k);                           // T2 = Wb^-1 H22 Wb
         for (int i = 0; i < k * k; ++i) M4[i] = Wb[i];
         if (!pd::lu_solve(M4, k, k, M5, k, k)) return false;
     }
@@ -711,7 +711,7 @@ bool BasisBuilder::build(uint16_t S, int slot, bool slow) {
         for (int i = 0; i < kb; ++i)
             for (int j = 0; j < kb; ++j) V[(o + i) * k + o + j] = Vb[i * kb + j];
     }
-    mmul(Wb, V, M4, k);                                // U (k x k)
+    mat_mul(Wb, V, M4, k);                                // U (k x k)
     // per modal block: X u (XU) and the lift y (Y, p x k): t = (N^it X u) Lam^-(it+1), y = sum t
     static double XU[N2 * N2], Y[N2 * N2];
     double lift[N2];
@@ -812,19 +812,19 @@ bool BasisBuilder::build(uint16_t S, int slot, bool slow) {
         c += 2;
     }
     double* W = W_[slot];
-    mmul(Q, Wk, Wb, n);                                // W = D Q Wa
+    mat_mul(Q, Wk, Wb, n);                                // W = D Q Wa
     double res = 0.0;
     {   // check Hb (Q Wa) = (Q Wa) T
-        mmul(H, Wb, M5, n);
-        mmul(Wb, V, M4, n);
+        mat_mul(H, Wb, M5, n);
+        mat_mul(Wb, V, M4, n);
         for (int i = 0; i < n * n; ++i) res = fmax(res, fabs(M5[i] - M4[i]));
     }
     for (int i = 0; i < n; ++i)
         for (int j = 0; j < n; ++j) W[i * n + j] = dsc[i] * Wb[i * n + j];
-    if (!jstruct(W, V, n, nsd, nc, p, ni, blk, re, im, H, dsc, res, pj_[slot], Gi_[slot])) return false;
+    if (!pairing_structure(W, V, n, nsd, nc, p, ni, blk, re, im, H, dsc, res, pj_[slot], Gi_[slot])) return false;
     // costate rows: H W - W T, integrated over the time it acts (decoupled columns min(T, 1/|Re lambda|); centre
     // columns, coupled to the chains, T), relative to the row's own size: recorded (SetBasis::cerr), not a rejection.
-    // Each plan's costate is checked against its own state instead (GSolver::lgap): a row 1e-6 of its column carries
+    // Each plan's costate is checked against its own state instead (GSolver::costate_gap): a row 1e-6 of its column carries
     // errors no plan feels, while a row a plan uses (1 % off once: J 326.71 vs 326.81) is caught there.
     double cerr = 0.0;
     for (int i = n / 2; i < n; ++i) {
@@ -869,7 +869,7 @@ bool BasisBuilder::build(uint16_t S, int slot, bool slow) {
     b.Tc = Tc;
     b.cs = cs;
     b.ref = 0;
-    b.ref = needs_ref(b, n) ? 1 : 0;
+    b.ref = needs_refinement(b, n) ? 1 : 0;
     b.hash = g_->phash();
     return true;
 }
