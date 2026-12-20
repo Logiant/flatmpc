@@ -1069,7 +1069,7 @@ bool StateSolver::solve_junctions_saturated(double* y, int max_its, int* outer) 
     StateArc ss[MAXSA];
     for (int i = 0; i < ny; ++i) ys[i] = y[i];
     for (int q = 0; q < num_state_arcs_; ++q) ss[q] = state_arcs_[q];
-    if (junction_newton(y, max_its, outer)) return true;
+    if (junction_newton(y, max_its, outer)) return homotopy_s_ >= 1.0 || held_junctions(y, max_its, outer);
     if (collapsed_arc_ >= 0) return false;
     const int e0 = arc_event_[0], e1 = arc_event_[1], e2 = arc_event_[2];
     double yf[NY];
@@ -1099,6 +1099,66 @@ bool StateSolver::solve_junctions_saturated(double* y, int max_its, int* outer) 
         if (!dual_newton(y, max_its)) return false;
     }
     return false;
+}
+
+// After a converged junction Newton at a continuation point (s < 1; the target's plan is final): a junction whose free
+// side the box holds at v_j = 0 (projector row j zero, v_j within ROWTOL vs on that piece: junction_residuals' held() is
+// the jump case, held at a value) is degenerate. v_j = 0 on the whole held stretch, so continuity holds for any time in
+// it: the junction Jacobian's column is 0 and the predictor dt/ds undefined, Newton leaves the time where it was, and a
+// long step can land on another representative of the same optimum (the dual is not unique there: pin and box are both
+// active), where the bound's free peak differs (r16_x1: y-'s exit frozen at 0.046 while the state stays on the bound to
+// 0.126; two plans at one s with opposite peak signs). The regular representative is the stretch's end, the walk
+// breakpoint where the holding row releases (exit) or engages (entry): there v_j leaves 0 with a nonzero slope. The
+// junction moves there and the junction Newton solves again; if it cannot, the first plan stands (notes 2026-12-20).
+bool StateSolver::held_junctions(double* y, int max_its, int* outer) {
+    const Evaluation& e = evals_[0];
+    const double T = tier1_.problem_->T;
+    const int ny = tier1_.n_ + num_state_arcs_;
+    double c[MAXN], vs = 0.0;
+    poly_coeffs(y, c);
+    for (int a = 0; a < e.narcs; ++a) {
+        double Wc[MAXM][4], Pv[MAXM][MAXM], Vv[MAXM][4], phi[2 * MAXM][4], sig[MAXM][4], t0, t1;
+        bool has[2 * MAXM];
+        if (arc_kkt(e, a, c, y, Wc, Pv, Vv, phi, has, sig, &t0, &t1)) for (int j = 0; j < tier1_.m_; ++j) vs = fmax(vs, poly_scale(Vv[j], 4, t0));
+    }
+    auto held = [&](int a, int j) {                      // piece a holds v_j at 0
+        double Wc[MAXM][4], Pv[MAXM][MAXM], Vv[MAXM][4], phi[2 * MAXM][4], sig[MAXM][4], t0, t1;
+        bool has[2 * MAXM];
+        if (!(a >= 0 && a < e.narcs && arc_kkt(e, a, c, y, Wc, Pv, Vv, phi, has, sig, &t0, &t1) && held_by_box(Pv, j))) return false;
+        for (int k = 0; k <= 2; ++k) if (fabs(poly_eval(Vv[j], 4, t0 + 0.5 * k * (t1 - t0))) > ROWTOL * vs) return false;
+        return true;
+    };
+    StateArc sn[MAXSA];
+    bool moved = false;
+    for (int q = 0; q < num_state_arcs_; ++q) {
+        sn[q] = state_arcs_[q];
+        if (sn[q].touch_point || terminal_touch(sn[q])) return true;   // a touch's junction is the touch residual, not continuity
+    }
+    for (int q = 0; q < num_state_arcs_; ++q) {
+        StateArc& a = sn[q];
+        if (!a.to_end) {                                 // exit: the held pieces after t2, to the first that frees v_j
+            int k = 0, last = -1;
+            while (k + 1 < e.narcs && e.tau[k] <= a.t2 + TEPS * T) ++k;
+            while (k < e.narcs && held(k, a.chain)) last = k++;
+            if (last >= 0 && last + 1 < e.narcs && e.tau[last] > a.t2 + TEPS * T) { a.t2 = e.tau[last]; moved = true; }
+        }
+        if (!a.from_start) {                             // entry: the held pieces before t1, back to the first that frees v_j
+            int k = e.narcs - 1, first = -1;
+            while (k > 0 && e.tau[k - 1] >= a.t1 - TEPS * T) --k;
+            while (k >= 0 && held(k, a.chain)) first = k--;
+            if (first > 0 && e.tau[first - 1] < a.t1 - TEPS * T) { a.t1 = e.tau[first - 1]; moved = true; }
+        }
+    }
+    if (!moved) return true;
+    double yk[NY];
+    StateArc sk[MAXSA];
+    for (int i = 0; i < ny; ++i) yk[i] = y[i];
+    for (int q = 0; q < num_state_arcs_; ++q) { sk[q] = state_arcs_[q]; state_arcs_[q] = sn[q]; }
+    if (dual_newton(y, max_its) && junction_newton(y, max_its, outer)) return true;
+    for (int i = 0; i < ny; ++i) y[i] = yk[i];
+    for (int q = 0; q < num_state_arcs_; ++q) state_arcs_[q] = sk[q];
+    arc_event_[0] = -1; collapsed_arc_ = -1;
+    return dual_newton(y, max_its);
 }
 
 // a prescribed set: valid thrust rows, at most m constraints with the pins

@@ -134,6 +134,7 @@ private:
     bool saturation_mode_ = false;               // solve / solve_warm: saturation arcs + square Newton on the junction times (event_homotopy: off)
     bool solve_junctions_saturated(double* y, int max_its, int* outer);      // check: multipliers_valid takes every arc (a stalled junction Newton: jump junction?)
     bool junction_newton(double* y, int max_its, int* outer);     // the junction Newton (newton: it, then euler_poisson where it fails)
+    bool held_junctions(double* y, int max_its, int* outer);   // a junction held at v_j = 0 to its stretch's end (regular there)
     // Euler-Poisson solve (euler_poisson): a prescribed structure (pieces piece_sets_, breakpoints breakpoints_), every breakpoint an unknown
     int num_pieces_ = 0;
     uint16_t piece_sets_[MAXARC_E];
